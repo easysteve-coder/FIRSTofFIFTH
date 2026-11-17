@@ -54,6 +54,20 @@ All changes: [`CHANGELOG.en.md`](VintageSequencer/CHANGELOG.en.md) (English) ·
   their own windows; Apple Sampler with EXS, SoundFont and DLS.
 - **MIDI Learn**, undo/redo for sequencer edits, presets as JSON.
 
+## Recommended instruments
+
+FIRSTofFIFTH hosts any Audio Unit. Three free, open source instruments have become part of
+everyday work here, both while developing the host and while making music with it:
+
+- [**Surge XT**](https://surge-synthesizer.github.io/): hybrid synthesizer by the
+  Surge Synth Team.
+- [**Shortcircuit XT**](https://github.com/surge-synthesizer/shortcircuit-xt): sampler, also
+  by the Surge Synth Team (pre-release).
+- [**Odin 2**](https://thewavewarden.com/odin2): synthesizer by TheWaveWarden.
+
+Thanks to their developers for making them open source, and for the quick, friendly response to
+bug reports.
+
 ## Requirements
 
 - macOS 12 or later (Intel and Apple silicon)
