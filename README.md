@@ -18,6 +18,11 @@ FIRSTofFIFTH into *Applications*. *Auf der Release-Seite unter **Assets** die
 
 ## What's new
 
+**1.20.138** — MIDI tracks with regions, piano roll and keyboard recording; an AI assistant chat that builds
+patterns and songs, loads instruments and sets sounds (Claude, ChatGPT/Codex, Mistral Vibe or your own server);
+sound catalog and search across your synths; freeze and resting instruments to save CPU; export for Logic;
+human feel (nudge, humanize); learn for CC tracks; `.fof` project files; much smoother scrolling and zooming.
+
 **1.18.38** — FoF survives crashing plug-ins (crashed plug-ins are removed at once and reloaded together; no more crash when a plug-in host dies); instruments always play MIDI channel 1, one output menu per track; no note burst after solo or kit loading.
 
 **1.18.32** — Since 1.14: audio loop tracks with time-stretching; time signature per pattern
