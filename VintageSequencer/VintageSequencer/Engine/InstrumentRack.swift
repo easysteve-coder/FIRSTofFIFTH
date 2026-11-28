@@ -870,7 +870,7 @@ final class InstrumentRack: ObservableObject {
         let name = sound.catalogName ?? "?"
         var report = AssistantSoundReport(channel: channel(id)?.name ?? "")
         report.token = sound.token
-        guard q.offerSysEx([UInt8](data)) else {
+        guard let ticket = q.offerSysEx([UInt8](data)) else {
             report.failedCatalogSound = name
             soundReports.send(report)
             return
@@ -905,7 +905,7 @@ final class InstrumentRack: ObservableObject {
         }
         func poll(_ left: Int) {
             // Nach der Wartezeit (kein Renderdurchlauf: Engine steht, Instrument weg) zurückziehen.
-            switch left > 0 ? q.sysExState() : q.withdrawSysEx() {
+            switch left > 0 ? q.sysExState(ticket) : q.withdrawSysEx(ticket) {
             case .delivered: finish(true)
             case .dropped, .idle: finish(false)
             case .pending: DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { poll(max(0, left - 1)) }

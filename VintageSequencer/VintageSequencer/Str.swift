@@ -1283,6 +1283,72 @@ struct Str {
         return e("Active: \(who)\(m)", "Aktiv: \(who)\(m)")
     }
     var assistantRouteServer: String { e("Own server", "Eigener Server") }
+
+    // MARK: Einrichtung des KI-Wegs (v1.20.145)
+
+    var setupOpen: String { e("Set up connection…", "Verbindung einrichten …") }
+    var setupNeeded: String { e("The connection is not ready yet. The setup guide shows what is missing, step by step.",
+                                "Die Verbindung ist noch nicht bereit. Die Einrichtung zeigt Schritt für Schritt, was fehlt.") }
+    func setupTitle(_ route: String) -> String { e("Set up: \(route)", "Einrichten: \(route)") }
+    func setupIntro(_ program: String, provider: String) -> String {
+        e("FIRSTofFIFTH talks to \(provider) through the official program \(program). You install it and sign in once with your own subscription — FIRSTofFIFTH never installs anything itself and never sees your password.",
+          "FIRSTofFIFTH spricht über das offizielle Programm \(program) mit \(provider). Du installierst es und meldest dich einmal mit deinem eigenen Abo an — FIRSTofFIFTH installiert nichts selbst und sieht dein Passwort nie.")
+    }
+    func setupStepTitle(_ kind: AssistantSetup.StepKind, program: String) -> String {
+        switch kind {
+        case .system:  return e("Suitable macOS", "Passendes macOS")
+        case .install: return e("\(program) installed", "\(program) installiert")
+        case .login:   return e("Signed in with your subscription", "Mit deinem Abo angemeldet")
+        }
+    }
+    func setupStepHelp(_ step: AssistantSetup.Step, kind: AssistantCLIAdapter.Kind) -> String? {
+        switch (step.kind, step.state) {
+        case (.system, .blocked): return assistantError(.unsupportedSystem)
+        case (.install, .todo):
+            return e("Paste this command into Terminal, or click “Run in Terminal”. Then come back to FIRSTofFIFTH — it checks again by itself.",
+                     "Füge diesen Befehl ins Terminal ein oder klicke auf „Im Terminal ausführen“. Danach zurück zu FIRSTofFIFTH — es prüft von selbst erneut.")
+        case (.login, .blocked): return step.problem == nil ? e("First install the program.", "Zuerst das Programm installieren.") : nil
+        case (.login, .todo):
+            switch step.problem {
+            case .notSignedIn?: return setupLoginHelp(kind)
+            case .notSubscription?:
+                return kind == .claudeCode
+                    ? e("Claude Code is signed in with an API key. FIRSTofFIFTH only uses your subscription, so no API costs arise. Run `claude`, type /login and choose your Claude account with a subscription. If ANTHROPIC_API_KEY is set in your Terminal, remove it.",
+                        "Claude Code ist mit einem API-Schlüssel angemeldet. FIRSTofFIFTH nutzt nur dein Abo, damit keine API-Kosten entstehen. Starte `claude`, gib /login ein und wähle dein Claude-Konto mit Abo. Ist ANTHROPIC_API_KEY in deinem Terminal gesetzt, entferne ihn.")
+                    : assistantError(.notSubscription, program: kind.title) + " " + setupLoginHelp(kind)
+            case let e?: return assistantError(e, program: kind.title)
+            case nil: return nil
+            }
+        default: return nil
+        }
+    }
+    private func setupLoginHelp(_ kind: AssistantCLIAdapter.Kind) -> String {
+        switch kind {
+        case .claudeCode:
+            return e("Run `claude`, follow the sign-in in your browser and choose your Claude account with a subscription (Pro, Max, Team or Enterprise). Then quit with /exit.",
+                     "Starte `claude`, folge der Anmeldung im Browser und wähle dein Claude-Konto mit Abo (Pro, Max, Team oder Enterprise). Danach mit /exit beenden.")
+        case .codex:
+            return e("`codex login` opens your browser; choose “Sign in with ChatGPT” and your account with a ChatGPT plan.",
+                     "`codex login` öffnet den Browser; wähle „Sign in with ChatGPT“ und dein Konto mit ChatGPT-Abo.")
+        case .mistral:
+            return e("Run `vibe --setup` and sign in with your Mistral account.",
+                     "Starte `vibe --setup` und melde dich mit deinem Mistral-Konto an.")
+        }
+    }
+    var setupReady: String { e("All set — you can write your wish in the chat.", "Alles bereit — du kannst deinen Wunsch in den Chat schreiben.") }
+    func setupGuide(_ provider: String) -> String { e("Instructions from \(provider)", "Anleitung von \(provider)") }
+    var setupServer: String { e("For your own server, enter its address in the assistant settings (gear), click “Check server” and pick a model. It must offer an OpenAI-compatible interface, for example Ollama, LM Studio or vLLM.",
+                                "Für einen eigenen Server trägst du in den Einstellungen des Assistenten (Zahnrad) seine Adresse ein, klickst auf „Server prüfen“ und wählst ein Modell. Er muss eine OpenAI-kompatible Schnittstelle anbieten, zum Beispiel Ollama, LM Studio oder vLLM.") }
+    var setupCopyRoute: String { e("Copy and paste needs no setup: FIRSTofFIFTH copies the request, you paste it into any chat (free ones too) and paste the answer back.",
+                                   "Kopieren und Einfügen braucht keine Einrichtung: FIRSTofFIFTH kopiert die Anfrage, du fügst sie in einen beliebigen Chat ein (auch kostenlose) und die Antwort zurück.") }
+    var setupRecheck: String { e("Check again", "Erneut prüfen") }
+    var setupDone: String { e("Done", "Fertig") }
+    func setupCopy(_ command: String) -> String { e("Copy command", "Befehl kopieren") }
+    var setupCopied: String { e("Copied", "Kopiert") }
+    var setupRunInTerminal: String { e("Run in Terminal", "Im Terminal ausführen") }
+    var setupRunInTerminalHelp: String { e("Opens Terminal with exactly this command.", "Öffnet das Terminal mit genau diesem Befehl.") }
+    var setupTerminalNote: String { e("Done. Switch back to FIRSTofFIFTH — it checks again by itself. You can close this window.",
+                                      "Fertig. Wechsle zurück zu FIRSTofFIFTH — es prüft von selbst erneut. Dieses Fenster kannst du schließen.") }
     var assistantRouteCopy:  String { e("Copy and paste", "Kopieren und Einfügen") }
     func assistantChecking(_ program: String) -> String { e("Checking \(program) …", "\(program) wird geprüft …") }
     func assistantReady(_ program: String) -> String { e("\(program) is signed in with your subscription.", "\(program) ist mit deinem Abo angemeldet.") }

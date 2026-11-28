@@ -25,6 +25,11 @@ final class MultiOutTestInstrument: AUAudioUnit {
 
     static let busCount = 3
     let noteOns = ManagedAtomic<Int>(0)
+    /// v1.20.140: All Notes Off (CC123) und SysEx-Nachrichten, für den Empfängerwechsel.
+    let allNotesOff = ManagedAtomic<Int>(0)
+    let sysEx = ManagedAtomic<Int>(0)
+    /// R30-03: Ereignislisten, in denen ein Note-On vor einem SysEx-Ereignis stand.
+    let noteBeforeSysEx = ManagedAtomic<Int>(0)
     private var outArray: AUAudioUnitBusArray!
 
     override init(componentDescription: AudioComponentDescription,
@@ -48,16 +53,23 @@ final class MultiOutTestInstrument: AUAudioUnit {
     }
 
     override var internalRenderBlock: AUInternalRenderBlock {
-        let ons = noteOns
+        let ons = noteOns, panic = allNotesOff, sx = sysEx, order = noteBeforeSysEx
         return { _, _, frames, bus, data, events, _ in
             var e = events
+            var sawNote = false, misordered = false
             while let ev = e {
-                if ev.pointee.head.eventType == .MIDI {
+                if ev.pointee.head.eventType == .midiSysEx {
+                    sx.wrappingIncrement(ordering: .relaxed)
+                    if sawNote { misordered = true }
+                } else if ev.pointee.head.eventType == .MIDI {
                     let m = ev.pointee.MIDI
-                    if m.length >= 3, m.data.0 & 0xF0 == 0x90, m.data.2 > 0 { ons.wrappingIncrement(ordering: .relaxed) }
+                    if m.data.0 == 0xF0 { sx.wrappingIncrement(ordering: .relaxed); if sawNote { misordered = true } }
+                    if m.length >= 3, m.data.0 & 0xF0 == 0x90, m.data.2 > 0 { ons.wrappingIncrement(ordering: .relaxed); sawNote = true }
+                    if m.length >= 3, m.data.0 & 0xF0 == 0xB0, m.data.1 == 123 { panic.wrappingIncrement(ordering: .relaxed) }
                 }
                 e = UnsafePointer(ev.pointee.head.next)
             }
+            if misordered { order.wrappingIncrement(ordering: .relaxed) }
             let v = Float(bus + 1) / 10
             for buf in UnsafeMutableAudioBufferListPointer(data) {
                 guard let p = buf.mData?.assumingMemoryBound(to: Float.self) else { continue }
@@ -197,6 +209,96 @@ final class MultiOutTestInstrument: AUAudioUnit {
             #expect(binding.deliveries.load(ordering: .relaxed) == round + 1)
         }
         #expect(binding.overlaps.load(ordering: .relaxed) == 0)
+    }
+
+    /// Testprüfung 29 / R29x-02 (v1.20.140/141): Empfängerwechsel am echten Adapter. Der Observer des
+    /// alten Instruments (A) bleibt hängen, der des neuen (B) kommt dazu — beide an derselben
+    /// Warteschlange. Je eine eigene Offline-Engine, damit die Reihenfolge feststeht: einmal A vor B,
+    /// einmal B vor A. Je Ausgabeblock geprüft: A bekommt nach dem Wechsel nichts (kein Anschlag,
+    /// kein Not-Aus, kein SysEx); B bekommt im ersten Block seinen Anschlag, genau 16 × CC123 und
+    /// das SysEx-Paket genau einmal, danach nichts mehr; der offene Not-Aus von A verfällt.
+    @Test func receiverSwitchAtTheAdapter() async throws {
+        let fmt = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)!
+        func offline(_ u: AVAudioUnit) throws -> AVAudioEngine {
+            let e = AVAudioEngine()
+            try e.enableManualRenderingMode(.offline, format: fmt, maximumFrameCount: 512)
+            e.attach(u); e.connect(u, to: e.mainMixerNode, format: fmt)
+            return e
+        }
+        for aFirst in [true, false] {
+            let u1 = try await instrument(), u2 = try await instrument()
+            let eA = try offline(u1), eB = try offline(u2)
+            let q = AUEventQueue()
+            q.setActive(true)
+            let life = PluginLifecycle(hostSync: HostSync(), recorder: AudioDiagnostics())
+            let a = try #require(life.installInstrumentObserver(u1, queue: Unmanaged.passUnretained(q),
+                                                                binding: HostBinding(), occupancy: q.occupancyEpoch))
+            try eA.start(); try eB.start()
+            let buf = try #require(AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: 512))
+            let au1 = try #require(u1.auAudioUnit as? MultiOutTestInstrument)
+            let au2 = try #require(u2.auAudioUnit as? MultiOutTestInstrument)
+            func counts(_ au: MultiOutTestInstrument) -> [Int] {
+                [au.noteOns.load(ordering: .relaxed), au.allNotesOff.load(ordering: .relaxed), au.sysEx.load(ordering: .relaxed)]
+            }
+            _ = q.pushFromMain(0x90, 60, 100)
+            #expect(try eA.renderOffline(512, to: buf) == .success)
+            #expect(counts(au1) == [1, 0, 0])
+            q.requestAllNotesOff()                                       // offen für A
+            q.invalidate()
+            let occB = q.beginOccupancy()
+            let b = try #require(life.installInstrumentObserver(u2, queue: Unmanaged.passUnretained(q),
+                                                                binding: HostBinding(), occupancy: occB))
+            defer { life.removeObserver(a, from: u1); life.removeObserver(b, from: u2); eA.stop(); eB.stop() }
+            q.requestAllNotesOff()                                       // für B (entwertet davor)
+            _ = q.pushFromMain(0x90, 62, 100)
+            let ticket = try #require(q.offerSysEx([0xF0, 0x00, 0x20, 0x33, 0x01, 0x10, 0xF7, 0xF0, 0x7F, 0x01, 0xF7]))
+            for block in 0..<3 {
+                for e in aFirst ? [eA, eB] : [eB, eA] { #expect(try e.renderOffline(512, to: buf) == .success) }
+                #expect(counts(au1) == [1, 0, 0], "A, Block \(block), A zuerst \(aFirst): \(counts(au1))")
+                #expect(counts(au2) == [1, 16, 2], "B, Block \(block), A zuerst \(aFirst): \(counts(au2))")
+            }
+            #expect(q.sysExState(ticket) == .delivered)
+            #expect(q.foreignRenders.load(ordering: .relaxed) == 3 && q.consumerOverlaps.load(ordering: .relaxed) == 0)
+        }
+    }
+
+    /// R29z-02: Zustelllast am echten Adapter — ein Block mit dem größten erlaubten Klangpaket
+    /// (128 Nachrichten, 32 KB) und 512 Noten zugleich, gegenüber einem Block nur mit Noten. Alle
+    /// Nachrichten kommen in diesem Block an, Klang vor Noten.
+    @Test func sysExLoadUnderMIDIAtTheAdapter() async throws {
+        let fmt = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)!
+        let per = AUEventQueue.maxSysExBytes / AUEventQueue.maxSysExMessages
+        let message = [UInt8(0xF0)] + Array(repeating: UInt8(0x01), count: per - 2) + [0xF7]
+        let packet = Array(repeating: message, count: AUEventQueue.maxSysExMessages).flatMap { $0 }
+        #expect(AUEventQueue.isSysExPacket(packet))
+        func block(withSysEx: Bool) async throws -> (ms: Double, sx: Int, ons: Int) {
+            let u = try await instrument()
+            let e = AVAudioEngine()
+            try e.enableManualRenderingMode(.offline, format: fmt, maximumFrameCount: 512)
+            e.attach(u); e.connect(u, to: e.mainMixerNode, format: fmt)
+            let q = AUEventQueue(); q.setActive(true)
+            let life = PluginLifecycle(hostSync: HostSync(), recorder: AudioDiagnostics())
+            let t = try #require(life.installInstrumentObserver(u, queue: Unmanaged.passUnretained(q),
+                                                                binding: HostBinding(), occupancy: q.occupancyEpoch))
+            defer { life.removeObserver(t, from: u); e.stop() }
+            try e.start()
+            let buf = try #require(AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: 512))
+            #expect(try e.renderOffline(512, to: buf) == .success)          // Anlauf
+            if withSysEx { #expect(q.offerSysEx(packet) != nil) }
+            for k in 0..<AUEventQueue.pendingCapacity { q.pushFromMain(0x90, UInt8(k % 128), 100) }
+            let t0 = DispatchTime.now().uptimeNanoseconds
+            #expect(try e.renderOffline(512, to: buf) == .success)
+            let ms = Double(DispatchTime.now().uptimeNanoseconds - t0) / 1e6
+            let au = try #require(u.auAudioUnit as? MultiOutTestInstrument)
+            #expect(au.noteBeforeSysEx.load(ordering: .relaxed) == 0, "Note-On vor SysEx in der Ereignisliste")
+            return (ms, au.sysEx.load(ordering: .relaxed), au.noteOns.load(ordering: .relaxed))
+        }
+        let ref = try await block(withSysEx: false), sx = try await block(withSysEx: true)
+        #expect(sx.sx == AUEventQueue.maxSysExMessages && sx.ons == AUEventQueue.pendingCapacity, "\(sx)")
+        #expect(ref.ons == AUEventQueue.pendingCapacity)
+        try? String(format: "Adapterblock mit Klangpaket (128 Nachr., 32 KB) + 512 Noten: %.3f ms; nur Noten: %.3f ms\n", sx.ms, ref.ms)
+            .write(toFile: NSTemporaryDirectory() + "fof-sysex-load.txt", atomically: true, encoding: .utf8)
+        if !_isDebugAssertConfiguration() { #expect(sx.ms < 1, "\(sx.ms) ms") }
     }
 
     /// Signal je Bus: Bus 1 trägt seine eigene Konstante bis an die Summe.

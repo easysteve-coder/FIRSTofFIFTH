@@ -1,6 +1,6 @@
 # FIRSTofFIFTH — Engineering
 
-Stand: v1.20.138 (28. November 2026). Aktuelle Verträge stehen oben, je Abschnitt mit der
+Stand: v1.20.145 (28. November 2026). Aktuelle Verträge stehen oben, je Abschnitt mit der
 Version, ab der sie gelten; ältere Abschnitte sind historische Nachweise ihrer Version.
 Prinzip: evolutionär, kein Big Bang. Für neue Echtzeitpfade gilt keine pauschale Freigabe aus
 früheren Läufen — jeder Pfad braucht seinen eigenen Nachweis (Test bzw. Messung).
@@ -2237,6 +2237,28 @@ Absturz trifft FoF nicht, Wiederanlauf über `pluginRecovery`). Je Rechner und `
 aber ein Absturz beendet FoF. Dafür trägt die App `disable-library-validation`, `allow-jit` und
 `allow-unsigned-executable-memory`. Umschalten lädt Instrumente sofort mit `captureStates` neu; Effekte erst beim
 nächsten Laden, weil ein Neuladen eine neue Instanz (`PluginRef.instance`) und damit offene CC-Ziele ergäbe.
+
+**Nachprüfung 29z (v1.20.143):** SysEx-Arbeitsgrenze je Block = ein Paket ≤ 128 Nachrichten (Scheduler-Aufrufe),
+≤ 32 KB; Rückzug einer Vormerkung vor jedem Abgleich.
+
+**Nachprüfung 29y (v1.20.142):** Ein Eintritt je Instrument-Block für SysEx und MIDI (`render(bound:sysEx:)`).
+SysEx-Gültigkeit = Belegung und Generation der Annahme, für abgelegte und vorgemerkte Pakete gleich. Ergebnisplätze
+je Auftrag reserviert (`maxSysExTickets`).
+
+**Nachprüfung 29x (v1.20.141):** SysEx-Auftrag = Nummer; Main hält höchstens ein abgelegtes und ein vorgemerktes
+Paket, Ausgänge je Nummer. Konsumentenbesitz wird jetzt erzwungen: `consuming`-Marke beim Eintritt in `render`
+(CAS ohne Warten); ein zweiter Konsument wird abgewiesen und gezählt, statt Ringkopf oder Warteliste zu teilen.
+
+**Testprüfung 29 (v1.20.140):** Not-Aus-Kennung = volle Generation (obere Hälfte von `state`, 0 = keiner);
+`beginOccupancy`: erst `state` (neue Generation, Not-Aus gelöscht), dann Belegung. Ausgabegrenze: Belegung, `state`,
+Belegung — ungleich → Not-Aus offen. Gleiche Kennung erst nach 2³² Generationen.
+
+**Nachprüfung 29w (v1.20.139):** `state` = Generation | letzter Not-Aus in einem Atomic (CAS durch Main);
+Ausgabegrenze = eine Ladung von `state`, dann Belegung. Besitz am Konsumenten: AVAudioEngine rendert einen Graphen auf
+einem Render-Thread; die Observer eines Slots (alter und neuer Empfänger) laufen nacheinander, nie gleichzeitig. Ein
+begonnener Block besitzt Ring-Lesekopf, Warteliste und SysEx-Abruf bis zu seinem Ende; ein gebundener Empfänger
+entnimmt keine Ereignisse und kein SysEx-Paket einer neueren Belegung (`peek`, Zurücklegen). Gleichzeitige Observer
+(z. B. mehrere Render-Threads) sind nicht unterstützt und wären ein Architekturwechsel.
 
 **Nachprüfung 29v (v1.20.138):** Not-Aus = ein Veröffentlichungspunkt: `panicRequest` (Generation | Belegung) vor
 `generation += 1`. Ausgabegrenze in `render`: abschließender Zählerstand, dann Auftrag; Zustellung bei gleicher

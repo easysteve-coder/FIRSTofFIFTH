@@ -305,6 +305,20 @@ final class TickKernel {
         return runtime.currentStep
     }
 
+    /// Ein Puls einer eingefrorenen Spur (v1.20.113, R29n-01): meldet Start bzw. Schnitt an den
+    /// Freeze-Kern und liefert den neuen Zustand „hörbar“. Abgelehnte Meldung (voller Ring): der
+    /// Zustand bleibt „nicht hörbar“ bzw. „hörbar“, damit der nächste Puls mit Lage einsteigt bzw.
+    /// den Schnitt wiederholt. `start(true)` = Schleifenbeginn mit Vorlauf, `start(false)` = Einstieg
+    /// mit Lage. Rein (Tests), RT-sicher.
+    @inline(__always)
+    static func freezeStep(muted: Bool, atLoopStart: Bool, joined: Bool, wasAudible: Bool,
+                           cut: () -> Bool, start: (Bool) -> Bool) -> Bool {
+        if muted { return wasAudible ? !cut() : false }
+        if atLoopStart { return start(true) }
+        if joined || !wasAudible { return start(false) }
+        return true
+    }
+
     /// Lage einer Schleife (MIDI-Spur, Freeze) im Abschnitt: Pulse seit Abschnittsbeginn modulo
     /// Schleifenlänge (R28-09). Ohne Allokation.
     @inline(__always)
@@ -643,25 +657,20 @@ final class TickKernel {
                 runtime.pointee.pulseAccumulator = Double(pos)
                 guard trackSnap.route >= 0, trackSnap.route < InstrumentRack.maxChannels else { continue }
                 let muted = trackSnap.isMuted || (snap.hasSolo && !trackSnap.isSolo)
-                let wasAudible = runtime.pointee.pingPongForward
-                // Abgelehnte Meldung (voller Ring, R29n-01): Zustand bleibt „nicht hörbar“ bzw. „hörbar“,
-                // damit der nächste Puls mit Lage einsteigt bzw. den Schnitt wiederholt.
-                let accepted: Bool = out.freezeCores[trackSnap.route]._withUnsafeGuaranteedRef { core in
-                    if muted {
-                        guard runtime.pointee.pingPongForward else { return true }
-                        return core.pushCut(at: outTime, epoch: trackSnap.routeEpoch)
-                    }
-                    if pos == 0 {
-                        var at = HostTime.shifted(outTime, bySeconds: -preroll)
-                        if at < nowSafe { at = nowSafe }
-                        return core.pushStart(pattern: pat, value: -1, at: at, epoch: trackSnap.routeEpoch)
-                    } else if joined || !wasAudible {
-                        return core.pushStart(pattern: pat, value: Float(runtime.pointee.pulseAccumulator),
-                                              at: outTime, epoch: trackSnap.routeEpoch)
-                    }
-                    return true
+                let accumulator = runtime.pointee.pulseAccumulator
+                runtime.pointee.pingPongForward = out.freezeCores[trackSnap.route]._withUnsafeGuaranteedRef { core in
+                    Self.freezeStep(muted: muted, atLoopStart: pos == 0, joined: joined,
+                                    wasAudible: runtime.pointee.pingPongForward,
+                                    cut: { core.pushCut(at: outTime, epoch: trackSnap.routeEpoch) },
+                                    start: { fromStart in
+                        if fromStart {
+                            var at = HostTime.shifted(outTime, bySeconds: -preroll)
+                            if at < nowSafe { at = nowSafe }
+                            return core.pushStart(pattern: pat, value: -1, at: at, epoch: trackSnap.routeEpoch)
+                        }
+                        return core.pushStart(pattern: pat, value: Float(accumulator), at: outTime, epoch: trackSnap.routeEpoch)
+                    })
                 }
-                runtime.pointee.pingPongForward = muted ? !accepted : accepted
                 continue
             }
             // MIDI-Spur (v1.20.93): ein Step = die Schleife; der Akkumulator ist die Lage in Pulsen.

@@ -635,4 +635,22 @@ Erreichbar über das Regler-Symbol oben rechts:
 
 ---
 
+## 21. KI-Assistent einrichten
+
+Der KI-Assistent (Chat neben dem Mixer) baut Patterns und Songs aus einem Wunsch in Worten. Er braucht einen Weg zu einem Sprachmodell. FIRSTofFIFTH installiert dafür nichts selbst und sieht kein Passwort.
+
+**Geführte Einrichtung:** Im Assistenten auf das Zahnrad → „Verbindung einrichten …“ (oder auf den Hinweis im leeren Chat). FIRSTofFIFTH prüft Schritt für Schritt: passendes macOS, Programm installiert, mit dem Abo angemeldet. Zu jedem offenen Schritt gibt es den offiziellen Befehl des Anbieters zum Kopieren oder „Im Terminal ausführen“. Kommt FIRSTofFIFTH wieder nach vorn, prüft es von selbst erneut.
+
+| Weg | Programm | Voraussetzung | Anmelden |
+| --- | --- | --- | --- |
+| Claude-Abo | Claude Code | macOS 13, Abo Pro/Max/Team/Enterprise | `claude` |
+| ChatGPT-Abo | Codex | ChatGPT-Abo | `codex login` |
+| Mistral-Abo | Mistral Vibe | Mistral-Konto | `vibe --setup` |
+| Eigener Server | — | OpenAI-kompatibler Server (z. B. Ollama, LM Studio, vLLM) | Adresse in den Einstellungen, „Server prüfen“ |
+| Kopieren und Einfügen | — | ein beliebiger Chat, auch kostenlos | keine Einrichtung |
+
+Mit einem API-Schlüssel statt dem Abo angemeldet, schickt FIRSTofFIFTH absichtlich nichts — so entstehen keine API-Kosten.
+
+---
+
 *FIRSTofFIFTH — Polyrhythmic Step Sequencer*

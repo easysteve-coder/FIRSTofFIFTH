@@ -68,6 +68,16 @@ final class AUEventRing {
         return true
     }
 
+    /// Konsument: nächstes Ereignis lesen, ohne es zu entnehmen. false = Ring leer.
+    @inline(__always)
+    func peek(into e: inout AUEvent) -> Bool {
+        let h = head.load(ordering: .relaxed)
+        let t = tail.load(ordering: .acquiring)
+        guard h != t else { return false }
+        e = buffer[h & mask]
+        return true
+    }
+
     /// Konsument. false = Ring leer.
     @inline(__always)
     func pop(into e: inout AUEvent) -> Bool {
@@ -133,7 +143,14 @@ final class AUEventQueue {
     private let mainRing: AUEventRing
     /// Keyboard (v1.20.23): ein Produzent, der CoreMIDI-Empfangsthread.
     private let liveRing: AUEventRing
-    private let generation = ManagedAtomic<UInt32>(1)
+    /// Generation (untere 32 Bit) und letzter Not-Aus (obere 32 Bit) in EINEM Wert (v1.20.139,
+    /// Codex R29w-01): Not-Aus und neue Generation werden in einem Schritt wirksam, der Render liest
+    /// beide aus einer Ladung. Obere Hälfte: volle Generation des Not-Aus (nie 0), 0 = keiner.
+    /// Ab v1.20.140 (Testprüfung 29) ohne Kürzung: ein neuer Not-Aus trägt immer eine neuere
+    /// Generation als jeder frühere — gleich wird er erst nach 2³² Generationen. Die Belegung steht
+    /// nicht mehr darin: `beginOccupancy` löscht den offenen Not-Aus, bevor die neue Belegung gilt.
+    /// Nur Main schreibt (CAS).
+    private let state = ManagedAtomic<UInt64>(1)
     private let occupancy  = ManagedAtomic<UInt32>(1)
     /// false: kein Instrument geladen — Produzenten verwerfen sofort (kein Ring-Überlauf).
     private let active = ManagedAtomic<Bool>(false)
@@ -160,6 +177,9 @@ final class AUEventQueue {
     let peakEmits = ManagedAtomic<Int>(0)
     /// Blöcke eines Observers, dessen Belegung nicht (mehr) wirksam ist (R29v-02).
     let foreignRenders = ManagedAtomic<Int>(0)
+    /// Eintrittsmarke des einen Konsumenten und abgewiesene überlappende Aufrufe (R29x-02).
+    private let consuming = ManagedAtomic<Bool>(false)
+    let consumerOverlaps = ManagedAtomic<Int>(0)
     let peakFrames = ManagedAtomic<Int>(0)
     /// Adaptergrenzen (v1.20.52, Codex R6-08): Nullblöcke ohne Zustellung, Offsets über der
     /// Grenze von `AUEventSampleTimeImmediate` (< 4096) auf deren Rand gesetzt.
@@ -192,8 +212,7 @@ final class AUEventQueue {
     private let pending: UnsafeMutablePointer<AUEvent>
     private var pendingCount = 0
     private var lastPrunedGeneration: UInt32 = 0, lastPrunedOccupancy: UInt32 = 0
-    private let panicRequest = ManagedAtomic<UInt64>(0)
-    private var panicServed: UInt64 = 0               // zuletzt bedienter Auftrag (Generation | Belegung)
+    private var panicServed: UInt32 = 0               // zuletzt bedienter Not-Aus (obere Hälfte von `state`)
 
     /// Instrumente: Standardgrößen (Noten, Akkorde, Ratchets). Effekte bekommen nur
     /// Parameterwerte und kleinere Ringe (v1.17.3, Speicher bei 64 Kanälen).
@@ -247,7 +266,19 @@ final class AUEventQueue {
     }
 
     /// Verwirft alles bisher Eingereihte (Stop, Panik, Ausschalten).
-    func invalidate() { generation.wrappingIncrement(ordering: .acquiringAndReleasing) }
+    func invalidate() {
+        var old = state.load(ordering: .relaxed)
+        while true {
+            let new = old & 0xFFFF_FFFF_0000_0000 | UInt64(UInt32(truncatingIfNeeded: old) &+ 1)
+            let r = state.compareExchange(expected: old, desired: new, ordering: .acquiringAndReleasing)
+            if r.exchanged { return }
+            old = r.original
+        }
+    }
+
+    /// Aktuelle Generation (untere Hälfte von `state`).
+    @inline(__always)
+    private func loadGeneration() -> UInt32 { UInt32(truncatingIfNeeded: state.load(ordering: .acquiring)) }
 
     /// Latenzausgleich der Route in Host-Ticks (Main).
     func setLatencyAdvance(_ host: UInt64) { advance.store(host, ordering: .relaxed) }
@@ -257,7 +288,17 @@ final class AUEventQueue {
     /// Epoche, die Produzenten für die neue Belegung übergeben.
     @discardableResult
     func beginOccupancy() -> UInt32 {
-        occupancy.wrappingIncrementThenLoad(ordering: .acquiringAndReleasing)
+        // Erst den offenen Not-Aus der alten Belegung löschen (mit neuer Generation), dann die
+        // Belegung — `render` liest Belegung, `state`, Belegung und sieht so nie einen Not-Aus
+        // einer anderen Belegung als der, die es zweimal gleich gelesen hat.
+        var old = state.load(ordering: .relaxed)
+        while true {
+            let new = UInt64(UInt32(truncatingIfNeeded: old) &+ 1)
+            let r = state.compareExchange(expected: old, desired: new, ordering: .acquiringAndReleasing)
+            if r.exchanged { break }
+            old = r.original
+        }
+        return occupancy.wrappingIncrementThenLoad(ordering: .acquiringAndReleasing)
     }
 
     /// Aktuelle Belegung (Main: für Snapshot und Vorhören).
@@ -287,21 +328,24 @@ final class AUEventQueue {
         push(tickRing, value.bitPattern, compensated(hostTime), epoch, address: address, isParameter: true)
     }
 
-    /// Not-Aus (v1.20.135 … 138, Codex R29s-03, R29t-01/02, R29v-01): entwertet alles Eingereihte
-    /// und legt „All Notes Off“ auf allen 16 Kanälen als Auftrag ohne Ringplatz ab — der einzige Weg
-    /// für Stopp und Abschalten. Ein Veröffentlichungspunkt: erst der Auftrag mit der neuen
-    /// Generation, dann die Generation selbst. Wer ein Ereignis der neuen Generation sieht, sieht
-    /// also auch den Auftrag; `render` gibt ihn vor dem ersten solchen Ereignis aus. Gebunden an die
-    /// Belegung: Aus → Ein derselben Instanz behält ihn, eine neue Belegung lässt ihn verfallen.
-    /// Genau einmal zugestellt; mehrere Aufträge vor dem nächsten Block fallen zusammen. Nur Main
-    /// (einziger Schreiber von `generation`).
+    /// Not-Aus (v1.20.135 … 139, Codex R29s-03 … R29w-01): entwertet alles Eingereihte und legt
+    /// „All Notes Off“ auf allen 16 Kanälen ohne Ringplatz ab — der einzige Weg für Stopp und
+    /// Abschalten. Neue Generation und Not-Aus werden in EINEM atomaren Schritt wirksam (`state`):
+    /// ein Block, der Ereignisse der neuen Generation sieht, sieht ihren Not-Aus und gibt ihn davor
+    /// aus; ein Block der alten Generation sieht den bisherigen Not-Aus, nie einen noch nicht
+    /// wirksamen. Gebunden an die Belegung: Aus → Ein derselben Instanz behält ihn (`invalidate`
+    /// lässt die obere Hälfte stehen), eine neue Belegung löscht ihn (`beginOccupancy`). Je Not-Aus
+    /// genau eine Zustellung; mehrere vor dem nächsten Block fallen zum letzten zusammen. Main.
     func requestAllNotesOff() {
-        let next = generation.load(ordering: .acquiring) &+ 1
-        panicRequest.store(UInt64(next) << 32 | UInt64(occupancy.load(ordering: .acquiring)), ordering: .releasing)
-        #if DEBUG
-        _afterPanicPublished?()
-        #endif
-        generation.wrappingIncrement(ordering: .acquiringAndReleasing)
+        var old = state.load(ordering: .relaxed)
+        while true {
+            var g = UInt32(truncatingIfNeeded: old) &+ 1
+            if g == 0 { g = 1 }                                   // 0 heißt „kein Not-Aus“
+            let r = state.compareExchange(expected: old, desired: UInt64(g) << 32 | UInt64(g),
+                                          ordering: .acquiringAndReleasing)
+            if r.exchanged { return }
+            old = r.original
+        }
     }
 
     @discardableResult
@@ -325,7 +369,7 @@ final class AUEventQueue {
         // Reihenfolge ist der Vertrag (v1.20.53, Codex R10-01): erst Generation, dann Aktiv.
         // Main schaltet ab mit `setActive(false)` VOR `invalidate()`. Sieht der Produzent noch
         // „aktiv“, ist die gelesene Generation die alte — das Ereignis fällt im Render weg.
-        let gen = generation.load(ordering: .acquiring)
+        let gen = loadGeneration()
         #if DEBUG
         _afterLiveGenerationLoaded?()
         #endif
@@ -353,7 +397,7 @@ final class AUEventQueue {
     @inline(__always)
     private func push(_ ring: AUEventRing, _ packed: UInt32, _ hostTime: UInt64, _ epoch: UInt32?,
                       address: UInt64, isParameter: Bool, isLive: Bool = false, keepFree: Int = 0) -> Bool {
-        let gen = generation.load(ordering: .acquiring)                     // vor Aktiv (R10-01)
+        let gen = loadGeneration()                                          // vor Aktiv (R10-01)
         guard active.load(ordering: .acquiring) else { return true }         // niemand da
         let current = occupancy.load(ordering: .acquiring)
         let target = epoch ?? current
@@ -392,11 +436,22 @@ final class AUEventQueue {
     /// Render-Observer eines Instruments (v1.20.138, R29v-02): `bound` ist die Belegung, für die der
     /// Observer installiert wurde. Ist eine andere wirksam, entnimmt er nichts, stellt nichts zu und
     /// quittiert keinen Not-Aus — das bleibt dem Empfänger der passenden Belegung.
+    /// Ab v1.20.142 (R29y-03): `sysEx` wird im selben Eintritt vor den Ereignissen zugestellt — ein
+    /// überlappender Aufruf erreicht weder SysEx noch Ringe. Nicht entkommend (kein Heap im Render).
     @inline(__always)
     func render(bound: UInt32, hostStart: UInt64, hostValid: Bool, frames: Int, ticksPerFrame: Double,
+                sysEx: (UnsafePointer<UInt8>, Int) -> Void,
                 emit: (Int, UInt32) -> Void, emitParameter: (Int, UInt64, Float) -> Void) {
+        guard consuming.compareExchange(expected: false, desired: true, ordering: .acquiring).exchanged else {
+            consumerOverlaps.wrappingIncrement(ordering: .relaxed); return
+        }
+        defer { consuming.store(false, ordering: .releasing) }
+        #if DEBUG
+        _afterConsumerEntered?()
+        #endif
+        deliverSysEx(bound: bound, sysEx)
         render(hostStart: hostStart, hostValid: hostValid, frames: frames, ticksPerFrame: ticksPerFrame,
-               bound: bound, emit: emit, emitParameterTimed: { o, a, v, _, _ in emitParameter(o, a, v) })
+               bound: bound, entered: true, emit: emit, emitParameterTimed: { o, a, v, _, _ in emitParameter(o, a, v) })
     }
 
     /// Wie oben, mit der Belegung des Ereignisses (Freeze, R29d-01: die Stimme erbt sie).
@@ -411,8 +466,22 @@ final class AUEventQueue {
     /// der Startanker hängt nicht davon ab, welcher Block das Ereignis entnimmt).
     @inline(__always)
     func render(hostStart: UInt64, hostValid: Bool, frames: Int, ticksPerFrame: Double, bound: UInt32? = nil,
+                entered: Bool = false,
                 emit: (Int, UInt32) -> Void, emitParameterTimed emitParameter: (Int, UInt64, Float, UInt32, UInt64) -> Void) {
-        var gen = generation.load(ordering: .acquiring)
+        // Ein Konsument zur Zeit (v1.20.141, R29x-02): Ringköpfe, Warteliste und SysEx-Abruf gehören
+        // dem Block, der hier eintritt, bis zu seinem Ende. Ein zweiter, überlappender Aufruf (sollte
+        // nach dem Render-Vertrag nie vorkommen) wartet nicht, sondern kehrt sofort zurück und wird
+        // gezählt. `entered`: der Aufrufer hält die Marke schon (Instrument-Observer mit SysEx).
+        if !entered {
+            guard consuming.compareExchange(expected: false, desired: true, ordering: .acquiring).exchanged else {
+                consumerOverlaps.wrappingIncrement(ordering: .relaxed); return
+            }
+        }
+        defer { if !entered { consuming.store(false, ordering: .releasing) } }
+        #if DEBUG
+        if !entered { _afterConsumerEntered?() }
+        #endif
+        var gen = loadGeneration()
         var occ = occupancy.load(ordering: .acquiring)
         if let bound, occ != bound { foreignRenders.wrappingIncrement(ordering: .relaxed); return }
         #if DEBUG
@@ -435,9 +504,9 @@ final class AUEventQueue {
         // 1. Ringe in die Warteliste leeren — höchstens so viel, wie Platz ist (Main zuerst:
         //    Panik/Aufräumen sind „sofort").
         var drained = 0
-        var limited = drain(mainRing, gen: &gen, occ: &occ, drained: &drained)
-        limited = drain(liveRing, gen: &gen, occ: &occ, drained: &drained, coalesce: true) || limited
-        limited = drain(tickRing, gen: &gen, occ: &occ, drained: &drained) || limited
+        var limited = drain(mainRing, gen: &gen, occ: &occ, drained: &drained, bound: bound)
+        limited = drain(liveRing, gen: &gen, occ: &occ, drained: &drained, coalesce: true, bound: bound) || limited
+        limited = drain(tickRing, gen: &gen, occ: &occ, drained: &drained, bound: bound) || limited
         if frames > peakFrames.load(ordering: .relaxed) { peakFrames.store(frames, ordering: .relaxed) }
 
         // Zähler, die seit Blockbeginn gestiegen sind, gelten ab hier (nie rückwärts). Ab v1.20.134
@@ -446,9 +515,10 @@ final class AUEventQueue {
         // Weicht er ab, fallen veraltete Einträge, und ein zweites Leeren mit dem übrigen gemeinsamen
         // Budget holt z. B. die restlichen Panikmeldungen noch in diesen Block (Main → Live → Tick).
         // Zugesagt ist das nur, soweit das Budget reicht.
-        let g2 = generation.load(ordering: .acquiring), o2 = occupancy.load(ordering: .acquiring)
+        let g2 = loadGeneration(), o2 = occupancy.load(ordering: .acquiring)
         if counterIsNewer(g2, than: gen) { gen = g2 }
         if counterIsNewer(o2, than: occ) { occ = o2 }
+        if let bound, occ != bound { foreignRenders.wrappingIncrement(ordering: .relaxed); return }
         if gen != lastPrunedGeneration || occ != lastPrunedOccupancy {
             var keep = 0
             for i in 0..<pendingCount where pending[i].generation == gen && pending[i].epoch == occ {
@@ -456,30 +526,32 @@ final class AUEventQueue {
             }
             pendingCount = keep
             lastPrunedGeneration = gen; lastPrunedOccupancy = occ
-            limited = drain(mainRing, gen: &gen, occ: &occ, drained: &drained)
-            limited = drain(liveRing, gen: &gen, occ: &occ, drained: &drained, coalesce: true) || limited
-            limited = drain(tickRing, gen: &gen, occ: &occ, drained: &drained) || limited
+            limited = drain(mainRing, gen: &gen, occ: &occ, drained: &drained, bound: bound)
+            limited = drain(liveRing, gen: &gen, occ: &occ, drained: &drained, coalesce: true, bound: bound) || limited
+            limited = drain(tickRing, gen: &gen, occ: &occ, drained: &drained, bound: bound) || limited
             #if DEBUG
             _afterSecondDrain?()
             #endif
         }
-        // Gemeinsame Ausgabegrenze (v1.20.138, R29u-01/02, R29v-01): erst der abschließende
-        // Zählerstand (R29r-02), dann der Not-Aus-Auftrag. Der Auftrag trägt die Generation, die er
-        // einführt, und ist vor ihr veröffentlicht — hat dieser Block den Stand dieser Generation
-        // (über den Zähler oder ein entnommenes Ereignis), sieht er auch den Auftrag. Ein Auftrag
-        // einer neueren Generation bleibt offen; was dieser Block ausgibt, liegt dann vor ihm.
+        // Gemeinsame Ausgabegrenze (v1.20.139, R29u-01 … R29w-01): eine Ladung von `state` liefert
+        // Generation und Not-Aus zusammen (R29r-02: abschließender Stand), danach die Belegung.
         // Kein drittes Leeren.
-        let g3 = generation.load(ordering: .acquiring), o3 = occupancy.load(ordering: .acquiring)
-        if counterIsNewer(g3, than: gen) { gen = g3 }
-        if counterIsNewer(o3, than: occ) { occ = o3 }
-        if let bound, occ != bound { foreignRenders.wrappingIncrement(ordering: .relaxed); return }
+        // Belegung, `state`, Belegung (v1.20.140): nur bei zweimal gleicher Belegung gehört ein
+        // sichtbarer Not-Aus zu ihr; sonst bleibt er offen bis zum nächsten Block.
         #if DEBUG
         _beforePanicRead?()
         #endif
-        let request = panicRequest.load(ordering: .acquiring)
+        let o3a = occupancy.load(ordering: .acquiring)
+        let s3 = state.load(ordering: .acquiring)
         #if DEBUG
         _afterPanicRead?()
         #endif
+        let o3 = occupancy.load(ordering: .acquiring)
+        let g3 = UInt32(truncatingIfNeeded: s3)
+        let panicTag = o3a == o3 ? UInt32(truncatingIfNeeded: s3 >> 32) : 0
+        if counterIsNewer(g3, than: gen) { gen = g3 }
+        if counterIsNewer(o3, than: occ) { occ = o3 }
+        if let bound, occ != bound { foreignRenders.wrappingIncrement(ordering: .relaxed); return }
         // Diagnose einmal je Block, nach beiden Durchgängen (R29r-03): zählt, ob der letzte Durchgang
         // die Platz- oder Entnahmegrenze erreicht hat — auch wenn dabei genau alles hineinpasste
         // (Sättigungssignal, R29s-04).
@@ -487,20 +559,12 @@ final class AUEventQueue {
         #if DEBUG
         _lastDrainCount = drained
         #endif
-        // Not-Aus: einmal, vor allem anderen. Belegung des Auftrags älter → verfällt, neuer → offen;
-        // gleiche Belegung: zustellen, sobald dieser Block seine Generation (oder eine spätere) hat.
+        // Not-Aus: einmal, vor allem anderen (er gehört zur zweimal gleich gelesenen Belegung).
         var calls = 0
-        if request != 0, request != panicServed {
-            let rOcc = UInt32(truncatingIfNeeded: request), rGen = UInt32(truncatingIfNeeded: request >> 32)
-            if rOcc == occ {
-                if !counterIsNewer(rGen, than: gen) {
-                    panicServed = request
-                    for ch in 0..<16 { emit(0, AUEvent.pack(0xB0 | UInt8(ch), 123, 0)) }
-                    calls = 16
-                }
-            } else if counterIsNewer(occ, than: rOcc) {
-                panicServed = request                                        // abgelöste Belegung: verfällt
-            }
+        if panicTag != 0, panicTag != panicServed {
+            panicServed = panicTag
+            for ch in 0..<16 { emit(0, AUEvent.pack(0xB0 | UInt8(ch), 123, 0)) }
+            calls = 16
         }
         guard pendingCount > 0 else {
             if calls > peakEmits.load(ordering: .relaxed) { peakEmits.store(calls, ordering: .relaxed) }
@@ -571,11 +635,17 @@ final class AUEventQueue {
     /// Warteliste begrenzt (Rest bleibt im Ring).
     @inline(__always)
     private func drain(_ ring: AUEventRing, gen: inout UInt32, occ: inout UInt32,
-                       drained: inout Int, coalesce: Bool = false) -> Bool {
+                       drained: inout Int, coalesce: Bool = false, bound: UInt32? = nil) -> Bool {
         var e = AUEvent.empty
         // Zwei Grenzen: Platz in der Warteliste und Gesamtzahl der Entnahmen je Block —
         // auch verworfene (veraltete) Ereignisse zählen, sonst wäre die Arbeit unbegrenzt.
         while pendingCount < pendingCapacity, drained < pendingCapacity {
+            if let bound {
+                // Gebundener Empfänger (R29w-02): ein Ereignis einer neueren Belegung bleibt im
+                // Ring — es gehört dem Empfänger dieser Belegung.
+                guard ring.peek(into: &e) else { return false }
+                if counterIsNewer(e.epoch, than: bound) { return false }
+            }
             guard ring.pop(into: &e) else { return false }
             drained += 1
             if counterIsNewer(e.generation, than: gen) { gen = e.generation }
@@ -633,63 +703,133 @@ final class AUEventQueue {
     // und nur einen zurückgemeldeten oder nie genommenen Puffer. Ein Paket zur Zeit.
     // Kopf des Puffers: Länge (Int32), Belegung (UInt32), Generation (UInt32), dann die Bytes.
 
-    static let maxSysExBytes = 64 * 1024
+    /// Arbeitsgrenze je Block (v1.20.143, R29z-02): ein Paket wird in einem Block vollständig
+    /// zugestellt, also höchstens so viele Bytes und Nachrichten (Scheduler-Aufrufe). Der Katalog
+    /// braucht höchstens 88 Nachrichten und 13,7 KB je Klang (gemessen an 9079 Klängen).
+    static let maxSysExBytes = 32 * 1024
+    static let maxSysExMessages = 128
     private static let sysExHeader = 16
     private let sysExOffer = ManagedAtomic<UInt>(0)
     private let sysExDone  = ManagedAtomic<UInt>(0)
-    /// Main: der abgelegte Puffer, bis er zurückgemeldet ist.
+    /// Main: der abgelegte Puffer, bis er zurückgemeldet ist, mit Auftragsnummer und Belegung.
     private var sysExOwned: UnsafeMutableRawPointer?
+    private var sysExOwnedTicket: UInt64 = 0
+    private var sysExOwnedOccupancy: UInt32 = 0
+    /// Main (v1.20.141, R29x-01): höchstens ein vorgemerktes Paket, solange das abgelegte aussteht;
+    /// Ausgänge erledigter Aufträge bis zur Abfrage durch ihren Auftraggeber.
+    private var sysExQueued: (ticket: UInt64, bytes: [UInt8], occupancy: UInt32, generation: UInt32)?
+    /// Höchstzahl offener Aufträge samt noch nicht abgefragter Ausgänge (R29y-04): jeder angenommene
+    /// Auftrag hat seinen Ergebnisplatz sicher; ist keiner frei, wird nicht angenommen.
+    static let maxSysExTickets = 16
+    private var sysExResults: [UInt64: SysExState] = [:]
+    private var sysExNextTicket: UInt64 = 0
 
     enum SysExState: Equatable { case idle, pending, delivered, dropped }
 
-    /// Main: legt ein Paket für die aktuelle Belegung ab. false: ein Paket steht noch aus, kein
-    /// Instrument aktiv oder die Bytes sind keine vollständigen F0 … F7-Nachrichten.
-    func offerSysEx(_ bytes: [UInt8]) -> Bool {
-        _ = sysExState()                                 // erledigtes Paket abholen
-        guard sysExOwned == nil, isActive, Self.isSysExPacket(bytes) else { return false }
+    /// Main: legt ein Paket für die aktuelle Belegung ab und liefert seine Auftragsnummer (v1.20.141,
+    /// R29x-01). Steht noch ein Paket aus, wird das neue vorgemerkt — ein Paket einer abgelösten
+    /// Belegung wird dafür zurückgezogen. nil: schon eins vorgemerkt, kein Instrument aktiv oder die
+    /// Bytes sind keine vollständigen F0 … F7-Nachrichten. Status und Rückzug nur mit der Nummer.
+    func offerSysEx(_ bytes: [UInt8]) -> UInt64? {
+        pumpSysEx()
+        let open = (sysExOwned != nil ? 1 : 0) + (sysExQueued != nil ? 1 : 0) + sysExResults.count
+        guard sysExQueued == nil, open < Self.maxSysExTickets, isActive, Self.isSysExPacket(bytes) else { return nil }
+        sysExNextTicket &+= 1
+        let ticket = sysExNextTicket
+        let occ = occupancy.load(ordering: .acquiring), gen = loadGeneration()
+        if sysExOwned == nil { placeSysEx(bytes, ticket: ticket, occupancy: occ, generation: gen) }
+        else { sysExQueued = (ticket, bytes, occ, gen) }
+        return ticket
+    }
+
+    /// Belegung und Generation der Annahme (R29y-01): ein vorgemerktes Paket gilt nach demselben
+    /// Vertrag wie ein abgelegtes — eine Entwertung seit der Annahme lässt es fallen.
+    private func placeSysEx(_ bytes: [UInt8], ticket: UInt64, occupancy occ: UInt32, generation gen: UInt32) {
         let p = UnsafeMutableRawPointer.allocate(byteCount: Self.sysExHeader + bytes.count, alignment: 8)
         p.storeBytes(of: Int32(bytes.count), as: Int32.self)
-        p.storeBytes(of: occupancy.load(ordering: .acquiring), toByteOffset: 4, as: UInt32.self)
-        p.storeBytes(of: generation.load(ordering: .acquiring), toByteOffset: 8, as: UInt32.self)
+        p.storeBytes(of: occ, toByteOffset: 4, as: UInt32.self)
+        p.storeBytes(of: gen, toByteOffset: 8, as: UInt32.self)
         bytes.withUnsafeBytes { (p + Self.sysExHeader).copyMemory(from: $0.baseAddress!, byteCount: bytes.count) }
-        sysExOwned = p
+        sysExOwned = p; sysExOwnedTicket = ticket; sysExOwnedOccupancy = occ
+        #if DEBUG
+        _sysExPublished += 1
+        #endif
         sysExDone.store(0, ordering: .relaxed)
         sysExOffer.store(UInt(bitPattern: p), ordering: .releasing)
-        return true
     }
 
-    /// Main: Stand des abgelegten Pakets; ein zurückgemeldeter Puffer wird hier freigegeben.
-    func sysExState() -> SysExState {
-        guard let p = sysExOwned else { return .idle }
-        let d = sysExDone.load(ordering: .acquiring)
-        guard d & ~UInt(1) == UInt(bitPattern: p) else { return .pending }
-        p.deallocate(); sysExOwned = nil
+    private func settleSysEx(_ result: SysExState) {
+        sysExOwned?.deallocate(); sysExOwned = nil
         sysExDone.store(0, ordering: .relaxed)
-        return d & 1 == 0 ? .delivered : .dropped
+        sysExResults[sysExOwnedTicket] = result        // Platz bei der Annahme reserviert
     }
 
-    /// Main: ein noch nicht genommenes Angebot zurückziehen (Instrument weg, Wartezeit um).
-    /// `.dropped`: zurückgezogen; `.pending`: der Render-Durchlauf hat es gerade (später erneut
-    /// fragen); sonst der Ausgang, der inzwischen feststand.
-    @discardableResult
-    func withdrawSysEx() -> SysExState {
-        guard let p = sysExOwned else { return .idle }
-        if sysExOffer.compareExchange(expected: UInt(bitPattern: p), desired: 0, ordering: .acquiringAndReleasing).exchanged {
-            p.deallocate(); sysExOwned = nil
-            return .dropped
+    /// Main: erledigtes Paket abholen, ein noch nicht genommenes Paket einer abgelösten Belegung
+    /// zurückziehen, dann ein vorgemerktes ablegen (oder verwerfen, wenn seine Belegung vorbei ist).
+    private func pumpSysEx() {
+        if let p = sysExOwned {
+            let d = sysExDone.load(ordering: .acquiring)
+            if d & ~UInt(1) == UInt(bitPattern: p) {
+                settleSysEx(d & 1 == 0 ? .delivered : .dropped)
+            } else if sysExOwnedOccupancy != occupancy.load(ordering: .acquiring),
+                      sysExOffer.compareExchange(expected: UInt(bitPattern: p), desired: 0,
+                                                 ordering: .acquiringAndReleasing).exchanged {
+                settleSysEx(.dropped)
+            }
         }
-        return sysExState()
+        // Vormerkung unabhängig vom abgelegten Paket prüfen (R29y-01/02): abgelöste Belegung oder
+        // Entwertung seit der Annahme → verworfen, der Platz wird frei.
+        if let next = sysExQueued,
+           next.occupancy != occupancy.load(ordering: .acquiring) || next.generation != loadGeneration() || !isActive {
+            sysExQueued = nil
+            sysExResults[next.ticket] = .dropped
+        }
+        guard sysExOwned == nil, let next = sysExQueued else { return }
+        sysExQueued = nil
+        placeSysEx(next.bytes, ticket: next.ticket, occupancy: next.occupancy, generation: next.generation)
+    }
+
+    /// Main: Stand des Auftrags `ticket`; ein Ausgang wird einmal gemeldet, danach `.idle`.
+    func sysExState(_ ticket: UInt64) -> SysExState {
+        pumpSysEx()
+        if sysExOwned != nil, sysExOwnedTicket == ticket { return .pending }
+        if sysExQueued?.ticket == ticket { return .pending }
+        return sysExResults.removeValue(forKey: ticket) ?? .idle
+    }
+
+    /// Main: Auftrag `ticket` zurückziehen (Instrument weg, Wartezeit um). Andere Aufträge bleiben
+    /// unberührt. `.dropped`: zurückgezogen; `.pending`: der Render-Durchlauf hat ihn gerade
+    /// (später erneut fragen); sonst der Ausgang, der inzwischen feststand.
+    @discardableResult
+    func withdrawSysEx(_ ticket: UInt64) -> SysExState {
+        // Eigene Vormerkung zuerst entfernen (v1.20.143, R29z-01) — sonst könnte der Abgleich sie
+        // gerade jetzt dem Render-Durchlauf veröffentlichen.
+        if sysExQueued?.ticket == ticket { sysExQueued = nil; return .dropped }
+        pumpSysEx()
+        if let p = sysExOwned, sysExOwnedTicket == ticket {
+            if sysExOffer.compareExchange(expected: UInt(bitPattern: p), desired: 0, ordering: .acquiringAndReleasing).exchanged {
+                settleSysEx(.dropped)
+                pumpSysEx()
+                _ = sysExResults.removeValue(forKey: ticket)
+                return .dropped
+            }
+            return .pending
+        }
+        return sysExResults.removeValue(forKey: ticket) ?? .idle
     }
 
     /// Vollständige SysEx-Nachrichten hintereinander: jede beginnt mit F0, endet mit F7, dazwischen
-    /// nur Datenbytes (< 0x80).
+    /// nur Datenbytes (< 0x80). Höchstens `maxSysExBytes` Bytes und `maxSysExMessages` Nachrichten.
     static func isSysExPacket(_ b: [UInt8]) -> Bool {
         guard !b.isEmpty, b.count <= maxSysExBytes, b.first == 0xF0, b.last == 0xF7 else { return false }
-        var inside = false
+        var inside = false, messages = 0
         for x in b {
             switch x {
             case 0xF0: if inside { return false }; inside = true
-            case 0xF7: if !inside { return false }; inside = false
+            case 0xF7:
+                if !inside { return false }; inside = false
+                messages += 1
+                if messages > maxSysExMessages { return false }
             default: if x >= 0x80 || !inside { return false }
             }
         }
@@ -699,13 +839,28 @@ final class AUEventQueue {
     /// Audio-Thread (Render-Observer, vor `render`): stellt ein angebotenes Paket zu. `send`
     /// bekommt jede Nachricht (Zeiger, Länge). Kein Heap, kein Lock; Arbeit ≤ Paketlänge.
     @inline(__always)
-    func deliverSysEx(_ send: (UnsafePointer<UInt8>, Int) -> Void) {
+    func deliverSysEx(bound: UInt32? = nil, _ send: (UnsafePointer<UInt8>, Int) -> Void) {
+        // Gebundener Empfänger (R29w-03): fremde Belegung → nichts entnehmen.
+        if let bound, occupancy.load(ordering: .acquiring) != bound { return }
+        #if DEBUG
+        _afterSysExBoundCheck?()
+        #endif
         let a = sysExOffer.exchange(0, ordering: .acquiring)
         guard a != 0, let p = UnsafeMutableRawPointer(bitPattern: a) else { return }
+        #if DEBUG
+        _afterSysExTaken?()
+        #endif
         let n = Int(p.load(as: Int32.self))
+        let target = p.load(fromByteOffset: 4, as: UInt32.self)
+        if let bound, counterIsNewer(target, than: bound) {
+            // Paket einer neueren Belegung: zurücklegen, nicht quittieren. Main bietet nicht neu an,
+            // solange es das Paket besitzt; ein Rückzug wartet auf `.pending` und versucht es erneut.
+            if sysExOffer.compareExchange(expected: 0, desired: a, ordering: .releasing).exchanged { return }
+        }
         let ok = active.load(ordering: .acquiring)
-            && p.load(fromByteOffset: 4, as: UInt32.self) == occupancy.load(ordering: .acquiring)
-            && p.load(fromByteOffset: 8, as: UInt32.self) == generation.load(ordering: .acquiring)
+            && (bound.map { target == $0 } ?? true)
+            && target == occupancy.load(ordering: .acquiring)
+            && p.load(fromByteOffset: 8, as: UInt32.self) == loadGeneration()
         if ok {
             let bytes = UnsafePointer((p + Self.sysExHeader).assumingMemoryBound(to: UInt8.self))
             var start = 0
@@ -730,8 +885,24 @@ final class AUEventQueue {
     var _afterCountersLoaded: (() -> Void)?
     /// Tests (R29r-02): nach dem zweiten Leeren, vor dem abschließenden Zählerstand.
     var _afterSecondDrain: (() -> Void)?
-    /// Tests (R29v-01): zwischen veröffentlichtem Not-Aus-Auftrag und neuer Generation.
-    var _afterPanicPublished: (() -> Void)?
+    /// Tests (R29x-02): direkt nach dem Eintritt des Konsumenten.
+    var _afterConsumerEntered: (() -> Void)?
+    /// Tests (R29x-03): Konsumentenrolle übernehmen — Render-Durchläufe kehren dann sofort zurück —
+    /// und die Ringe selbst leeren.
+    func _holdConsumer() -> Bool { consuming.compareExchange(expected: false, desired: true, ordering: .acquiring).exchanged }
+    func _releaseConsumer() { consuming.store(false, ordering: .releasing) }
+    func _popAllForTest() -> [AUEvent] {
+        var out: [AUEvent] = [], e = AUEvent.empty
+        for r in [mainRing, liveRing, tickRing] { while r.pop(into: &e) { out.append(e) } }
+        return out
+    }
+    /// Tests (R29w-03): nach der Bindungsprüfung des SysEx-Abrufs.
+    var _afterSysExBoundCheck: (() -> Void)?
+    /// Tests (R29y-03): nach dem Abholen des Angebots.
+    var _afterSysExTaken: (() -> Void)?
+    /// Tests (R30-01): Zahl der Veröffentlichungen an den Render-Durchlauf.
+    private(set) var _sysExPublished = 0
+
     /// Tests (R29u-01/02): vor bzw. nach dem Lesen des Not-Aus-Auftrags.
     var _beforePanicRead: (() -> Void)?
     var _afterPanicRead: (() -> Void)?

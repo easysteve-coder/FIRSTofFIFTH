@@ -198,13 +198,14 @@ final class PluginLifecycle {
                 guard frameCount > 0 else { q.zeroBlocks.wrappingIncrement(ordering: .relaxed); return }
                 // Mehrere Ausgangsbusse (v1.19.0): nur der erste Aufruf des Zyklus stellt zu.
                 guard binding.beginsCycle(ts, frames: frameCount) else { return }
-                // Klang aus dem Katalog (v1.20.75): SysEx vor den Ereignissen des Blocks.
-                q.deliverSysEx { bytes, count in schedule(AUEventSampleTimeImmediate, 0, count, bytes) }
-                // Feste Bindung an die Belegung dieser Instanz (R29v-02).
+                // Feste Bindung an die Belegung dieser Instanz (R29v-02); Klang aus dem Katalog
+                // (v1.20.75) als SysEx vor den Ereignissen des Blocks, im selben Eintritt (R29y-03).
                 q.render(bound: occupancy, hostStart: ts.mHostTime,
                          hostValid: ts.mFlags.contains(.hostTimeValid),
                          frames: Int(frameCount),
-                         ticksPerFrame: ticksPerFrame, emit: { offset, packed in
+                         ticksPerFrame: ticksPerFrame,
+                         sysEx: { bytes, count in schedule(AUEventSampleTimeImmediate, 0, count, bytes) },
+                         emit: { offset, packed in
                     var bytes = (UInt8(truncatingIfNeeded: packed),
                                  UInt8(truncatingIfNeeded: packed >> 8),
                                  UInt8(truncatingIfNeeded: packed >> 16))

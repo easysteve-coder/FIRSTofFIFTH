@@ -5,6 +5,67 @@ Format: [Semantische Versionierung](https://semver.org/lang/de/)
 
 ---
 
+## [1.20.145] — 2026-11-28
+
+- **KI-Assistent: geführte Einrichtung der Verbindung** (Stephan: „da sollte eine Anleitung in dem KI-Bereich von FoF liegen, oder ein Assistent, der hilft, die Verbindung herzustellen“). Im Assistenten Zahnrad → „Verbindung einrichten …“, im leeren Chat ein Hinweis, solange der Weg nicht bereit ist. Schritte mit Haken: passendes macOS, Programm installiert, mit dem Abo angemeldet. Zu jedem offenen Schritt der offizielle Befehl des Anbieters (Claude Code, Codex, Mistral Vibe) zum Kopieren oder „Im Terminal ausführen“, dazu die Anleitung des Anbieters; erneute Prüfung auf Knopfdruck und von selbst, sobald FoF wieder nach vorn kommt. Eigener Server und Kopieren und Einfügen sind beschrieben. FoF installiert nichts selbst; ins Terminal gehen nur die festen Befehle. Benutzerhandbuch: Abschnitt 21.
+
+---
+
+## [1.20.144] — 2026-11-28
+
+Nachprüfung 30 durch Codex: **statische Abnahme erteilt**, Geräteabnahme am vollständigen Audio-Aufbau offen. Die drei Testhinweise sind eingearbeitet — nur Tests, kein geändertes Verhalten:
+- Rückzug eines vorgemerkten Klangs zählt Veröffentlichungen an den Audio-Durchlauf; mit der früheren Reihenfolge scheitert der Test (R30-01).
+- Die Byte-Grenze wird mit einem sonst gültigen Paket von 32 769 Bytes geprüft (R30-02).
+- Das Test-Instrument prüft die Reihenfolge in seiner Ereignisliste: kein Note-On vor einem SysEx-Ereignis; mit vertauschter Zustellung scheitert der Test (R30-03).
+
+---
+
+## [1.20.143] — 2026-11-28
+
+Nachprüfung 29z durch Codex — Klangpakete:
+- **Rückzug eines wartenden Klangs:** Wird ein nur vorgemerktes Klangpaket zurückgezogen, erreicht es den Audio-Durchlauf nie — der Rückzug entfernt es, bevor ein Abgleich es veröffentlichen könnte (R29z-01).
+- **Feste Arbeitsgrenze je Block:** Ein Klangpaket hat höchstens 128 Nachrichten und 32 KB (bisher 64 KB ohne Nachrichtengrenze) und wird in einem Block vollständig vor den Noten zugestellt. Der Katalog braucht höchstens 88 Nachrichten und 13,7 KB (nachgemessen an allen 9079 Klängen). Gemessen am echten Plug-in-Adapter, optimiert: ein Block mit dem größten erlaubten Paket und 512 Noten 0,07 ms, nur Noten 0,035 ms (R29z-02).
+
+---
+
+## [1.20.142] — 2026-11-28
+
+Nachprüfung 29y durch Codex — Klangpakete:
+- **Vorgemerkte Klänge gelten wie abgelegte:** Ein vorgemerktes Klangpaket merkt sich Belegung und Generation seiner Annahme. Ein Stopp oder Aus/Ein dazwischen lässt es ausfallen wie ein schon abgelegtes Paket; ein danach angenommenes kommt an (R29y-01).
+- **Alte Vormerkung blockiert den neuen Klang nicht:** Eine Vormerkung des alten Instruments wird bei jedem Abgleich geprüft und verworfen, auch wenn der Audio-Durchlauf das vorige Paket gerade hält; der Klang des neuen Instruments wird angenommen (R29y-02).
+- **Klangpaket und Noten in einem Eintritt:** Der Empfänger eines Instruments holt Klangpaket und Noten unter derselben Eintrittsmarke ab; ein überlappender Aufruf erreicht keins von beiden. Das Paket kommt im ersten zugelassenen Block vor dessen Noten (R29y-03).
+- **Rückmeldungen gehen nicht verloren:** Jeder angenommene Auftrag hat seinen Ergebnisplatz sicher; ist der Speicher voll, wird nicht angenommen statt ein Ergebnis still zu verwerfen (R29y-04).
+- Freeze-Durchlauftest mit begrenztem Aufbau und Nachweis beider Abweisungen (R29y-05). Lastmessung nach der Eintrittsmarke: gebunden 0,015/0,042 ms, ungebunden 0,009/0,027 ms (Median/Max, 512 Meldungen je Block, optimiert).
+
+---
+
+## [1.20.141] — 2026-11-28
+
+Nachprüfung 29x durch Codex:
+- **Klangpakete mit Auftragsnummer:** Jedes SysEx-Paket eines Katalogklangs bekommt eine eigene Nummer; Status und Rückzug gelten nur für diese Nummer. Beim Instrumentwechsel blockiert ein noch offenes Paket des alten Instruments das neue nicht mehr (es wird zurückgezogen, das neue kommt genau einmal an), eine verspätete Abfrage oder Frist des alten Pakets quittiert oder zieht das neue nicht mehr zurück. Steht ein Paket aus, wird ein weiteres vorgemerkt statt abgelehnt (R29x-01).
+- **Ein Empfänger zur Zeit:** Die Warteschlange eines Instruments lässt nur einen abholenden Render-Durchlauf zur Zeit zu; ein überlappender kehrt sofort zurück und wird gezählt — ohne Warten, ohne Lock (R29x-02).
+- **Tests:** Wechsel am echten Plug-in-Adapter mit fester Reihenfolge (A vor B und B vor A), je Block geprüft; Freeze-Wiederholung durch den echten Takt-Thread mit vollem Ring, eingereihter Lage und Host-Zeit — mit Gegenprobe (scheitert, wenn abgelehnte Meldungen nicht wiederholt werden) (R29x-03).
+
+---
+
+## [1.20.140] — 2026-11-28
+
+Testprüfung 29 durch Codex:
+- **Not-Aus-Kennung ohne Zusammenstoß:** Der Not-Aus trägt die volle Generation statt einer gekürzten. Bisher konnte nach 65 536 Generationen ein neuer Not-Aus für schon erledigt gehalten oder nach 32 768 Belegungen einem anderen Instrument zugeordnet werden. Ein Instrumentwechsel löscht jetzt den offenen Not-Aus des alten Instruments; der Render liest Belegung, Zustand und Belegung, damit ein Not-Aus nur der Belegung gilt, für die er gedacht war.
+- **Neue Tests:** Gegenprobe zweier Not-Aus und der Kennung gegen 1.20.138/1.20.139 (scheitern dort, bestehen jetzt), Wechsel des Empfängers am echten Plug-in-Adapter mit zwei Test-Instrumenten (Anschlag, 16 × CC123, SysEx), Last des gebundenen Empfängers (gemessen, optimiert: Median 0,011 ms, Max 0,026 ms bei 512 Meldungen je Block; ungebunden 0,009/0,026 ms), Wiederholung abgelehnter Freeze-Meldungen im Takt-Thread (`TickKernel.freezeStep`, Verhalten unverändert).
+
+---
+
+## [1.20.139] — 2026-11-28
+
+Nachprüfung 29w durch Codex:
+- **Zwei Not-Aus kurz hintereinander verdecken sich nicht mehr:** Not-Aus und Verwerfen der geplanten Noten stehen jetzt in einem einzigen Wert und werden in einem Schritt gültig. Ein Audioblock sieht immer den Not-Aus, der zu seinem Stand gehört — nie einen, der erst noch kommt (R29w-01).
+- **Auslaufender Empfänger rührt nichts Neues an:** Der Empfänger eines abgelösten Instruments holt keine Meldungen für das neue mehr aus der Warteschlange; sie bleiben für den neuen Empfänger liegen. Die Regel, wem Warteschlange und Warteliste gehören, steht in ENGINEERING (R29w-02).
+- **Klänge (SysEx) mit derselben Bindung:** Ein Klangpaket für das neue Instrument wird vom alten Empfänger weder gesendet noch abgehakt, sondern zurückgelegt; das neue Instrument bekommt es genau einmal (R29w-03).
+- Tests in `AUHostTests` und `SoundCatalogTests`.
+
+---
+
 ## [1.20.138] — 2026-11-28
 
 Nachprüfung 29v durch Codex — Not-Aus in einem Schritt, Empfänger fest gebunden:

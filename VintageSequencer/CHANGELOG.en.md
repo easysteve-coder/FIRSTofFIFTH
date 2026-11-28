@@ -5,6 +5,48 @@ Notable changes per version. The detailed German changelog, including technical 
 
 ---
 
+## [1.20.145] — 2026-11-28
+
+- AI assistant: guided connection setup (gear → “Set up connection…”, or the hint in the empty chat). Checks macOS, program installed and subscription sign-in step by step, shows the provider’s official command to copy or run in Terminal, and checks again when FIRSTofFIFTH comes back to the front.
+
+---
+
+## [1.20.144] — 2026-11-28
+
+- Codex review 30: static acceptance; three test refinements (withdraw publication count, isolated byte limit, SysEx-before-note order at the adapter), each with a failing counter-check.
+
+---
+
+## [1.20.143] — 2026-11-28
+
+- Catalog SysEx: withdrawing a queued packet never publishes it; packets limited to 128 messages and 32 KB per block (adapter measured: 0.07 ms with 512 notes).
+
+---
+
+## [1.20.142] — 2026-11-28
+
+- Catalog SysEx: queued packets keep their generation and occupancy, stale queued packets are dropped independently, SysEx shares the consumer entry with MIDI, result slots are reserved per ticket.
+
+---
+
+## [1.20.141] — 2026-11-28
+
+- Catalog sound SysEx packets carry a ticket (state and withdraw per ticket, one queued packet); one consumer at a time per instrument queue; adapter and freeze tick integration tests.
+
+---
+
+## [1.20.140] — 2026-11-28
+
+- Instrument queue: the all-notes-off tag uses the full generation (no collision after 65 536 generations or 32 768 occupancies) and is cleared on an instrument change; new adapter, load and freeze-retry tests.
+
+---
+
+## [1.20.139] — 2026-11-28
+
+- Instrument queue: generation and all-notes-off live in one atomic value; a bound receiver never takes MIDI or SysEx meant for a newer instance.
+
+---
+
 ## [1.20.138] — 2026-11-28
 
 - Instrument all-notes-off is published before its new generation in one step; render observers are bound to their occupancy and never drain or acknowledge for another instance.

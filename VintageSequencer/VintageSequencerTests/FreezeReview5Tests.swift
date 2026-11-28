@@ -869,4 +869,118 @@ extension FreezeTests {
         #expect(full.ok && ref.ok)
         if !_isDebugAssertConfiguration() { #expect(full.max < block && ref.max < block, "\(full.max) \(ref.max) ms") }
     }
+
+    /// Testprüfung 29 (v1.20.140): ein abgelehnter Freeze-Start bzw. -Schnitt (voller Ring) wird
+    /// im nächsten Puls wiederholt — Start mit Lage, Schnitt erneut; danach Ruhe.
+    @Test func freezeTickRetriesARejectedPush() {
+        var log: [String] = []
+        var accept = false
+        func step(muted: Bool, start atStart: Bool, joined: Bool = false, _ audible: Bool) -> Bool {
+            TickKernel.freezeStep(muted: muted, atLoopStart: atStart, joined: joined, wasAudible: audible,
+                                  cut: { log.append("cut"); return accept },
+                                  start: { log.append($0 ? "start" : "join"); return accept })
+        }
+        var audible = false
+        audible = step(muted: false, start: true, audible)         // Schleifenbeginn abgelehnt
+        #expect(!audible && log == ["start"])
+        accept = true
+        audible = step(muted: false, start: false, audible)        // nächster Puls: Einstieg mit Lage
+        #expect(audible && log == ["start", "join"])
+        audible = step(muted: false, start: false, audible)        // läuft: keine Meldung
+        #expect(audible && log.count == 2)
+        accept = false
+        audible = step(muted: true, start: false, audible)         // Schnitt abgelehnt
+        #expect(audible && log.last == "cut")
+        accept = true
+        audible = step(muted: true, start: false, audible)         // wiederholt, angenommen
+        #expect(!audible && log.suffix(2) == ["cut", "cut"])
+        audible = step(muted: true, start: false, audible)         // stumm: keine Meldung
+        #expect(!audible && log.count == 4)
+        // Neue Spur mitten in der Schleife: Einstieg mit Lage, auch wenn „hörbar“ schon gilt.
+        #expect(step(muted: false, start: false, joined: true, true) && log.last == "join")
+    }
+
+    /// R29x-03: Wiederholung abgelehnter Freeze-Meldungen im echten Takt-Thread mit vollem Ring.
+    /// Start auf dem Schleifenbeginn abgelehnt → im nächsten Puls genau ein Einstieg mit dessen Lage
+    /// und Host-Zeit, danach Ruhe; Schnitt beim Verstummen abgelehnt → im nächsten Puls genau ein
+    /// Schnitt, danach Ruhe.
+    @Test func freezeRetryThroughTheTickWithAFullRing() async throws {
+        let engine = SequencerEngine()
+        let rack = engine.rack
+        rack._instantiateOverride = { _, done in done(AVAudioUnitSampler()) }
+        defer { rack._instantiateOverride = nil }
+        let ch = try #require(rack.addChannel(name: "Frz"))
+        rack.setMuted(ch, true)
+        rack.setInstrument(Self.retrySampler, for: ch)
+        try #require(rack.instrumentStatus[ch] == .ready)
+        for x in engine.patterns[0].tracks { for i in x.lane.steps.indices { x.lane.steps[i].isActive = false } }
+        let t = engine.patterns[0].tracks[0]
+        t.instrumentID = ch
+        t.lane.stepCount = 4
+        t.lane.steps[0].isActive = true; t.lane.steps[0].notes = [60]; t.lane.steps[0].probability = 1
+        engine.publishSnapshot()
+        guard rack.outputSampleRate != nil else { Issue.record("kein Audiogerät"); return }
+        engine.freezeChannel(ch)
+        let deadline = Date().addingTimeInterval(60)
+        while engine.freezeRecords[ch] == nil, engine.freezeJobs[ch] != nil, Date() < deadline {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        try #require(engine.freezeRecords[ch] != nil, "nicht eingefroren")
+        let core = rack.freezeCore(rack.route(for: ch))
+        let q = core.queue
+        let holdBy = Date().addingTimeInterval(5)
+        while !q._holdConsumer() {
+            try #require(Date() < holdBy, "Konsument nicht übernommen")
+            try await Task.sleep(nanoseconds: 1_000_000)
+        }
+        defer { q._releaseConsumer() }
+        _ = q._popAllForTest()
+        try #require(q.isActive, "Freeze-Warteschlange inaktiv")
+        let epoch = q.occupancyEpoch
+        // Genau so viele Versuche, wie der Ring fasst, und einer mehr: der letzte muss abgewiesen werden.
+        func fill() throws {
+            let r0 = q._rejectedCount
+            var ok = 0
+            for _ in 0...64 where q.pushParameterFromTick(address: 99, value: 0, at: 1, epoch: epoch) { ok += 1 }
+            try #require(ok == 64 && q._rejectedCount == r0 + 1, "Ring nicht voll: \(ok)")
+        }
+        engine.publishSnapshot()
+        engine._rt1SetupRuntimesForTest()
+        let gap = HostTime.nanosToMachTime(UInt64(60.0 / (engine.bpm * 24.0) * 1_000_000_000))
+        let t0 = mach_absolute_time() + 1_000_000_000
+        func tick(_ p: Int) -> [AUEvent] {
+            engine.clockTick(at: t0 + UInt64(p) * gap)
+            return q._popAllForTest().filter { $0.address != 99 }
+        }
+        try fill()
+        let before = q._rejectedCount
+        #expect(tick(0).isEmpty && q._rejectedCount == before + 1, "Start auf dem Schleifenbeginn abgelehnt")
+        _ = q._popAllForTest()                                          // Platz schaffen
+        let rejoin = tick(1)
+        #expect(rejoin.count == 1, "\(rejoin.count)")
+        if let e = rejoin.first {
+            #expect(e.isParameter && UInt32(truncatingIfNeeded: e.address) == 0 && Float(bitPattern: e.packed) == 1,
+                    "Einstieg mit Lage 1: \(Float(bitPattern: e.packed))")
+            #expect(e.hostTime == t0 + gap - q.latencyAdvance, "Host-Zeit des Pulses")
+        }
+        #expect(tick(2).isEmpty && tick(3).isEmpty, "danach Ruhe")
+        // Verstummen: eine andere Spur solo — die Freeze-Spur wird stumm.
+        let other = engine.patterns[0].tracks[1]
+        other.isSolo = true
+        engine.publishSnapshot()
+        try #require(engine.freezeRecords[ch] != nil, "Solo taut nicht auf")
+        try fill()
+        let beforeCut = q._rejectedCount
+        #expect(tick(4).isEmpty && q._rejectedCount == beforeCut + 1, "Schnitt abgelehnt")
+        _ = q._popAllForTest()
+        let cut = tick(5)
+        #expect(cut.count == 1 && cut.first.map { UInt32(truncatingIfNeeded: $0.address) == UInt32(truncatingIfNeeded: FreezeCore.cutAddress) } == true,
+                "ein wiederholter Schnitt: \(cut.map { $0.address })")
+        #expect(tick(6).isEmpty && tick(7).isEmpty, "danach Ruhe")
+        engine.stop()
+    }
+
+    private static let retrySampler = PluginRef(description: AudioComponentDescription(
+        componentType: kAudioUnitType_MusicDevice, componentSubType: kAudioUnitSubType_Sampler, componentManufacturer: kAudioUnitManufacturer_Apple,
+        componentFlags: 0, componentFlagsMask: 0), name: "AUSampler")
 }

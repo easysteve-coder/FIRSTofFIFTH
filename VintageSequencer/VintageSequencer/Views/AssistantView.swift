@@ -28,6 +28,7 @@ struct AssistantPanel: View {
     @AppStorage("appLanguage") private var lang: String = "en"
     @AppStorage("showAssistant") private var showAssistant = false
     @State private var showSettings = false
+    @State private var showSetup = false
     private var s: Str { Str(lang) }
 
     var body: some View {
@@ -41,6 +42,7 @@ struct AssistantPanel: View {
         .frame(width: CGFloat(min(max(width, Double(Self.widths.lowerBound)), Double(Self.widths.upperBound))))
         .background(VintageTheme.panelDark)
         .overlay(alignment: .leading) { widthGrip }
+        .sheet(isPresented: $showSetup) { AssistantSetupView(model: model, s: s) { showSetup = false } }
         .onAppear {
             model.refreshSlots()
             model.refreshProgramStatus()
@@ -112,6 +114,9 @@ struct AssistantPanel: View {
             }
             .pickerStyle(.radioGroup)
             programStatus
+            if model.route != .copy {
+                Button(s.setupOpen) { showSettings = false; showSetup = true }
+            }
             if model.route == .claudeCode {
                 HStack {
                     Text(s.assistantServerModel).frame(width: 100, alignment: .leading)
@@ -224,6 +229,7 @@ struct AssistantPanel: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 8) {
                     if model.chat.isEmpty {
+                        if case .problem? = model.programStatus { setupCard }
                         Text(s.assistantIntro).font(.callout).foregroundColor(VintageTheme.textSecondary)
                             .fixedSize(horizontal: false, vertical: true)
                         Text(s.assistantWishExample).font(.caption).foregroundColor(VintageTheme.textSecondary)
@@ -244,6 +250,18 @@ struct AssistantPanel: View {
             }
         }
         .frame(maxHeight: .infinity)
+    }
+
+    /// Hinweis im leeren Chat, solange der gewählte Weg nicht bereit ist (v1.20.145).
+    private var setupCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(s.setupNeeded).font(.callout).foregroundColor(VintageTheme.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+            Button(s.setupOpen) { showSetup = true }
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 10).stroke(Color.orange.opacity(0.7)))
     }
 
     private var busyRow: some View {

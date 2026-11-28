@@ -334,27 +334,17 @@ struct AUEventQueueTests {
         #expect(new.count == 1 && new.allSatisfy { $0 > lastCC }, "\(label): neue Note")
     }
 
-    /// R29u-01/R29v-01: Not-Aus am Blockanfang, an der Ausgabegrenze und zwischen Auftrag und neuer
-    /// Generation (Schreiberseite) — in allen drei Fällen dieselbe Reihenfolge.
+    /// R29u-01/R29v-01: Not-Aus am Blockanfang und an der Ausgabegrenze — dieselbe Reihenfolge.
     @Test func panicKeepsItsOrderAtEveryPoint() {
-        for point in ["Blockanfang", "Ausgabegrenze", "Schreiber"] {
+        for point in ["Blockanfang", "Ausgabegrenze"] {
             let q = activeQueue()
             q.pushFromTick(0x90, 60, 100, at: 1)                      // alt, fällig
             q.pushFromTick(0x80, 60, 0, at: 20_000)                   // alt, späteres Off
             var blocks: [Out] = []
-            switch point {
-            case "Blockanfang", "Ausgabegrenze":
-                let hook = { q.requestAllNotesOff(); q.pushFromTick(0x90, 62, 100, at: 1) }
-                if point == "Blockanfang" { q._afterCountersLoaded = hook } else { q._beforePanicRead = hook }
-                blocks += render(q, start: 0)
-                q._afterCountersLoaded = nil; q._beforePanicRead = nil
-            default:
-                // Ein Block sieht den Auftrag, aber noch nicht seine Generation.
-                q._afterPanicPublished = { blocks += self.render(q, start: 0) }
-                q.requestAllNotesOff()
-                q._afterPanicPublished = nil
-                q.pushFromTick(0x90, 62, 100, at: 1)
-            }
+            let hook = { q.requestAllNotesOff(); q.pushFromTick(0x90, 62, 100, at: 1) }
+            if point == "Blockanfang" { q._afterCountersLoaded = hook } else { q._afterPanicRead = hook }
+            blocks += render(q, start: 0)
+            q._afterCountersLoaded = nil; q._afterPanicRead = nil
             blocks += render(q, start: 10_000)
             blocks += render(q, start: 20_000)
             expectPanicOrder(blocks, point)
@@ -366,9 +356,9 @@ struct AUEventQueueTests {
     /// Gegenfall: ein A-Auftrag beim Wechsel zu B verfällt.
     @Test func panicForAPublishedButUnseenOccupancyStaysOpen() {
         let q = activeQueue()
-        q._beforePanicRead = { _ = q.beginOccupancy(); q.requestAllNotesOff() }
+        q._afterPanicRead = { _ = q.beginOccupancy(); q.requestAllNotesOff() }
         let first = render(q, start: 0)
-        q._beforePanicRead = nil
+        q._afterPanicRead = nil
         let second = render(q, start: 10_000), third = render(q, start: 20_000)
         #expect(first.isEmpty && third.isEmpty, "\(first) \(third)")
         #expect(second == (0..<16).map { Out(offset: 0, b0: 0xB0 | UInt8($0), b1: 123) }, "\(second)")
@@ -377,9 +367,95 @@ struct AUEventQueueTests {
         #expect(render(q2, start: 0).isEmpty)
     }
 
+    /// R29w-01: zwei Not-Aus derselben Belegung, ein fälliger Anschlag dazwischen. Sieht der Block
+    /// noch die erste Generation, kommt ihr Not-Aus vor dem Anschlag und der zweite im Folgeblock;
+    /// ist die zweite schon wirksam, fällt der Anschlag und beide Not-Aus fallen zu einem zusammen.
+    @Test func twoPanicsDoNotHideEachOther() {
+        let cc = (0..<16).map { Out(offset: 0, b0: 0xB0 | UInt8($0), b1: 123) }
+        for secondEarly in [false, true] {
+            let q = activeQueue()
+            q.pushFromTick(0x90, 60, 100, at: 1)                      // vor P1
+            q.requestAllNotesOff()                                    // P1 → G1
+            q.pushFromTick(0x90, 62, 100, at: 1)                      // G1, fällig
+            let p2 = { q.requestAllNotesOff() }                       // P2 → G2
+            if secondEarly { q._afterCountersLoaded = p2 } else { q._afterPanicRead = p2 }
+            let first = render(q, start: 0)
+            q._afterCountersLoaded = nil; q._afterPanicRead = nil
+            let second = render(q, start: 10_000), third = render(q, start: 20_000)
+            if secondEarly {
+                #expect(first == cc && second.isEmpty && third.isEmpty, "früh: \(first) \(second)")
+            } else {
+                #expect(first == cc + [Out(offset: 0, b0: 0x90, b1: 62)] && second == cc && third.isEmpty,
+                        "spät: \(first) \(second)")
+            }
+        }
+    }
+
+    /// Testprüfung 29 (v1.20.140): kein Zusammenstoß der Not-Aus-Kennung — nach genau 65536
+    /// Generationen kommt ein neuer Not-Aus an; ein Not-Aus einer Belegung erreicht 32768
+    /// Belegungen später kein anderes Instrument.
+    @Test func panicTagDoesNotCollide() {
+        let q = activeQueue()
+        q.requestAllNotesOff()
+        #expect(render(q, start: 0).filter { $0.b1 == 123 }.count == 16)
+        for _ in 0..<65_535 { q.invalidate() }
+        q.requestAllNotesOff()                                          // Generation + 65536
+        #expect(render(q, start: 10_000).filter { $0.b1 == 123 }.count == 16, "nach 65536 Generationen")
+        let q2 = activeQueue()
+        q2.requestAllNotesOff()
+        for _ in 0..<32_768 { _ = q2.beginOccupancy() }
+        #expect(render(q2, start: 0).filter { $0.b1 == 123 }.isEmpty, "nach 32768 Belegungen")
+    }
+
+    /// Testprüfung 29 (v1.20.140): Last des gebundenen Empfängers (Prüfen vor jeder Entnahme)
+    /// gegenüber dem ungebundenen, je 512 fällige Ereignisse pro Block über viele Blöcke.
+    @Test func boundReceiverLoad() {
+        func measure(bound: Bool) -> (median: Double, max: Double) {
+            let q = activeQueue()
+            let occ = q.occupancyEpoch
+            var times: [Double] = []
+            times.reserveCapacity(200)
+            var n = 0
+            for c in 0..<200 {
+                for k in 0..<AUEventQueue.pendingCapacity { q.pushFromTick(0x90, UInt8(k % 128), 100, at: UInt64(c) * 10_000 + 1) }
+                let t0 = DispatchTime.now().uptimeNanoseconds
+                if bound {
+                    q.render(bound: occ, hostStart: UInt64(c) * 10_000, hostValid: true, frames: 64, ticksPerFrame: 10, sysEx: { _, _ in },
+                             emit: { _, _ in n &+= 1 }, emitParameter: { _, _, _ in })
+                } else {
+                    q.render(hostStart: UInt64(c) * 10_000, hostValid: true, frames: 64, ticksPerFrame: 10) { _, _ in n &+= 1 }
+                }
+                times.append(Double(DispatchTime.now().uptimeNanoseconds - t0) / 1e6)
+            }
+            #expect(n == 200 * AUEventQueue.pendingCapacity)
+            times.sort()
+            return (times[times.count / 2], times.last!)
+        }
+        let ref = measure(bound: false), b = measure(bound: true)
+        try? String(format: "gebunden: Median %.3f ms, Max %.3f ms; ungebunden: Median %.3f ms, Max %.3f ms (512 Ereignisse/Block)\n",
+                    b.median, b.max, ref.median, ref.max)
+            .write(toFile: NSTemporaryDirectory() + "fof-bound-load.txt", atomically: true, encoding: .utf8)
+        if !_isDebugAssertConfiguration() {
+            #expect(b.median < 0.2 && b.max < 1.0, "gebunden \(b), ungebunden \(ref)")
+        }
+    }
+
+    /// R29x-02: ein zweiter, überlappender Konsument kehrt sofort zurück (gezählt) und rührt weder
+    /// Ringkopf noch Warteliste an; der erste stellt vollständig zu.
+    @Test func anOverlappingConsumerIsTurnedAway() {
+        let q = activeQueue()
+        q.pushFromMain(0x90, 60, 100)
+        var nested: [Out] = [Out(offset: -1, b0: 0, b1: 0)]
+        q._afterConsumerEntered = { q._afterConsumerEntered = nil; nested = self.render(q, start: 0) }
+        let outer = render(q, start: 0)
+        #expect(nested.isEmpty && outer == [Out(offset: 0, b0: 0x90, b1: 60)], "\(nested) \(outer)")
+        #expect(q.consumerOverlaps.load(ordering: .relaxed) == 1)
+        #expect(render(q, start: 10_000).isEmpty && q.consumerOverlaps.load(ordering: .relaxed) == 1)
+    }
+
     private func render(_ q: AUEventQueue, bound: UInt32, start: UInt64) -> [Out] {
         var out: [Out] = []
-        q.render(bound: bound, hostStart: start, hostValid: true, frames: 512, ticksPerFrame: 10, emit: { o, p in
+        q.render(bound: bound, hostStart: start, hostValid: true, frames: 512, ticksPerFrame: 10, sysEx: { _, _ in }, emit: { o, p in
             out.append(Out(offset: o, b0: UInt8(truncatingIfNeeded: p), b1: UInt8(truncatingIfNeeded: p >> 8)))
         }, emitParameter: { _, _, _ in })
         return out
@@ -400,6 +476,8 @@ struct AUEventQueueTests {
         q._afterCountersLoaded = nil
         let b = q.occupancyEpoch
         #expect(old.isEmpty && b != a)
+        // R29w-02: der auslaufende Empfänger hat die Note der neuen Belegung nicht entnommen.
+        #expect(q._lastDrainCount == 0 && q._pendingCount == 0, "Entnahme \(q._lastDrainCount), Warteliste \(q._pendingCount)")
         #expect(render(q, bound: a, start: 10_000).isEmpty, "alter Empfänger bleibt stumm")
         let new = render(q, bound: b, start: 20_000)
         #expect(new == (0..<16).map { Out(offset: 0, b0: 0xB0 | UInt8($0), b1: 123) } + [Out(offset: 0, b0: 0x90, b1: 64)], "\(new)")
