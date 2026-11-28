@@ -5,6 +5,30 @@ Format: [Semantische Versionierung](https://semver.org/lang/de/)
 
 ---
 
+## [1.20.148] — 2026-11-28
+
+- **Klangsuche lädt auch Surge XT und Odin 2.** Katalogklänge ohne SysEx tragen jetzt ihren Plug-in-Zustand (Feld `zustand`, Datei im Katalogordner); FoF ersetzt damit im Zustand der Audio Unit nur den Eintrag `jucePluginState`. Ist das Plug-in schon auf dem Kanal, wechselt der Klang sofort; sonst lädt der Kanal das Plug-in und setzt den Klang vor dem ersten Abspielen. Gilt für Klangsuche und KI-Assistent (Rezeptschlüssel `sound`). Plug-ins ohne diesen Eintrag melden den Klang als nicht angekommen.
+- **Katalogformat:** optionales Feld `zustand` (Pfad relativ zum Katalogordner, höchstens 8 MB); `laden` (SysEx) geht vor. Ältere Kataloge laden unverändert.
+- **Klangkatalog (außerhalb von FoF):** Odin 2 mit Zustandsdateien; Surge XT wird aufgenommen (signiertes VST3 aus dem offiziellen Installer, nur im Arbeitsordner ausgepackt).
+
+---
+
+## [1.20.147] — 2026-11-28
+
+- **Klangsuche: Aufbau aus den Reglern.** Jeder gemessene Klang trägt jetzt, was in ihm steckt: Oszillatorform (Sägezahn, Puls, Sinus, Dreieck, Wavetable, Supersaw, FM, Sync, Ringmodulation, Rauschgenerator, Suboszillator …), Filter (Tiefpass, Hochpass, Bandpass, Kerb-, Kammfilter, hohe Resonanz), Spielweise (monophon, Unisono, Glide, Arpeggiator) und Effekte (Chorus, Flanger, Phaser, Delay, Hall, Verzerrung). Gelesen aus den Reglern, nicht geraten; die Bedeutung jedes Reglers stammt aus den Beschreibungen in den Plug-ins selbst. Suchbar („Sägezahn Bass“, „supersaw“, „unison pad“) und in der Trefferliste in einer eigenen Zeile.
+- **Katalogformat:** optionales Feld `aufbau` [Begriffe] je Zeile (`werkzeuge/aufbau.py`); jeder Begriff ist auch ohne `begriffe.json` ein Suchwort. Ältere Kataloge laden unverändert.
+- **Klangkatalog (außerhalb von FoF):** Odin 2 aufgenommen und ausgewertet (260 Klänge, ohne Echtzeit über die VST3-Fassung), mit Messwerten, Klangbegriffen, Aufbau und Platz auf der Karte (jetzt 9.193 Klänge).
+
+---
+
+## [1.20.146] — 2026-11-28
+
+- **Klangkarte und Schieber in „Klang suchen“** (Stephan: bessere Übersicht, Weltkarte wie in Absynth). Umschalter Liste/Karte: Auf der Karte liegen ähnliche Klänge nah beieinander (aus den Abdrücken des Hörmodells), farbig nach Gruppe; Treffer von Suche und Schiebern leuchten, die übrigen bleiben grau. Klick spielt den Klang auf dem Kanal, Ziehen verschiebt, Zwei-Finger-Zoom oder +/− vergrößert. Sechs Schieber mit zwei Griffen (von–bis): dunkel–hell, schneller–langsamer Einsatz, kurz–gehalten, ruhig–bewegt, mono–breit, sauber–rauschig, als Rang unter allen gemessenen Klängen; sie grenzen Liste, Karte und „Ähnliche Klänge“ ein.
+- **Katalogformat:** optionale Felder `karte` [x, y] und `werte` {hell, einsatz, laenge, bewegung, breite, rauschen} je Zeile, erzeugt mit `werkzeuge/karte.py` im Katalogordner. Ältere Kataloge laden unverändert (keine Karte, Schieber wirkungslos); ältere FoF-Fassungen ignorieren die Felder.
+- **Klangkatalog (außerhalb von FoF, beide Rechner):** Ladedateien für Osirus berichtigt (spielten fast immer „MS-99 RP“), doppelte Bankdateien von Vavra, Xenia und die Init-Bank des Virus nach `presets-doppelt` verschoben (siehe PROTOKOLL.md im Katalogordner).
+
+---
+
 ## [1.20.145] — 2026-11-28
 
 - **KI-Assistent: geführte Einrichtung der Verbindung** (Stephan: „da sollte eine Anleitung in dem KI-Bereich von FoF liegen, oder ein Assistent, der hilft, die Verbindung herzustellen“). Im Assistenten Zahnrad → „Verbindung einrichten …“, im leeren Chat ein Hinweis, solange der Weg nicht bereit ist. Schritte mit Haken: passendes macOS, Programm installiert, mit dem Abo angemeldet. Zu jedem offenen Schritt der offizielle Befehl des Anbieters (Claude Code, Codex, Mistral Vibe) zum Kopieren oder „Im Terminal ausführen“, dazu die Anleitung des Anbieters; erneute Prüfung auf Knopfdruck und von selbst, sobald FoF wieder nach vorn kommt. Eigener Server und Kopieren und Einfügen sind beschrieben. FoF installiert nichts selbst; ins Terminal gehen nur die festen Befehle. Benutzerhandbuch: Abschnitt 21.

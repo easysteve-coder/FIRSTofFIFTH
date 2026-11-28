@@ -23,9 +23,18 @@ struct AssistantSound: Equatable, Sendable {
     /// genau diesen Klang spielen lässt. Geht vor den Parametern an das Instrument.
     var catalogName: String?
     var sysex: Data?
+    /// Oder der JUCE-Plug-in-Zustand des Katalogklangs (v1.20.148, `jucePluginState`), ersetzt den Klang
+    /// vollständig; Parameter wirken danach.
+    var pluginState: Data?
     /// Kennung für den Bericht: der Chat zeigt nur Berichte seiner eigenen Übernahmen (R26-06).
     var token = UUID()
-    var isEmpty: Bool { preset == nil && parameters.isEmpty && sysex == nil }
+    var isEmpty: Bool { preset == nil && parameters.isEmpty && sysex == nil && pluginState == nil }
+
+    /// Katalogklang mit seinen Daten (SysEx oder Plug-in-Zustand, je nach Eintrag).
+    mutating func setCatalog(_ s: CatalogSound, data: Data) {
+        catalogName = s.name
+        if s.loadsAsState { pluginState = data; sysex = nil } else { sysex = data; pluginState = nil }
+    }
 }
 
 /// Belegung eines Kanals durch das Rezept.

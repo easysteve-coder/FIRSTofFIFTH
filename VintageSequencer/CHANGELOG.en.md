@@ -5,6 +5,24 @@ Notable changes per version. The detailed German changelog, including technical 
 
 ---
 
+## [1.20.148] — 2026-11-28
+
+- Find sound now also loads Surge XT and Odin 2 sounds: catalog entries without SysEx carry the plug-in state (`zustand`), which FoF applies through the Audio Unit's `jucePluginState`. Works in sound search and for the AI assistant.
+
+---
+
+## [1.20.147] — 2026-11-28
+
+- Find sound: each measured sound now lists how it is built — oscillator (saw, pulse, sine, triangle, wavetable, supersaw, FM, sync, ring mod, noise, sub), filter (low-, high-, band-pass, notch, comb, high resonance), playing (mono, unison, glide, arpeggiator) and effects (chorus, flanger, phaser, delay, reverb, distortion). Read from the patch, searchable and shown on its own line. Odin 2 sounds are now recorded and on the map.
+
+---
+
+## [1.20.146] — 2026-11-28
+
+- Sound map and sliders in “Find sound”: switch between list and map. Similar sounds lie close together, coloured by group; click plays a sound on the channel, drag to move, pinch or +/− to zoom. Six from–to sliders (dark–bright, fast–slow attack, short–sustained, static–moving, mono–wide, clean–noisy) narrow the list, the map and similar sounds. Catalogs gain optional `karte`/`werte` fields; older catalogs still load.
+
+---
+
 ## [1.20.145] — 2026-11-28
 
 - AI assistant: guided connection setup (gear → “Set up connection…”, or the hint in the empty chat). Checks macOS, program installed and subscription sign-in step by step, shows the provider’s official command to copy or run in Terminal, and checks again when FIRSTofFIFTH comes back to the front.

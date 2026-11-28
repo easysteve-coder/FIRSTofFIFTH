@@ -1221,6 +1221,51 @@ struct Str {
     func soundSearchFailed(_ name: String) -> String { e("„\(name)“ did not reach the instrument", "„\(name)“ kam nicht beim Instrument an") }
     func soundSearchNotInstalled(_ synth: String) -> String { e("\(synth) is not installed", "\(synth) ist nicht installiert") }
     func soundSearchSimilarTo(_ name: String) -> String { e("Similar to „\(name)“", "Ähnlich wie „\(name)“") }
+    // Klangkarte und Schieber (v1.20.146)
+    var soundSearchList: String { e("List", "Liste") }
+    var soundSearchMap: String { e("Map", "Karte") }
+    var soundSearchMapHint: String { e("Similar sounds lie close together. Click a coloured dot to play it; drag to move, pinch or +/− to zoom.",
+                                       "Ähnliche Klänge liegen nah beieinander. Klick auf einen farbigen Punkt spielt ihn; Ziehen verschiebt, Zwei-Finger-Zoom oder +/− vergrößert.") }
+    var soundMapFit: String { e("Show the whole map", "Ganze Karte zeigen") }
+    var soundFilterTitle: String { e("Character", "Eigenschaften") }
+    var soundFilterReset: String { e("Reset", "Zurücksetzen") }
+    func soundValueLow(_ k: SoundValue) -> String {
+        switch k {
+        case .hell: return e("dark", "dunkel")
+        case .einsatz: return e("fast attack", "schnell")
+        case .laenge: return e("short", "kurz")
+        case .bewegung: return e("static", "ruhig")
+        case .breite: return e("mono", "mono")
+        case .rauschen: return e("clean", "sauber")
+        }
+    }
+    func soundValueHigh(_ k: SoundValue) -> String {
+        switch k {
+        case .hell: return e("bright", "hell")
+        case .einsatz: return e("slow attack", "langsam")
+        case .laenge: return e("sustained", "gehalten")
+        case .bewegung: return e("moving", "bewegt")
+        case .breite: return e("wide", "breit")
+        case .rauschen: return e("noisy", "rauschig")
+        }
+    }
+    func soundValueHelp(_ k: SoundValue) -> String {
+        let what: String
+        switch k {
+        case .hell: what = e("Brightness (spectral centre at C3)", "Helligkeit (Klangschwerpunkt bei C3)")
+        case .einsatz: what = e("Attack time", "Einsatz (Zeit bis zur vollen Lautstärke)")
+        case .laenge: what = e("How long the sound holds and rings out", "Wie lange der Klang hält und ausklingt")
+        case .bewegung: what = e("Movement of the volume over time", "Bewegung der Lautstärke über die Zeit")
+        case .breite: what = e("Stereo width", "Stereobreite")
+        case .rauschen: what = e("Noise share", "Rauschanteil")
+        }
+        return what + e(" — compared with all measured sounds. Both handles: from … to.", " — im Vergleich mit allen gemessenen Klängen. Beide Griffe: von … bis.")
+    }
+    func soundGroupName(_ g: String) -> String {
+        guard !de else { return g }
+        return ["Atmosphäre": "Atmosphere", "Arp/Sequenz": "Arp/Sequence", "Effekt": "FX", "Orgel": "Organ",
+                "Streicher": "Strings", "Bläser": "Brass", "Stimme": "Vocal", "Glocke": "Bell"][g] ?? g
+    }
     var assistantRouteClaudeNeedsMac13: String { e("Claude subscription (needs macOS 13)", "Claude-Abo (braucht macOS 13)") }
     var assistantNewChat:    String { e("New chat", "Neuer Chat") }
     var assistantClose:      String { e("Close the AI chat", "KI-Chat zuklappen") }

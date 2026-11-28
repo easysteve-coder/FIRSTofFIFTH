@@ -88,6 +88,16 @@ final class PluginLifecycle {
         return try? PropertyListSerialization.data(fromPropertyList: state, format: .binary, options: 0)
     }
 
+    /// Katalogklang als JUCE-Plug-in-Zustand (v1.20.148): ersetzt nur `jucePluginState` im Zustand der
+    /// Audio Unit. false, wenn das Plug-in diesen Eintrag nicht führt (kein JUCE-Plug-in).
+    @discardableResult
+    static func applyPluginState(_ data: Data, to unit: AVAudioUnit) -> Bool {
+        guard var dict = unit.auAudioUnit.fullState, dict["jucePluginState"] != nil else { return false }
+        dict["jucePluginState"] = data
+        unit.auAudioUnit.fullState = dict
+        return true
+    }
+
     static func restoreState(_ data: Data?, into unit: AVAudioUnit) {
         guard let data,
               let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil),

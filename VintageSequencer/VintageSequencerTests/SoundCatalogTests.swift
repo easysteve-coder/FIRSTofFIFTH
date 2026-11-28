@@ -239,15 +239,17 @@ func makeCatalog() throws -> (SoundCatalog, URL) {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent("fof-catalog-\(UUID().uuidString)", isDirectory: true)
     try FileManager.default.createDirectory(at: dir.appendingPathComponent("klaenge/Osirus"), withIntermediateDirectories: true)
     let lines = [
-        #"{"synth":"Osirus","name":"Deep Bass","gruppe":["Bass"],"eigenschaften":["dunkel","mono"],"quelle":"a.mid","bank":1,"programm":3,"au":"1-2-3","laden":"klaenge/Osirus/Deep Bass.syx"}"#,
-        #"{"synth":"Osirus","name":"Glass Pad","gruppe":["Pad"],"eigenschaften":["hell","breit","aggressiv"],"quelle":"b.mid","au":"1-2-3","laden":"../evil.syx"}"#,
-        #"{"synth":"Surge XT","name":"Wobble Bass","gruppe":["Bass"],"eigenschaften":[],"quelle":"Basses","au":"4-5-6","laden":null}"#,
+        #"{"synth":"Osirus","name":"Deep Bass","gruppe":["Bass"],"eigenschaften":["dunkel","mono"],"quelle":"a.mid","bank":1,"programm":3,"au":"1-2-3","laden":"klaenge/Osirus/Deep Bass.syx","aufbau":["Sägezahn","Tiefpass","monophon","dunkel"],"karte":[0.2,0.3],"werte":{"hell":0.1,"einsatz":0.2,"laenge":0.4,"bewegung":0.5,"breite":0.05,"rauschen":0.3}}"#,
+        #"{"synth":"Osirus","name":"Glass Pad","gruppe":["Pad"],"eigenschaften":["hell","breit","aggressiv"],"quelle":"b.mid","au":"1-2-3","laden":"../evil.syx","karte":[2,-1],"werte":{"hell":0.9,"einsatz":0.8}}"#,
+        #"{"synth":"Surge XT","name":"Wobble Bass","gruppe":["Bass"],"eigenschaften":[],"quelle":"Basses","au":"4-5-6","laden":null,"zustand":"klaenge/Surge XT/Wobble Bass.state"}"#,
         "kein json",
     ]
     try lines.joined(separator: "\n").write(to: dir.appendingPathComponent("katalog.jsonl"), atomically: true, encoding: .utf8)
     try #"{"eigenschaften":{"aggressiv":["aggressiv","angry"],"komplex":["complex"]},"gruppen":{"Pad":["teppich"]}}"#
         .write(to: dir.appendingPathComponent("begriffe.json"), atomically: true, encoding: .utf8)
     try Data(SysExDeliveryTests.packet).write(to: dir.appendingPathComponent("klaenge/Osirus/Deep Bass.syx"))
+    try FileManager.default.createDirectory(at: dir.appendingPathComponent("klaenge/Surge XT"), withIntermediateDirectories: true)
+    try Data("sub3-zustand".utf8).write(to: dir.appendingPathComponent("klaenge/Surge XT/Wobble Bass.state"))
     // NumPy v1, '<f4', 3 × 2: Deep Bass ≈ Wobble Bass, Glass Pad senkrecht dazu.
     var header = "{'descr': '<f4', 'fortran_order': False, 'shape': (3, 2), }"
     while (10 + header.utf8.count + 1) % 64 != 0 { header += " " }
@@ -268,7 +270,8 @@ struct SoundCatalogTests {
         #expect(c.exists && c.sounds.count == 3 && c.hasPrints)
         #expect(c.sounds[0].isLoadable && c.sounds[0].bank == 1 && c.sounds[0].program == 3)
         #expect(c.sounds[1].loadPath == nil)                               // Pfad aus dem Ordner heraus abgelehnt
-        #expect(!c.sounds[2].isLoadable)                                   // nur suchbar
+        #expect(c.sounds[2].isLoadable && c.sounds[2].loadsAsState)        // lädt über den Plug-in-Zustand (v1.20.148)
+        #expect(c.loadData(for: c.sounds[2]) == Data("sub3-zustand".utf8))
         #expect(c.loadData(for: c.sounds[0]) == Data(SysExDeliveryTests.packet))
     }
 
@@ -281,7 +284,7 @@ struct SoundCatalogTests {
         #expect(c.search("glass").map(\.name) == ["Glass Pad"])
         #expect(c.search("Fläche").map(\.name) == ["Glass Pad"])
         #expect(c.search("", synth: "Osirus").count == 2)
-        #expect(c.search("bass", loadableOnly: true).map(\.name) == ["Deep Bass"])
+        #expect(c.search("bass", loadableOnly: true).map(\.name) == ["Deep Bass", "Wobble Bass"])
         #expect(c.search("zzzz").isEmpty)
     }
 
@@ -312,6 +315,74 @@ struct SoundCatalogTests {
         #expect(c.assistantPicks(for: "ein dunkler Bass", installedKeys: ["1-2-3"]).map(\.name) == ["Deep Bass"])
         #expect(c.assistantPicks(for: "ein dunkler Bass", installedKeys: []).isEmpty)
         #expect(c.assistantPicks(for: "mach einen Track", installedKeys: ["1-2-3"]).isEmpty)
+    }
+
+    // v1.20.146: Klangkarte und Schieber
+    @Test func mapPointsAndValuesAreReadAndBounded() throws {
+        let (c, dir) = try makeCatalog()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        #expect(c.hasMap)
+        #expect(c.sounds[0].mapPoint == SIMD2(0.2, 0.3))
+        #expect(c.sounds[0].values?[.hell] == 0.1 && c.sounds[0].values?[.breite] == 0.05)
+        #expect(c.sounds[1].mapPoint == SIMD2(1, 0))                          // auf 0…1 begrenzt
+        #expect(c.sounds[1].values == nil)                                    // unvollständig
+        #expect(c.sounds[2].mapPoint == nil && c.sounds[2].values == nil)
+        #expect(SoundCatalog.mapPoint([Double.nan, 0.5]) == nil && SoundCatalog.mapPoint([0.5]) == nil)
+    }
+
+    // v1.20.147: Aufbau aus den Reglern
+    @Test func structureFromTheControlsIsSearchable() throws {
+        let (c, dir) = try makeCatalog()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        #expect(c.sounds[0].structure == ["Sägezahn", "Tiefpass", "monophon", "dunkel"])
+        #expect(c.sounds[0].traits == ["dunkel", "mono", "Sägezahn", "Tiefpass", "monophon"])   // ohne Doppel
+        #expect(c.search("Sägezahn").map(\.name) == ["Deep Bass"])
+        #expect(c.search("monophon").map(\.name) == ["Deep Bass"])
+        #expect(c.sounds[1].structure.isEmpty)
+    }
+
+    @Test func slidersNarrowSearchAndSimilarSounds() throws {
+        let (c, dir) = try makeCatalog()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var f = SoundFilter()
+        #expect(!f.isActive && c.search("", filter: f).count == 3)          // alles „egal“: nichts fällt weg
+        f[.hell] = 0...0.3
+        #expect(f.isActive && c.search("", filter: f).map(\.name) == ["Deep Bass"])   // ohne Werte fällt heraus
+        f[.hell] = 0.5...1
+        #expect(c.search("", filter: f).isEmpty)
+        f = SoundFilter(); f[.breite] = 0...0.1
+        #expect(c.search("bass", filter: f).map(\.name) == ["Deep Bass"])
+        #expect(c.similar(to: c.sounds[2], filter: f).map(\.name) == ["Deep Bass"])
+        f[.breite] = 0.5...1
+        #expect(c.similar(to: c.sounds[2], filter: f).isEmpty)
+    }
+
+    // v1.20.148: Laden über den Plug-in-Zustand
+    @Test func catalogSoundCarriesSysExOrPluginState() throws {
+        let (c, dir) = try makeCatalog()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var a = AssistantSound(); a.setCatalog(c.sounds[0], data: Data([1]))
+        #expect(a.sysex == Data([1]) && a.pluginState == nil && a.catalogName == "Deep Bass")
+        var b = AssistantSound(); b.setCatalog(c.sounds[2], data: Data([2]))
+        #expect(b.pluginState == Data([2]) && b.sysex == nil && !b.isEmpty)
+        #expect(SoundCatalog.isSafeRelative("klaenge/x.state") && !SoundCatalog.isSafeRelative("../x.state"))
+    }
+
+    @Test @MainActor func pluginStateReplacesOnlyTheJuceEntry() async throws {
+        JuceLikeTestInstrument.register()
+        let unit = try await AVAudioUnit.instantiate(with: JuceLikeTestInstrument.desc, options: [])
+        #expect(PluginLifecycle.applyPluginState(Data("neu".utf8), to: unit))
+        let st = try #require(unit.auAudioUnit.fullState)
+        #expect(st["jucePluginState"] as? Data == Data("neu".utf8) && st["andere"] as? String == "bleibt")
+        let report = InstrumentRack.applySound({ var s = AssistantSound(); s.catalogName = "X"; s.pluginState = Data([9]); return s }(),
+                                               to: unit, channel: "K")
+        #expect(report.catalogSound == "X" && report.failedCatalogSound == nil)
+        MultiOutTestInstrument.register()
+        let plain = try await AVAudioUnit.instantiate(with: MultiOutTestInstrument.desc, options: [])
+        #expect(!PluginLifecycle.applyPluginState(Data([1]), to: plain))       // kein JUCE-Plug-in
+        let failed = InstrumentRack.applySound({ var s = AssistantSound(); s.catalogName = "Y"; s.pluginState = Data([1]); return s }(),
+                                               to: plain, channel: "K")
+        #expect(failed.failedCatalogSound == "Y" && failed.catalogSound == nil)
     }
 
     @Test func missingFolderMeansNoCatalog() {
@@ -388,4 +459,30 @@ struct SoundCatalogTests {
         }
         #expect(withNotes.contains("Notes from the user about the instruments and sounds (follow them):\nKrummbeat is no drum machine."))
     }
+}
+
+/// Test-Instrument mit JUCE-artigem Zustand (`jucePluginState` neben anderen Einträgen).
+final class JuceLikeTestInstrument: AUAudioUnit {
+    static let desc = AudioComponentDescription(componentType: kAudioUnitType_MusicDevice,
+                                                componentSubType: 0x6A756365,       // 'juce'
+                                                componentManufacturer: 0x466F4674,  // 'FoFt'
+                                                componentFlags: AudioComponentFlags.sandboxSafe.rawValue,
+                                                componentFlagsMask: 0)
+    private static let registered: Void = {
+        AUAudioUnit.registerSubclass(JuceLikeTestInstrument.self, as: desc, name: "FoF Test: JUCE", version: 1)
+    }()
+    static func register() { _ = registered }
+    private var stored: [String: Any] = ["jucePluginState": Data("alt".utf8), "andere": "bleibt"]
+    override var fullState: [String: Any]? {
+        get { stored }
+        set { stored = newValue ?? [:] }
+    }
+    private var outArray: AUAudioUnitBusArray!
+    override init(componentDescription: AudioComponentDescription, options: AudioComponentInstantiationOptions = []) throws {
+        try super.init(componentDescription: componentDescription, options: options)
+        let bus = try AUAudioUnitBus(format: AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)!)
+        outArray = AUAudioUnitBusArray(audioUnit: self, busType: .output, busses: [bus])
+    }
+    override var outputBusses: AUAudioUnitBusArray { outArray }
+    override var internalRenderBlock: AUInternalRenderBlock { { _, _, _, _, _, _, _ in noErr } }
 }

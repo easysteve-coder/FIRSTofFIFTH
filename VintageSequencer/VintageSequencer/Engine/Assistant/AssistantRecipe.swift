@@ -397,7 +397,7 @@ enum RecipeCompiler {
                 if sound.preset != nil {
                     r.fail("\(path).sound", "use either \"preset\" or \"sound\", not both")
                 } else if fitting.count == 1 {
-                    sound.catalogName = t; sound.sysex = fitting[0].data
+                    sound.setCatalog(fitting[0].sound, data: fitting[0].data)
                 } else if let other = named.first, chosen != nil, fitting.isEmpty {
                     let label = context.installed.first { $0.ref.componentKey == other.sound.componentKey }?.label ?? other.sound.synth
                     r.fail("\(path).sound", "\"\(t)\" is a sound of \"\(label)\"; write that plugin or another sound")

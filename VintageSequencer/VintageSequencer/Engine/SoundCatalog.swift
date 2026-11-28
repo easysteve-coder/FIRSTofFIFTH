@@ -15,7 +15,58 @@ import Accelerate
 // Optional `abdruecke.npy`: float32 [Zeilen × 512], gleiche Reihenfolge, für „ähnliche Klänge“.
 // Optional `begriffe.json`: {"eigenschaften": {Eigenschaft: [Suchwörter]}, "gruppen": {Gruppe: [Suchwörter]}}
 // ergänzt die eingebauten Suchwörter (v1.20.76).
+// Optional je Zeile (v1.20.146, `werkzeuge/karte.py`): `karte` [x, y] (0…1, ähnliche Klänge nah
+// beieinander) und `werte` {hell, einsatz, laenge, bewegung, breite, rauschen} (0…1, Rang unter allen
+// gemessenen Klängen) für Klangkarte und Schieber. Ältere Kataloge ohne diese Felder: keine Karte,
+// Schieber ohne Wirkung auf die Liste.
+// Optional `zustand` (v1.20.148): Pfad zu einer Datei mit dem JUCE-Plug-in-Zustand des Klangs
+// (`getStateInformation`, z. B. Surge XT, Odin 2). Geladen wird er über den Eintrag `jucePluginState`
+// im Zustand der Audio Unit. `laden` (SysEx) geht vor.
+// Optional `aufbau` [String] (v1.20.147, `werkzeuge/aufbau.py`): aus den Reglern gelesen (Oszillator,
+// Filter, Stimmen, Arpeggiator, Effekte). Zählt bei der Suche wie eine Eigenschaft und steht in der
+// Trefferliste in einer eigenen Zeile.
 // Lesen im Hintergrund, Suche auf Main (≤ 13 000 Einträge, ohne Allokation je Eintrag).
+
+/// Gemessene Eigenschaften mit Wert 0…1 (v1.20.146); Reihenfolge = Index in `SoundValues.v`.
+enum SoundValue: Int, CaseIterable, Sendable {
+    case hell, einsatz, laenge, bewegung, breite, rauschen
+    var key: String { ["hell", "einsatz", "laenge", "bewegung", "breite", "rauschen"][rawValue] }
+}
+
+struct SoundValues: Equatable, Sendable {
+    var v: [Float]
+    subscript(_ k: SoundValue) -> Float { v[k.rawValue] }
+
+    /// Alle sechs Werte als Zahl 0…1, sonst nil.
+    static func parse(_ o: Any?) -> SoundValues? {
+        guard let d = o as? [String: Any] else { return nil }
+        var out: [Float] = []
+        for k in SoundValue.allCases {
+            guard let n = d[k.key] as? NSNumber else { return nil }
+            let f = n.floatValue
+            guard f.isFinite else { return nil }
+            out.append(min(max(f, 0), 1))
+        }
+        return SoundValues(v: out)
+    }
+}
+
+/// Eingrenzung über die Werte (v1.20.146). Ein Bereich 0…1 heißt „egal“. Ist ein Bereich enger,
+/// fallen Klänge ohne Werte heraus.
+struct SoundFilter: Equatable, Sendable {
+    var ranges: [ClosedRange<Float>] = Array(repeating: 0...1, count: SoundValue.allCases.count)
+    var isActive: Bool { ranges.contains { $0 != 0...1 } }
+    subscript(_ k: SoundValue) -> ClosedRange<Float> {
+        get { ranges[k.rawValue] }
+        set { ranges[k.rawValue] = newValue }
+    }
+    func accepts(_ s: CatalogSound) -> Bool {
+        guard isActive else { return true }
+        guard let v = s.values else { return false }
+        for k in SoundValue.allCases where !ranges[k.rawValue].contains(v[k]) { return false }
+        return true
+    }
+}
 
 struct CatalogSound: Identifiable, Equatable, Sendable {
     /// Zeile im Katalog.
@@ -35,8 +86,17 @@ struct CatalogSound: Identifiable, Equatable, Sendable {
     let searchName: String
     let searchSource: String
     var nameTokens: [String] = []
+    /// Lage auf der Klangkarte (0…1); nil = nicht auf der Karte.
+    var mapPoint: SIMD2<Float>? = nil
+    var values: SoundValues? = nil
+    /// Aus den Reglern gelesener Aufbau (für die Anzeige); für die Suche zusätzlich in `traits`.
+    var structure: [String] = []
+    /// Plug-in-Zustand relativ zum Katalogordner (v1.20.148); gilt, wenn `loadPath` fehlt.
+    var statePath: String? = nil
 
-    var isLoadable: Bool { loadPath != nil && componentKey != nil }
+    var isLoadable: Bool { (loadPath != nil || statePath != nil) && componentKey != nil }
+    /// Lädt über den Plug-in-Zustand statt über SysEx.
+    var loadsAsState: Bool { loadPath == nil && statePath != nil }
 }
 
 final class SoundCatalog: ObservableObject {
@@ -55,6 +115,7 @@ final class SoundCatalog: ObservableObject {
 
     var sounds: [CatalogSound] { index.sounds }
     var hasPrints: Bool { index.width > 0 }
+    var hasMap: Bool { index.hasMap }
     var vocabulary: Vocabulary { index.vocabulary }
 
     init(folder: URL = SoundCatalog.defaultFolder) {
@@ -93,6 +154,8 @@ final class SoundCatalog: ObservableObject {
     // MARK: Lesen
 
     static let maxLineBytes = 64 * 1024
+    /// Größter Plug-in-Zustand eines Katalogklangs (Surge-Klänge mit Wavetables: einige 100 KB).
+    static let maxStateBytes = 8 << 20
     static let maxSounds = 200_000
 
     static func read(_ folder: URL) -> CatalogIndex {
@@ -106,12 +169,17 @@ final class SoundCatalog: ObservableObject {
             let load = (o["laden"] as? String).flatMap { isSafeRelative($0) ? $0 : nil }
             let source = o["quelle"] as? String ?? ""
             let folded = fold(name)
+            let structure = Array(strings("aufbau").prefix(64))
+            let measured = strings("eigenschaften")
             out.append(CatalogSound(id: out.count, synth: synth, name: name.trimmingCharacters(in: .whitespaces),
-                                    groups: strings("gruppe"), traits: strings("eigenschaften"),
+                                    groups: strings("gruppe"), traits: measured + structure.filter { !measured.contains($0) },
                                     categories: strings("kategorie"), source: source,
                                     bank: (o["bank"] as? NSNumber)?.intValue, program: (o["programm"] as? NSNumber)?.intValue,
                                     componentKey: o["au"] as? String, loadPath: load,
-                                    searchName: folded, searchSource: fold(source), nameTokens: tokens(folded)))
+                                    searchName: folded, searchSource: fold(source), nameTokens: tokens(folded),
+                                    mapPoint: mapPoint(o["karte"]), values: SoundValues.parse(o["werte"]),
+                                    structure: structure,
+                                    statePath: (o["zustand"] as? String).flatMap { isSafeRelative($0) ? $0 : nil }))
         }
         let (p, w) = readPrints(folder.appendingPathComponent("abdruecke.npy"), rows: out.count)
         var vocab = Vocabulary.builtIn
@@ -119,7 +187,17 @@ final class SoundCatalog: ObservableObject {
            let o = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] {
             vocab.add(traits: o["eigenschaften"] as? [String: Any], groups: o["gruppen"] as? [String: Any])
         }
+        // Aufbau-Begriffe sind immer auch Suchwörter (v1.20.147), auch ohne Eintrag in begriffe.json.
+        let structureTags = Set(out.flatMap(\.structure)).prefix(512)
+        vocab.add(traits: Dictionary(uniqueKeysWithValues: structureTags.map { ($0, [$0] as [Any]) }), groups: nil)
         return CatalogIndex(sounds: out, prints: p, width: w, vocabulary: vocab)
+    }
+
+    /// `karte`: zwei endliche Zahlen, auf 0…1 begrenzt.
+    static func mapPoint(_ o: Any?) -> SIMD2<Float>? {
+        guard let a = o as? [Any], a.count == 2, let x = (a[0] as? NSNumber)?.floatValue,
+              let y = (a[1] as? NSNumber)?.floatValue, x.isFinite, y.isFinite else { return nil }
+        return SIMD2(min(max(x, 0), 1), min(max(y, 0), 1))
     }
 
     /// Wörter eines gefalteten Textes (Buchstaben und Ziffern, ab drei Zeichen).
@@ -156,6 +234,11 @@ final class SoundCatalog: ObservableObject {
     /// SysEx-Paket eines Klangs (Main oder Hintergrund); nil, wenn die Datei fehlt oder kein
     /// gültiges Paket ist.
     func loadData(for sound: CatalogSound) -> Data? {
+        if sound.loadsAsState, let p = sound.statePath, Self.isSafeRelative(p) {
+            guard let d = try? Data(contentsOf: folder.appendingPathComponent(p)), !d.isEmpty,
+                  d.count <= Self.maxStateBytes else { return nil }
+            return d
+        }
         guard let p = sound.loadPath, Self.isSafeRelative(p),
               let d = try? Data(contentsOf: folder.appendingPathComponent(p)),
               AUEventQueue.isSysExPacket([UInt8](d)) else { return nil }
@@ -316,6 +399,8 @@ struct CatalogIndex: Sendable {
         } else { norms = [] }
     }
 
+    var hasMap: Bool { sounds.contains { $0.mapPoint != nil } }
+
     static let empty = CatalogIndex(sounds: [], prints: [], width: 0, vocabulary: .builtIn)
 
     func parse(_ text: String) -> SoundCatalog.Query {
@@ -337,7 +422,8 @@ struct CatalogIndex: Sendable {
     /// zählt, wenn der Klang die gemeinte Eigenschaft hat oder das Wort im Namen steht (auch mit
     /// Vertipper) bzw. in der Quelle; zuerst die Klänge, die die meisten Wörter erfüllen. Ohne
     /// Gruppe muss mindestens ein Wort passen. `synth` engt zusätzlich ein (Kanal mit diesem Synth).
-    func search(_ text: String, synth: String? = nil, loadableOnly: Bool = false, limit: Int = 500) -> [CatalogSound] {
+    func search(_ text: String, synth: String? = nil, loadableOnly: Bool = false, filter: SoundFilter = SoundFilter(),
+                limit: Int = 500) -> [CatalogSound] {
         let q = parse(text)
         var scored: [(hits: Int, score: Int, id: Int)] = []
         scored.reserveCapacity(min(sounds.count, 4096))
@@ -345,6 +431,7 @@ struct CatalogIndex: Sendable {
         for s in sounds {
             if let synth, s.synth != synth { continue }
             if loadableOnly && !s.isLoadable { continue }
+            if !filter.accepts(s) { continue }
             if !q.synths.isEmpty && !q.synths.contains(s.synth) { continue }
             if !q.groups.isEmpty && !s.groups.contains(where: q.groups.contains) { continue }
             var hits = 0, score = 0
@@ -364,7 +451,8 @@ struct CatalogIndex: Sendable {
     }
 
     /// Klanglich ähnlichste Einträge (Abdruck, Kosinus), ohne den Klang selbst.
-    func similar(to sound: CatalogSound, synth: String? = nil, loadableOnly: Bool = false, limit: Int = 50) -> [CatalogSound] {
+    func similar(to sound: CatalogSound, synth: String? = nil, loadableOnly: Bool = false, filter: SoundFilter = SoundFilter(),
+                 limit: Int = 50) -> [CatalogSound] {
         let w = width, rows = sounds.count
         guard w > 0, prints.count == rows * w, norms.count == rows, sounds.indices.contains(sound.id), norms[sound.id] > 0 else { return [] }
         // Alle Skalarprodukte in einem Matrix-Vektor-Produkt (Accelerate).
@@ -376,6 +464,7 @@ struct CatalogIndex: Sendable {
         out.reserveCapacity(rows)
         for s in sounds where s.id != sound.id && norms[s.id] > 0 {
             if let synth, s.synth != synth { continue }
+            if !filter.accepts(s) { continue }
             if loadableOnly && !s.isLoadable { continue }
             out.append((dots[s.id] / (norms[sound.id] * norms[s.id]), s.id))
         }
@@ -403,11 +492,13 @@ struct CatalogIndex: Sendable {
 
 extension SoundCatalog {
     func parse(_ text: String) -> Query { index.parse(text) }
-    func search(_ text: String, synth: String? = nil, loadableOnly: Bool = false, limit: Int = 500) -> [CatalogSound] {
-        index.search(text, synth: synth, loadableOnly: loadableOnly, limit: limit)
+    func search(_ text: String, synth: String? = nil, loadableOnly: Bool = false, filter: SoundFilter = SoundFilter(),
+                limit: Int = 500) -> [CatalogSound] {
+        index.search(text, synth: synth, loadableOnly: loadableOnly, filter: filter, limit: limit)
     }
-    func similar(to sound: CatalogSound, synth: String? = nil, loadableOnly: Bool = false, limit: Int = 50) -> [CatalogSound] {
-        index.similar(to: sound, synth: synth, loadableOnly: loadableOnly, limit: limit)
+    func similar(to sound: CatalogSound, synth: String? = nil, loadableOnly: Bool = false, filter: SoundFilter = SoundFilter(),
+                 limit: Int = 50) -> [CatalogSound] {
+        index.similar(to: sound, synth: synth, loadableOnly: loadableOnly, filter: filter, limit: limit)
     }
     func assistantPicks(for wish: String, installedKeys: Set<String>, limit: Int = 24, perSynth: Int = 8) -> [CatalogSound] {
         index.assistantPicks(for: wish, installedKeys: installedKeys, limit: limit, perSynth: perSynth)

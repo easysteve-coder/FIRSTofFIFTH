@@ -1,6 +1,6 @@
 # FIRSTofFIFTH — Engineering
 
-Stand: v1.20.145 (28. November 2026). Aktuelle Verträge stehen oben, je Abschnitt mit der
+Stand: v1.20.148 (28. November 2026). Aktuelle Verträge stehen oben, je Abschnitt mit der
 Version, ab der sie gelten; ältere Abschnitte sind historische Nachweise ihrer Version.
 Prinzip: evolutionär, kein Big Bang. Für neue Echtzeitpfade gilt keine pauschale Freigabe aus
 früheren Läufen — jeder Pfad braucht seinen eigenen Nachweis (Test bzw. Messung).
@@ -1632,7 +1632,7 @@ Alle Wege laufen auf Main. „Dirty" = `hasUnsavedChanges`; „Snapshot" = Playb
 | Aux-Kanal anlegen/entfernen, Aux-Eingang wählen, erneut verbinden (v1.19.0) | Rack `addAuxChannel`/`removeChannel`/`setAuxInput`/`retryAuxInput` | nein | ja | Routing |
 | KI-Pattern übernehmen (v1.20.54/65) | Engine `adoptAssistantPattern` (`installPattern`, Stillstand) | ja (Pattern) | ja | ja |
 | KI-Kanäle, Instrumente, Klang, Effekte beim Pattern-Übernehmen (v1.20.70) | Engine `applyAssistantInstruments` → Rack | nein | ja | Routing |
-| Klang aus dem Katalog laden (Klangsuche, KI-Rezept `"sound"`, v1.20.75) | Rack `loadCatalogSound`/`deliverCatalogSound` (SysEx, ggf. Plug-in laden) | nein | ja | Routing beim Plug-in-Wechsel |
+| Klang aus dem Katalog laden (Klangsuche, KI-Rezept `"sound"`, v1.20.75) | Rack `loadCatalogSound`/`deliverCatalogSound` (SysEx) bzw. `applySound` (Plug-in-Zustand `jucePluginState`, v1.20.148), ggf. Plug-in laden | nein | ja | Routing beim Plug-in-Wechsel |
 | KI-Pattern erweitern (v1.20.78) | Engine `adoptAssistantExtension` (`installPattern`, Stillstand, Inhaltskennwert) | ja (Pattern) | ja | ja |
 | Version sichern / wiederherstellen (v1.20.78) | Engine `saveVersion`/`restoreVersion` (`ProjectVersions`; Wiederherstellen wie Laden, vorher Sicherung) | leert Undo (Wiederherstellen) | ja | ja |
 | KI-Projekt übernehmen (v1.20.54, mit Kanälen ab v1.20.70) | Engine `loadAssistantProject` | leert Undo | ja | ja |

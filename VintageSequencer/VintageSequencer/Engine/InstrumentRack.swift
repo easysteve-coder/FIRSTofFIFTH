@@ -845,8 +845,7 @@ final class InstrumentRack: ObservableObject {
         guard !sound.isEmpty else { return true }
         soundWillChange(id)                            // eingefroren/friert ein: auftauen, ruhend: wecken
         if sound.sysex != nil { deliverCatalogSound(sound, to: id); return true }   // Bericht nach der Zustellung
-        var report = AssistantSoundApplier.apply(sound, to: unit.auAudioUnit, channel: channel(id)?.name ?? "")
-        report.token = sound.token
+        var report = Self.applySound(sound, to: unit, channel: channel(id)?.name ?? "")
         keepState(of: unit, in: id)
         soundReports.send(report)
         onProjectChange?()
@@ -854,6 +853,22 @@ final class InstrumentRack: ObservableObject {
     }
 
     // MARK: - Klang aus dem Katalog (v1.20.75)
+
+    /// Klang ohne SysEx anwenden (Main): zuerst ein Plug-in-Zustand aus dem Katalog (v1.20.148), dann
+    /// Preset und Parameter. Der Bericht nennt den Katalogklang oder meldet ihn als gescheitert.
+    static func applySound(_ sound: AssistantSound, to unit: AVAudioUnit, channel: String) -> AssistantSoundReport {
+        var stateOK = true
+        if let state = sound.pluginState { stateOK = PluginLifecycle.applyPluginState(state, to: unit) }
+        var rest = sound
+        rest.pluginState = nil; rest.catalogName = nil
+        var report = rest.isEmpty ? AssistantSoundReport(channel: channel)
+                                  : AssistantSoundApplier.apply(rest, to: unit.auAudioUnit, channel: channel)
+        if sound.pluginState != nil, let name = sound.catalogName {
+            if stateOK { report.catalogSound = name } else { report.failedCatalogSound = name }
+        }
+        report.token = sound.token
+        return report
+    }
 
     /// Wartezeit auf die Zustellung im Renderweg (Schritte à 20 ms) und danach für das Plug-in,
     /// das Paket zu verarbeiten, bevor sein Zustand gesichert wird.
@@ -922,8 +937,7 @@ final class InstrumentRack: ObservableObject {
         guard let key = s.componentKey, live[id] != nil, channel(id)?.source.isInstrument == true,
               channel(id)?.auxInput == nil else { return nil }
         var sound = AssistantSound()
-        sound.catalogName = s.name
-        sound.sysex = data
+        sound.setCatalog(s, data: data)
         if applyAssistantSound(sound, component: key, to: id) { return sound.token }
         guard let info = installedInstruments().first(where: { $0.ref.componentKey == key }) else { return nil }
         var ref = info.ref
@@ -1334,8 +1348,7 @@ final class InstrumentRack: ObservableObject {
             // erst, wenn das Instrument wirklich im Graph hängt (R26-02).
             var report: AssistantSoundReport?
             if let sound, !sound.isEmpty, sound.sysex == nil {
-                report = AssistantSoundApplier.apply(sound, to: unit.auAudioUnit, channel: self.channel(id)?.name ?? "")
-                report?.token = sound.token
+                report = Self.applySound(sound, to: unit, channel: self.channel(id)?.name ?? "")
             }
             l.hostBinding = self.plugins.bindHost(unit, queue: self.queues[l.slot])
             guard self.graph.attach(unit) else {                 // Graph außer Betrieb
