@@ -18,6 +18,11 @@ FIRSTofFIFTH into *Applications*. *Auf der Release-Seite unter **Assets** die
 
 ## What's new
 
+**1.20.148** — Find sound gets a sound map and sliders: similar sounds lie close together, coloured by group; six
+from–to sliders (dark–bright, fast–slow attack, short–sustained, static–moving, mono–wide, clean–noisy) narrow the
+list and the map. Each sound shows how it is built (oscillator, filter, playing mode, effects), read from the patch.
+Surge XT and Odin 2 sounds can now be loaded from the sound search as well.
+
 **1.20.145** — Guided setup for the AI assistant: gear → “Set up connection…” checks step by step whether the
 program is installed and signed in with your subscription, shows the provider's official command to copy or run in
 Terminal, and checks again when you come back. More robust delivery of sounds and all-notes-off to hosted instruments.
