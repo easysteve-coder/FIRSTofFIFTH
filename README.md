@@ -18,6 +18,10 @@ FIRSTofFIFTH into *Applications*. *Auf der Release-Seite unter **Assets** die
 
 ## What's new
 
+**1.20.145** — Guided setup for the AI assistant: gear → “Set up connection…” checks step by step whether the
+program is installed and signed in with your subscription, shows the provider's official command to copy or run in
+Terminal, and checks again when you come back. More robust delivery of sounds and all-notes-off to hosted instruments.
+
 **1.20.138** — MIDI tracks with regions, piano roll and keyboard recording; an AI assistant chat that builds
 patterns and songs, loads instruments and sets sounds (Claude, ChatGPT/Codex, Mistral Vibe or your own server);
 sound catalog and search across your synths; freeze and resting instruments to save CPU; export for Logic;
