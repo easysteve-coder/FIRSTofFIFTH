@@ -21,6 +21,8 @@ final class TransportState: ObservableObject {
     /// Während der Wiedergabe für das laufende Pattern vorgemerkte Taktart (Entscheidung E2):
     /// gilt, sobald dieses Pattern nicht mehr läuft (Wechsel, Stop). nil = keine.
     @Published var pendingTimeSignature: TimeSignature? = nil
+    /// Kurzer Hinweis in der Statusleiste (v1.20.63), z. B. „erst anhalten“.
+    @Published var transportHint: String? = nil
     /// Patternwechsel ohne Song auf dem nächsten Taktstrich statt am Ende von Spur 1 (E3).
     /// Neue Projekte: an; Dateien ohne Schlüssel `patternSwitch`: aus.
     @Published var switchOnBar:         Bool      = true

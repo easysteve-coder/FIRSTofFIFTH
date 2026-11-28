@@ -55,8 +55,17 @@ final class AudioInputEngine {
     /// Startet den Eingang (Main). Fragt bei Bedarf nach der Mikrofonfreigabe; `done` meldet,
     /// ob der Eingang läuft. `stillNeeded` wird nach einer verzögerten Freigabe erneut gefragt:
     /// ist der Bedarf inzwischen weg (oder kam ein neuer Auftrag), startet nichts.
+    /// Darf der Eingang ein echtes Gerät öffnen? Im Testprozess nein (v1.18.39, Stephan: „ich
+    /// bekomme feedbacks vom Mikrofon"): Tests, die eine Loop-Spur mithören lassen, öffneten das
+    /// Mikrofon und gaben es über die Lautsprecher aus. Ein Test, der das Gerät wirklich braucht,
+    /// setzt das ausdrücklich.
+    static var hardwareAllowed = !AudioInputEngine.isTestProcess
+    static let isTestProcess = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+        || NSClassFromString("XCTestCase") != nil
+
     func start(stillNeeded: @escaping () -> Bool = { true }, done: @escaping (Bool) -> Void) {
         guard !isRunning else { done(true); return }
+        guard Self.hardwareAllowed else { done(fail("testProcess")); return }
         if engine != nil { stop() }   // stehengebliebene Engine verwerfen
         generation &+= 1
         let gen = generation
@@ -102,6 +111,8 @@ final class AudioInputEngine {
         let cores = cores, count = coreCount, ptrs = channelPointers
         let maxCh = Self.maxInputChannels
         let sr = format.sampleRate
+        let clock = DeviceClockBox()
+        let nominal = AudioLoopCore.hostTicksPerSecond / sr
         let sink = AVAudioSinkNode { timestamp, frameCount, abl -> OSStatus in
             let list = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: abl))
             // Nicht verschachtelt: ein Puffer je Kanal (Standardformat der Engine).
@@ -109,17 +120,25 @@ final class AudioInputEngine {
             for i in 0..<n { ptrs[i] = list[i].mData?.assumingMemoryBound(to: Float.self) }
             let ts = timestamp.pointee
             guard ts.mFlags.contains(.hostTimeValid) else { return noErr }
-            let rate = ts.mFlags.contains(.rateScalarValid) ? ts.mRateScalar : 1
+            // Geglättete Gerätezeit statt zitternder Zeitstempel (v1.20.41, DeviceClock).
+            let sm = clock.clock.smooth(sampleTime: ts.mSampleTime, sampleValid: ts.mFlags.contains(.sampleTimeValid),
+                                        host: ts.mHostTime, frames: Int(frameCount), nominal: nominal,
+                                        ticksPerSecond: AudioLoopCore.hostTicksPerSecond)
+            let rate = sm.ticksPerFrame / nominal
             for i in 0..<count {
                 cores[i]._withUnsafeGuaranteedRef {
-                    $0.consumeInput(host: ts.mHostTime, frames: Int(frameCount), sampleRate: sr,
-                                    rateScalar: rate, channels: ptrs, channelCount: n)
+                    $0.consumeInput(host: sm.host, frames: Int(frameCount), sampleRate: sr,
+                                    rateScalar: rate, discontinuity: sm.discontinuity,
+                                    channels: ptrs, channelCount: n)
                 }
             }
             return noErr
         }
         e.attach(sink)
         e.connect(input, to: sink, format: format)
+        if let dev = AudioDevices.current(of: input.audioUnit) {      // Puffergröße (v1.20.41)
+            AudioDevices.applyIOBuffer(AudioDevices.preferredIOBuffer, to: dev)
+        }
         do {
             e.prepare()
             try e.start()

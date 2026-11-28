@@ -435,7 +435,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = "";
 				"DEVELOPMENT_TEAM[sdk=macosx*]" = "";
-				ENABLE_APP_SANDBOX = YES;
+				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_INCOMING_NETWORK_CONNECTIONS = NO;
 				ENABLE_OUTGOING_NETWORK_CONNECTIONS = NO;
@@ -450,6 +450,7 @@
 				ENABLE_RESOURCE_ACCESS_USB = NO;
 				ENABLE_USER_SELECTED_FILES = readwrite;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Support/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = FIRSTofFIFTH;
 				INFOPLIST_KEY_CFBundleName = FIRSTofFIFTH;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.music";
@@ -460,7 +461,7 @@
 					"@executable_path/../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 12.0;
-				MARKETING_VERSION = 1.18.38;
+				MARKETING_VERSION = 1.20.138;
 				PRODUCT_BUNDLE_IDENTIFIER = com.firstoffifth.sequencer;
 				HEADER_SEARCH_PATHS = (
 					"$(inherited)",
@@ -498,7 +499,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = "";
 				"DEVELOPMENT_TEAM[sdk=macosx*]" = "";
-				ENABLE_APP_SANDBOX = YES;
+				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_INCOMING_NETWORK_CONNECTIONS = NO;
 				ENABLE_OUTGOING_NETWORK_CONNECTIONS = NO;
@@ -513,6 +514,7 @@
 				ENABLE_RESOURCE_ACCESS_USB = NO;
 				ENABLE_USER_SELECTED_FILES = readwrite;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Support/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = FIRSTofFIFTH;
 				INFOPLIST_KEY_CFBundleName = FIRSTofFIFTH;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.music";
@@ -523,7 +525,7 @@
 					"@executable_path/../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 12.0;
-				MARKETING_VERSION = 1.18.38;
+				MARKETING_VERSION = 1.20.138;
 				PRODUCT_BUNDLE_IDENTIFIER = com.firstoffifth.sequencer;
 				HEADER_SEARCH_PATHS = (
 					"$(inherited)",

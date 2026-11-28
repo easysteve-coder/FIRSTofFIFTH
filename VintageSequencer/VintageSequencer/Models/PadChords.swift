@@ -163,6 +163,46 @@ enum PadChords {
 
     static func family(id: String) -> ChordProgressionFamily? { families.first { $0.id == id } }
 
+    // MARK: Anleitung für den KI-Assistenten (v1.20.90)
+
+    /// Stufe eines Akkords als römische Zahl (Moll/vermindert klein), z. B. „bVI“, „ii“, „V7“.
+    static func roman(_ c: ChordSymbol) -> String {
+        let degrees = ["I", "bII", "II", "bIII", "III", "IV", "#IV", "V", "bVI", "VI", "bVII", "VII"]
+        var d = degrees[c.root]
+        let minorLike: Set<ChordQuality> = [.min, .dim, .min7, .min6, .minMaj7, .minAdd9]
+        if minorLike.contains(c.quality) { d = d.replacingOccurrences(of: "I", with: "i").replacingOccurrences(of: "V", with: "v") }
+        let suffix: String
+        switch c.quality {
+        case .maj, .min: suffix = ""
+        case .min7: suffix = "7"
+        case .min6: suffix = "6"
+        case .minMaj7: suffix = "(maj7)"
+        case .minAdd9: suffix = "(add9)"
+        default: suffix = c.quality.suffix
+        }
+        return d + suffix
+    }
+
+    /// Die Folgen als Abschnitt der Anleitung: Name, Quelle, Stufen. Aus derselben Liste wie der
+    /// Würfel der Pad-Spuren, damit Anleitung und App nie auseinanderlaufen.
+    static var guideText: String {
+        var lines = ["## Chord progressions from the books in FIRSTofFIFTH",
+                     "The user may name one of these (by name or book and page). Degrees are relative to the key (I = tonic,",
+                     "lower case = minor, b = flat). Write the chords as events with real notes in the key the user wants;",
+                     "a progression may repeat or be stretched over more bars."]
+        for f in families {
+            let shape: String
+            switch f.shape {
+            case .sequence(let variants): shape = variants.map { $0.map(roman).joined(separator: " – ") }.joined(separator: "  or  ")
+            case .net(let pool): shape = "any order of " + pool.map(roman).joined(separator: ", ") + ", start on " + roman(pool[0])
+            case .hub(let t, let others): shape = roman(t) + " alternating with one of " + others.map(roman).joined(separator: ", ")
+            case .thirdChain: shape = "major and minor chords alternating, each on the third of the previous one (I – iii – V … or i – bIII – v …)"
+            }
+            lines.append("- \(f.nameEN) (\(f.source)): \(shape)")
+        }
+        return lines.joined(separator: "\n") + "\n"
+    }
+
     // MARK: Skala (v1.18.14)
 
     /// Tonklassen eines Akkords relativ zur Tonika.

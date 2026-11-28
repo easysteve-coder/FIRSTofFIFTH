@@ -55,7 +55,7 @@ private func future() -> UInt64 { mach_absolute_time() + 5_000_000_000 }
         for p in 0...(96 * switches + 10) { engine._rt3aDriveOneExternalTick(at: t0 + UInt64(p) * gap) }
         #expect(log.all.count == switches + 1, "vor dem Neustart: \(switches) Wechsel ohne Main")
         log.clear()
-        engine.midi.onStart?()
+        engine._receive(.start)
         let t1 = t0 + UInt64(96 * switches + 50) * gap
         engine._rt3aDriveOneExternalTick(at: t1)
         #expect(log.all.first?.note == 60, "Szene 1 (A) auf dem ersten Tick")
@@ -220,18 +220,84 @@ private func future() -> UInt64 { mach_absolute_time() + 5_000_000_000 }
         defer { engine.stop() }
         #expect(engine._extArmed)
         #expect(engine.currentPatternIndex == 2, "Song-Beginn vorbereitet")
-        engine.midi.onStartRT?()                       // 0xFA auf dem MIDI-Thread
+        engine._receiveRT(.start)                      // 0xFA auf dem MIDI-Thread
         let t = future()
         engine.midi.onClockPulse?(t)                   // erster 0xF8, Main hat noch nichts getan
         #expect(log.all.first?.note == 64)
         #expect(log.all.first?.ts == t + engine._extLookaheadMach)
         #expect(engine.rack.barClock.window().anchor(at: log.all.first!.ts).bar == 0)
         #expect(!engine.isPlaying)
-        engine.midi.onStart?()                         // Main zieht nach, ohne neue Sitzung
+        engine.reconcileTransport()                    // Main zieht nach, ohne neue Sitzung
         #expect(engine.isPlaying)
         engine.midi.onClockPulse?(t + 20_000_000)
         #expect(engine.rack.barClock.window().anchor(at: t + 30_000_000 + engine._extLookaheadMach).host
                 == t + engine._extLookaheadMach, "Takt 0 der Sitzung bleibt (kein Neustart)")
+    }
+
+    // MARK: Transportbesitz (v1.20.0)
+
+    /// Start und Stopp auf dem MIDI-Thread, bevor Main irgendetwas tut: die Nachbereitung danach
+    /// schließt die Sitzung genau einmal ab, startet nichts neu und bereitet die nächste vor.
+    /// Ein verspäteter zweiter Nachbereitungsauftrag ändert nichts.
+    @MainActor @Test func startAndStopBeforeAnyMainWorkEndQuietly() throws {
+        let engine = SequencerEngine()
+        arm(engine, pattern: 0, note: 60)
+        engine.setClockMode(.external)
+        defer { engine.stop() }
+        let session = engine._transportWord.session
+        #expect(engine._receiveRT(.start))
+        #expect(engine._receiveRT(.stop))
+        engine.reconcileTransport()
+        let w = engine._transportWord
+        #expect(w.phase == .armed && w.session != session, "abgeschlossen und neu vorbereitet: \(w)")
+        #expect(!engine.isPlaying, "nie übernommen")
+        engine.reconcileTransport()                             // später Auftrag: keine Wirkung
+        #expect(engine._transportWord == w)
+        engine._receive(.start)                                 // neues 0xFA
+        #expect(engine.isPlaying && engine._transportWord.session == w.session)
+    }
+
+    /// 0xFA während der Wiedergabe startet neu (Entscheidung A); ein unmittelbar folgendes 0xFC,
+    /// noch bevor Main nachbereitet, storniert den Neustart (Codex TP2-01).
+    @MainActor @Test func restartFollowedByStopEndsStopped() throws {
+        let engine = SequencerEngine()
+        engine.setClockMode(.external)
+        engine._receive(.start)
+        defer { engine.stop() }
+        #expect(engine.isPlaying)
+        engine._receiveRT(.start); engine._receiveRT(.stop)
+        engine.reconcileTransport()
+        #expect(!engine.isPlaying && engine._transportWord.phase == .armed)
+        engine._receiveRT(.stop); engine._receiveRT(.start)     // umgekehrt: läuft danach
+        engine.reconcileTransport()
+        #expect(engine._transportWord.phase == .running && engine.isPlaying)
+    }
+
+    /// Veröffentlichter MIDI-Start hat schon getickt (Note gespielt), dann 0xFC vor der
+    /// Main-Übernahme: der reguläre Abschluss beendet die Note, Transport ruht, Tor offen.
+    @MainActor @Test func stoppedBeforeTakeOverEndsItsNotes() throws {
+        let engine = SequencerEngine()
+        arm(engine, pattern: 0, note: 60)
+        final class Offs: @unchecked Sendable {
+            let lock = NSLock(); var n = 0
+            func add() { lock.lock(); n += 1; lock.unlock() }
+            var count: Int { lock.lock(); defer { lock.unlock() }; return n }
+        }
+        let ons = NoteLog(), offs = Offs()
+        engine.midi._testSendObserver = { b0, b1, b2, _, ts in
+            if b0 & 0xF0 == 0x90, b2 > 0 { ons.add(b1, ts) }
+            if b1 == 60, b0 & 0xF0 == 0x80 || (b0 & 0xF0 == 0x90 && b2 == 0) { offs.add() }
+        }
+        engine.setClockMode(.external)
+        engine._receiveRT(.start)                               // Main hat nichts getan
+        engine.midi.onClockPulse?(future())                     // Tick spielt Step 0
+        #expect(ons.all.first?.note == 60)
+        let before = offs.count
+        engine._receiveRT(.stop)
+        engine.reconcileTransport()
+        #expect(!engine.isPlaying && !engine._isPlayingRT)
+        #expect(offs.count > before, "Note der Sitzung beendet")
+        #expect(engine.withQuiescentTransport {}, "danach ruhend")
     }
 
     // MARK: R8 / T3

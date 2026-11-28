@@ -25,6 +25,10 @@ struct Step: Identifiable, Codable {
     /// vorhergehenden Steps (in Vorwärtsrichtung) um seine Länge. Mehrere Halte-Steps
     /// hintereinander verlängern weiter.
     var isHold:      Bool         = false
+    /// Nudge (v1.20.114, Human Feel): Verschiebung in Bruchteilen der Steplänge, −0,5 … +0,5
+    /// (früher/später). Optionaler Schlüssel `nudge`, nur geschrieben, wenn ≠ 0.
+    var nudge:       Double       = 0
+    static let maxNudge = 0.5
 
     // Backward-compat: reads/writes the root note (first of chord)
     var note: Int {
@@ -40,6 +44,7 @@ struct Step: Identifiable, Codable {
         case isActive, notes, note, velocity, gate, probability, ratchet
         case isDrone = "drone"
         case isHold  = "hold"
+        case nudge
     }
 
     init(from decoder: Decoder) throws {
@@ -57,6 +62,8 @@ struct Step: Identifiable, Codable {
         ratchet     = (try? c.decode(RatchetCount.self, forKey: .ratchet))    ?? .x1
         isDrone     = (try? c.decode(Bool.self,         forKey: .isDrone))    ?? false
         isHold      = (try? c.decode(Bool.self,         forKey: .isHold))     ?? false
+        let n       = (try? c.decode(Double.self,       forKey: .nudge))      ?? 0
+        nudge       = n.isFinite ? max(-Self.maxNudge, min(Self.maxNudge, n)) : 0
     }
 
     func encode(to encoder: Encoder) throws {
@@ -69,6 +76,7 @@ struct Step: Identifiable, Codable {
         try c.encode(ratchet,     forKey: .ratchet)
         if isDrone { try c.encode(true, forKey: .isDrone) }   // nur schreiben, wenn gesetzt
         if isHold  { try c.encode(true, forKey: .isHold) }
+        if nudge != 0 { try c.encode(nudge, forKey: .nudge) }
     }
 
     // MARK: - Gate steps (musikalische Notenwerte, 1.0 = 1/16-Note = 1 Step)

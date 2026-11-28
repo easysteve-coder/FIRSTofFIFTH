@@ -17,6 +17,12 @@ class MIDIManager: ObservableObject {
     private var inPort:  MIDIPortRef     = 0
     private var virtSrc: MIDIEndpointRef = 0
     private var virtDst: MIDIEndpointRef = 0
+    /// Keyboard-Eingang (v1.20.23): hört auf alle Quellen, spielt das Instrument der Spur im
+    /// Fokus (`LiveKeys`). Getrennt vom Clock-Eingang aus den Einstellungen.
+    private var keysPort: MIDIPortRef = 0
+    private var keySources: Set<MIDIEndpointRef> = []
+    /// Ziel des Live-Spiels; vor `setup()` gesetzt, danach unverändert (Empfangsthread liest).
+    var liveKeys: LiveKeys?
 
     // RT-4c: atomarer Endpoint-Snapshot statt Trylock-Drop. Ein einzelnes
     // 32-Bit-Wort kann nicht zerreißen — Store/Load sind wait-free und
@@ -24,13 +30,21 @@ class MIDIManager: ObservableObject {
     // den neuen Endpoint, nie eine künstliche "kein Output"-Contention-0
     // (Ersatz für den bisherigen os_unfair_lock_trylock-Miss-Drop, s. N2).
     private let rtOutputAtomic = ManagedAtomic<MIDIEndpointRef>(0)
+    /// Ausgangsport und virtuelle Quelle für den Sendepfad (v1.20.66, Codex R21-01): der Tick liest
+    /// sie atomar, der Abbau setzt sie vor dem Entfernen auf 0.
+    private let rtPortAtomic = ManagedAtomic<MIDIPortRef>(0)
+    private let rtSrcAtomic = ManagedAtomic<MIDIEndpointRef>(0)
+    /// Abgebaut: Empfangsblöcke und Sendepfad tun nichts mehr.
+    private let closed = ManagedAtomic<Bool>(false)
 
     @Published var outputs:        [(ref: MIDIEndpointRef, name: String)] = []
     @Published var inputs:         [(ref: MIDIEndpointRef, name: String)] = []
     @Published var selectedOutput: MIDIEndpointRef = 0 {
         didSet {
             // RT-4c: atomarer Store statt Lock/Unlock — läuft auf Main Thread.
-            rtOutputAtomic.store(selectedOutput, ordering: .releasing)
+            // Nach dem Abbau bleibt der Sendepfad abgeklemmt (R22-03).
+            rtOutputAtomic.store(closed.load(ordering: .relaxed) ? 0 : selectedOutput, ordering: .releasing)
+            connectKeySources()
         }
     }
     @Published var selectedInput:  MIDIEndpointRef = 0
@@ -39,13 +53,24 @@ class MIDIManager: ObservableObject {
     /// 0xF8 mit der Host-Zeit des Pakets (CoreMIDI-Empfangszeitstempel; 0 → jetzt). Läuft
     /// direkt auf dem MIDI-Read-Thread.
     var onClockPulse:        ((UInt64) -> Void)?
-    var onStart:             (() -> Void)?
-    var onStop:              (() -> Void)?
-    var onContinue:          (() -> Void)?
-    /// 0xFA/0xFB direkt auf dem MIDI-Read-Thread, vor der Main-Zustellung (v1.15.2). RT-Pflicht.
-    var onStartRT:           (() -> Void)?
+    /// Externe Transportbefehle (v1.20.0, Transportbesitz): 0xFA/0xFB/0xFC wirken direkt auf
+    /// dem MIDI-Read-Thread als Übergang des Transportwerts (RT-Pflicht). true = der Befehl hat
+    /// den Zustand geändert; dann folgt `onTransportChanged` auf Main (inhaltslose Nachbereitung).
+    var onTransportRT:       ((TransportCore.MIDIEvent) -> Bool)?
+    var onTransportChanged:  (() -> Void)?
     var onCC:                ((Int, Int, Int) -> Void)?   // (channel 1-16, ccNumber, value)
     var onNoteOn:            ((Int, Int, Int) -> Void)?   // (channel 1-16, note, velocity)
+    /// Learn-Ereignisse des Keyboard-Eingangs (alle Quellen), auf Main (v1.20.37/38).
+    var onKeyNote:           ((LearnKeyEvent) -> Void)?
+    /// Keyboard-Quellen haben sich geändert (Gerät weg): gehaltene Learn-Tasten verwerfen.
+    var onKeySourcesChanged: (() -> Void)?
+    let learnListening = ManagedAtomic<Bool>(false)
+    /// Learn-Sitzung (v1.20.38, Codex R2-08): Ereignisse tragen sie; Main verwirft ältere.
+    let learnGeneration = ManagedAtomic<Int>(0)
+    /// Übergabe CoreMIDI-Thread (ein Produzent: der Keyboard-Port) → Main, fester Ring ohne
+    /// Allokation je Note; Main wird über eine Dispatch-Quelle geweckt (Codex R2-09).
+    let learnRing = LearnKeyRing()
+    private var learnWake: DispatchSourceUserDataOr?
     /// C1: Wird aufgerufen (Main-Thread) wenn das aktuell gewählte Output-Device entfernt wird.
     var onOutputDisconnected: (() -> Void)?
 
@@ -53,30 +78,81 @@ class MIDIManager: ObservableObject {
 
     func setup() {
         // Modern block-based client — no C-function-pointer, no Unmanaged dance.
-        MIDIClientCreateWithBlock("VintageSequencer" as CFString, &client) { [weak self] _ in
+        MIDIClientCreateWithBlock("FIRSTofFIFTH" as CFString, &client) { [weak self] _ in
             DispatchQueue.main.async { self?.refreshPorts() }
         }
 
-        MIDIOutputPortCreate(client, "VintSeq-Out" as CFString, &outPort)
+        MIDIOutputPortCreate(client, "FIRSTofFIFTH Out" as CFString, &outPort)
+        rtPortAtomic.store(outPort, ordering: .releasing)
 
         // Modern block-based input port (macOS 11+, deployment target: 14.6+).
         // Receives UMP-wrapped MIDI 1.0 events via MIDIEventList.
         // kMIDIProtocol_1_0 = 1 — Swift-Bridging-Name variiert je Xcode-Version; rawValue sicher.
-        MIDIInputPortCreateWithProtocol(client, "VintSeq-In" as CFString, MIDIProtocolID(rawValue: 1)!, &inPort) { [weak self] evtList, _ in
+        MIDIInputPortCreateWithProtocol(client, "FIRSTofFIFTH In" as CFString, MIDIProtocolID(rawValue: 1)!, &inPort) { [weak self] evtList, _ in
             self?.handleEventList(evtList)
         }
 
-        MIDISourceCreate(client, "Vintage Sequencer" as CFString, &virtSrc)
+        if liveKeys != nil {
+            MIDIInputPortCreateWithProtocol(client, "FIRSTofFIFTH Keys" as CFString, MIDIProtocolID(rawValue: 1)!, &keysPort) { [weak self] evtList, src in
+                self?.handleKeys(evtList, source: UInt32(truncatingIfNeeded: UInt(bitPattern: src)))
+            }
+            let wake = DispatchSource.makeUserDataOrSource(queue: .main)
+            wake.setEventHandler { [weak self] in
+                guard let self else { return }
+                self.learnRing.drain { self.onKeyNote?($0) }
+                // Mehr als eine Füllung angefallen: gleich weiter (begrenzte Arbeit je Durchlauf).
+                if self.learnRing.hasPending { self.learnWake?.or(data: 1) }
+            }
+            wake.resume()
+            learnWake = wake
+        }
+
+        MIDISourceCreate(client, Self.virtualName as CFString, &virtSrc)
+        Self.assignStableID(virtSrc, key: "midiVirtualSourceID")
+        rtSrcAtomic.store(virtSrc, ordering: .releasing)
 
         // kMIDIProtocol_1_0 = 1
-        MIDIDestinationCreateWithProtocol(client, "Vintage Sequencer" as CFString, MIDIProtocolID(rawValue: 1)!, &virtDst) { [weak self] evtList, _ in
+        MIDIDestinationCreateWithProtocol(client, Self.virtualName as CFString, MIDIProtocolID(rawValue: 1)!, &virtDst) { [weak self] evtList, _ in
             self?.handleEventList(evtList)
         }
+        Self.assignStableID(virtDst, key: "midiVirtualDestinationID")
 
         refreshPorts()
     }
 
+    /// Name der virtuellen Anschlüsse, wie ihn Logic & Co. anzeigen (bis v1.20.3: „Vintage Sequencer“).
+    static let virtualName = "FIRSTofFIFTH"
+
+    /// Feste CoreMIDI-Kennung je virtuellem Anschluss, damit Hosts (Logic) ihn nach einem
+    /// Neustart wiedererkennen (Apple-Empfehlung für virtuelle Endpunkte).
+    ///
+    /// Gespeichert wird nur eine Kennung, die CoreMIDI tatsächlich angenommen hat (Codex AR-05).
+    /// Beim ersten Start: bis zu acht Zufallswerte, der erste angenommene bleibt. Ist die
+    /// gespeicherte Kennung belegt (zweite FoF-Instanz oder fremder Endpunkt), bleibt sie
+    /// gespeichert — die erste Instanz behält ihre Wiedererkennung —, und dieser Endpunkt
+    /// behält die automatisch vergebene Kennung.
+    private static func assignStableID(_ endpoint: MIDIEndpointRef, key: String) {
+        guard endpoint != 0 else { return }
+        let defaults = UserDefaults.standard
+        let stored = Int32(truncatingIfNeeded: defaults.integer(forKey: key))
+        if stored != 0 {
+            let st = MIDIObjectSetIntegerProperty(endpoint, kMIDIPropertyUniqueID, stored)
+            if st != noErr {
+                NSLog("FIRSTofFIFTH: MIDI-Kennung %d für %@ belegt (Status %d) — automatische Kennung", stored, key, st)
+            }
+            return
+        }
+        for _ in 0..<8 {
+            let id = Int32.random(in: 1...Int32.max)
+            if MIDIObjectSetIntegerProperty(endpoint, kMIDIPropertyUniqueID, id) == noErr {
+                defaults.set(Int(id), forKey: key)
+                return
+            }
+        }
+    }
+
     func refreshPorts() {
+        guard !closed.load(ordering: .relaxed) else { return }   // eingereihte Mitteilung nach dem Abbau
         // Aktuellen Output merken, bevor die Liste neu aufgebaut wird (C1).
         let prevOutput = selectedOutput
 
@@ -100,9 +176,35 @@ class MIDIManager: ObservableObject {
             selectedOutput = 0
             onOutputDisconnected?()
         }
+        connectKeySources()
+    }
+
+    /// Alle Quellen am Keyboard-Eingang, außer der eigenen virtuellen und denen des gewählten
+    /// Ausgangsgeräts: ein IAC-Bus als Ausgang käme sonst als Eingang zurück und spielte die
+    /// Noten externer Spuren auf dem Instrument im Fokus.
+    func connectKeySources() {
+        guard keysPort != 0, !closed.load(ordering: .relaxed) else { return }
+        let wanted = Set(inputs.map(\.ref).filter { Self.keySourceAllowed($0, output: selectedOutput) })
+        let gone = !keySources.subtracting(wanted).isEmpty
+        for ep in keySources.subtracting(wanted) { MIDIPortDisconnectSource(keysPort, ep) }
+        // Quelle als Verbindungskontext: Learn unterscheidet Geräte (v1.20.38).
+        for ep in wanted.subtracting(keySources) {
+            MIDIPortConnectSource(keysPort, ep, UnsafeMutableRawPointer(bitPattern: UInt(ep)))
+        }
+        keySources = wanted
+        if gone { onKeySourcesChanged?() }
+    }
+
+    static func keySourceAllowed(_ source: MIDIEndpointRef, output: MIDIEndpointRef) -> Bool {
+        guard output != 0 else { return true }
+        var a: MIDIEntityRef = 0, b: MIDIEntityRef = 0
+        guard MIDIEndpointGetEntity(source, &a) == noErr, MIDIEndpointGetEntity(output, &b) == noErr,
+              a != 0 else { return true }
+        return a != b
     }
 
     func connectInput(_ ep: MIDIEndpointRef) {
+        guard !closed.load(ordering: .relaxed) else { return }
         if selectedInput != 0 { MIDIPortDisconnectSource(inPort, selectedInput) }
         selectedInput = ep
         if ep != 0 { MIDIPortConnectSource(inPort, ep, nil) }
@@ -129,9 +231,12 @@ class MIDIManager: ObservableObject {
         // N2: Snapshot-Prinzip — selectedOutput einmal lesen, ausschließlich `out` verwenden.
         // send() läuft auf dem Main-Thread; selectedOutput wird nur dort geschrieben.
         // Kein Lock nötig — Snapshot verhindert Check/Use auf getrennten Reads.
-        let out = selectedOutput
+        let out = closed.load(ordering: .relaxed) ? 0 : selectedOutput
         if out     != 0 { MIDISend(outPort, out, pl) }
-        if virtSrc != 0 { MIDIReceived(virtSrc, pl) }
+        if virtSrc != 0, !closed.load(ordering: .relaxed) { MIDIReceived(virtSrc, pl) }
+        #if DEBUG
+        _testMainSendObserver?(bytes, ts)
+        #endif
     }
 
     /// RT-sicherer Send-Kern für bis zu 3 MIDI-Bytes.
@@ -151,8 +256,8 @@ class MIDIManager: ObservableObject {
         // RT-4c: atomarer Snapshot statt Trylock — schlägt nie fehl, kein
         // Event wird mehr wegen Lock-Kontention still übersprungen.
         let out     = rtOutputAtomic.load(ordering: .acquiring)
-        let src     = virtSrc
-        let port    = outPort
+        let src     = rtSrcAtomic.load(ordering: .acquiring)
+        let port    = rtPortAtomic.load(ordering: .acquiring)
         withUnsafeMutablePointer(to: &pktList) { listPtr in
             let pkt = MIDIPacketListInit(listPtr)
             withUnsafeBytes(of: &bytes) { raw in
@@ -164,7 +269,7 @@ class MIDIManager: ObservableObject {
                     count,
                     raw.baseAddress!.assumingMemoryBound(to: UInt8.self))
             }
-            if out  != 0 { MIDISend(port, out, listPtr) }
+            if out  != 0, port != 0 { MIDISend(port, out, listPtr) }
             if src  != 0 { MIDIReceived(src, listPtr) }
         }
     }
@@ -173,9 +278,56 @@ class MIDIManager: ObservableObject {
     /// Beobachter aller über `sendRTSafe` gesendeten Nachrichten (Bytes, Länge, Timestamp).
     /// Nur setzen, solange kein Playback läuft.
     var _testSendObserver: ((UInt8, UInt8, UInt8, Int, MIDITimeStamp) -> Void)?
+    /// Beobachter des Main-Sendewegs `send(_:at:)` (Start/Stop/Continue u. a., Codex TI-04).
+    var _testMainSendObserver: (([UInt8], MIDITimeStamp) -> Void)?
+    /// Zahl der `flushOutput`-Aufrufe (Tests).
+    private(set) var _flushCount = 0
     // RT-4c: Test-Fenster auf den atomaren Endpoint-Snapshot — identischer
     // Lesepfad wie sendRTSafe() intern nutzt.
     func _rt4cReadOutputAtomic() -> MIDIEndpointRef { rtOutputAtomic.load(ordering: .acquiring) }
+    #endif
+
+    // MARK: Vorhören (Main, v1.20.70, Codex R25-01)
+    //
+    // Das Off einer Vorhörnote geht an genau den Ausgang, der das On bekam — auch wenn inzwischen
+    // ein anderes Gerät oder keins gewählt ist. Die virtuelle Quelle bekommt beides.
+
+    /// Sendet ein Vorhör-On über den gewählten Ausgang; Rückgabe: dieser Ausgang (0 = keiner).
+    @discardableResult
+    func previewOn(channel: Int, note: Int, velocity: Int) -> MIDIEndpointRef {
+        let out = rtOutputAtomic.load(ordering: .acquiring)
+        sendDirect(to: out, UInt8(0x90 | (channel - 1) & 0x0F), UInt8(note & 0x7F), UInt8(velocity & 0x7F))
+        return out
+    }
+
+    /// Vorhör-Off an den Ausgang des Ons.
+    func previewOff(channel: Int, note: Int, to out: MIDIEndpointRef) {
+        sendDirect(to: out, UInt8(0x80 | (channel - 1) & 0x0F), UInt8(note & 0x7F), 0)
+    }
+
+    private func sendDirect(to out: MIDIEndpointRef, _ b0: UInt8, _ b1: UInt8, _ b2: UInt8) {
+        #if DEBUG
+        _testPreviewObserver?(b0, b1, out)
+        #endif
+        guard !isClosed else { return }
+        var bytes = (b0, b1, b2)
+        var pktList = MIDIPacketList()
+        let src  = rtSrcAtomic.load(ordering: .acquiring)
+        let port = rtPortAtomic.load(ordering: .acquiring)
+        withUnsafeMutablePointer(to: &pktList) { listPtr in
+            let pkt = MIDIPacketListInit(listPtr)
+            withUnsafeBytes(of: &bytes) { raw in
+                _ = MIDIPacketListAdd(listPtr, MemoryLayout<MIDIPacketList>.size, pkt, 0, 3,
+                                      raw.baseAddress!.assumingMemoryBound(to: UInt8.self))
+            }
+            if out != 0, port != 0 { MIDISend(port, out, listPtr) }
+            if src != 0 { MIDIReceived(src, listPtr) }
+        }
+    }
+
+    #if DEBUG
+    /// Beobachter des Vorhörwegs: Status, Ton, Ziel-Ausgang (vor der Prüfung von Port und Quelle).
+    var _testPreviewObserver: ((UInt8, UInt8, MIDIEndpointRef) -> Void)?
     #endif
 
     /// RT-SAFE: Stack-only, direkter CoreMIDI-Call, keine Allokation.
@@ -234,6 +386,12 @@ class MIDIManager: ObservableObject {
         // N2: Snapshot-Prinzip — einmal lesen, ausschließlich `out` verwenden.
         let out = selectedOutput
         if out != 0 { MIDIFlushOutput(out) }
+        #if DEBUG
+        _flushCount += 1
+        #endif
+        // Grenze: Ereignisse, die über die virtuelle Quelle (`MIDIReceived`) schon an Empfänger
+        // ausgeliefert sind, lassen sich nicht zurückholen (offenes Gate, ENGINEERING
+        // „Transportbesitz“).
     }
 
     func allNotesOff(channel: Int) { cc(channel: channel, number: 123, value: 0) }
@@ -249,6 +407,39 @@ class MIDIManager: ObservableObject {
     /// Entry point for both the input port and virtual destination receive blocks.
     /// Called on CoreMIDI's internal read thread — must not block or allocate.
     private func handleEventList(_ evList: UnsafePointer<MIDIEventList>) {
+        guard !closed.load(ordering: .acquiring) else { return }
+        Self.forEachWord(evList) { word, time in handleUMPWord(word, time: time) }
+    }
+
+    /// Keyboard-Eingang: Kanalnachrichten (MIDI 1.0) an `LiveKeys`, alles andere fällt weg.
+    private func handleKeys(_ evList: UnsafePointer<MIDIEventList>, source: UInt32) {
+        guard !closed.load(ordering: .acquiring), let keys = liveKeys else { return }
+        let learn = learnListening.load(ordering: .relaxed)
+        let gen = learnGeneration.load(ordering: .relaxed)
+        var queued = false
+        Self.forEachWord(evList) { word, _ in
+            guard (word >> 28) & 0x0F == 0x2 else { return }
+            let status = UInt8((word >> 16) & 0xFF), d1 = UInt8((word >> 8) & 0x7F), d2 = UInt8(word & 0x7F)
+            keys.receive(status, d1, d2)
+            // Learn (v1.20.37): bisher nur über den gewählten MIDI-Eingang — das Keyboard spielte,
+            // lernte aber nichts, wenn es nicht genau dieser Eingang war.
+            guard learn else { return }
+            let kind = status & 0xF0
+            let ev: LearnKeyEvent.Kind
+            if kind == 0x90 && d2 > 0 { ev = .on }
+            else if kind == 0x80 || kind == 0x90 { ev = .off }
+            else if kind == 0xB0 && (d1 == 120 || d1 == 123) { ev = .panic }
+            else { return }
+            learnRing.push(LearnKeyEvent(kind: ev, source: source, channel: Int(status & 0x0F),
+                                         note: Int(d1), velocity: Int(d2), generation: gen))
+            queued = true
+        }
+        if queued { learnWake?.or(data: 1) }
+    }
+
+    /// Läuft über alle UMP-Wörter der Liste (ohne Heap).
+    @inline(__always)
+    private static func forEachWord(_ evList: UnsafePointer<MIDIEventList>, _ body: (UInt32, UInt64) -> Void) {
         let numPackets = Int(evList.pointee.numPackets)
         guard numPackets > 0 else { return }
 
@@ -269,7 +460,7 @@ class MIDIManager: ObservableObject {
                 let word: UInt32 = withUnsafeBytes(of: pktPtr.pointee.words) {
                     $0.load(fromByteOffset: w * 4, as: UInt32.self)
                 }
-                handleUMPWord(word, time: packetTime)
+                body(word, packetTime)
             }
             // Do not advance past the last packet (undefined memory beyond list end).
             if i < numPackets - 1 {
@@ -289,9 +480,11 @@ class MIDIManager: ObservableObject {
             let status = UInt8((word >> 16) & 0xFF)
             switch status {
             case 0xF8: onClockPulse?(time)   // direkt — Zeitbezug ist der Paketzeitstempel
-            case 0xFA: onStartRT?(); DispatchQueue.main.async { [weak self] in self?.onStart?() }
-            case 0xFB: onStartRT?(); DispatchQueue.main.async { [weak self] in self?.onContinue?() }
-            case 0xFC: DispatchQueue.main.async { [weak self] in self?.onStop?() }
+            case 0xFA, 0xFB, 0xFC:
+                let e: TransportCore.MIDIEvent = status == 0xFA ? .start : status == 0xFB ? .cont : .stop
+                if onTransportRT?(e) == true {
+                    DispatchQueue.main.async { [weak self] in guard let self, !self.isClosed else { return }; self.onTransportChanged?() }
+                }
             default:   break   // SysEx common, MTC, SPP, etc. — not used, silently ignored
             }
 
@@ -306,13 +499,13 @@ class MIDIManager: ObservableObject {
                 let ch   = Int(status & 0x0F) + 1
                 let note = Int(data1)
                 let vel  = Int(data2)
-                DispatchQueue.main.async { [weak self] in self?.onNoteOn?(ch, note, vel) }
+                DispatchQueue.main.async { [weak self] in guard let self, !self.isClosed else { return }; self.onNoteOn?(ch, note, vel) }
 
             case 0xB0...0xBF:   // Control Change
                 let ch  = Int(status & 0x0F) + 1
                 let num = Int(data1)
                 let val = Int(data2)
-                DispatchQueue.main.async { [weak self] in self?.onCC?(ch, num, val) }
+                DispatchQueue.main.async { [weak self] in guard let self, !self.isClosed else { return }; self.onCC?(ch, num, val) }
 
             default: break   // Note Off, Poly AT, Program Change, etc. — silently ignored
             }
@@ -324,12 +517,39 @@ class MIDIManager: ObservableObject {
 
     // MARK: - Cleanup
 
+    /// Anschlüsse beim Abbau schließen (v1.20.27): sonst liefert CoreMIDI weiter an einen
+    /// Empfänger ohne Engine.
+    deinit { cleanup() }
+
+    var isClosed: Bool { closed.load(ordering: .relaxed) }
+    #if DEBUG
+    var _closed: Bool { isClosed }
+    #endif
+
     func cleanup() {
-        if virtSrc != 0 { MIDIEndpointDispose(virtSrc) }
-        if virtDst != 0 { MIDIEndpointDispose(virtDst) }
-        if outPort != 0 { MIDIPortDispose(outPort) }
-        if inPort  != 0 { MIDIPortDispose(inPort) }
-        if client  != 0 { MIDIClientDispose(client) }
+        // Einmalig (auch bei zweitem Aufruf aus `deinit`).
+        guard !closed.exchange(true, ordering: .acquiringAndReleasing) else { return }
+        // Zuerst den Sendepfad abklemmen; Empfangsblöcke sehen `closed` und tun nichts mehr.
+        rtPortAtomic.store(0, ordering: .releasing)
+        rtSrcAtomic.store(0, ordering: .releasing)
+        rtOutputAtomic.store(0, ordering: .releasing)
+        // Felder bleiben stehen (der Empfangsblock liest `learnWake` ohne Sperre); der Weckruf wird
+        // erst nach den Eingängen beendet (R21-01).
+        let refs = (virtSrc, virtDst, outPort, keysPort, inPort, client)
+        let wake = learnWake
+        let dispose = {
+            if refs.3 != 0 { MIDIPortDispose(refs.3) }
+            if refs.4 != 0 { MIDIPortDispose(refs.4) }
+            if refs.1 != 0 { MIDIEndpointDispose(refs.1) }
+            wake?.cancel()
+            if refs.0 != 0 { MIDIEndpointDispose(refs.0) }
+            if refs.2 != 0 { MIDIPortDispose(refs.2) }
+            if refs.5 != 0 { MIDIClientDispose(refs.5) }
+        }
+        // Der letzte Verweis kann im Empfangsblock enden (`self?` hält kurz fest): dann dort nie
+        // abbauen — CoreMIDI hält beim Zustellen dieselbe Sperre wie beim Entfernen (Verklemmung
+        // mit Main, v1.20.65). Auf Main nachholen.
+        if Thread.isMainThread { dispose() } else { DispatchQueue.main.async(execute: dispose) }
     }
 
     // MARK: - Private
@@ -338,5 +558,96 @@ class MIDIManager: ObservableObject {
         var prop: Unmanaged<CFString>?
         MIDIObjectGetStringProperty(ep, kMIDIPropertyDisplayName, &prop)
         return prop?.takeRetainedValue() as String?
+    }
+}
+
+// MARK: - Learn-Ereignisse (v1.20.38/39)
+
+struct LearnKeyEvent: Equatable {
+    /// `abort`: nur vom Ring selbst (Überlauf) — beendet die Sitzung, unabhängig von der Generation.
+    enum Kind: UInt8 { case on, off, panic, abort }
+    var kind: Kind
+    var source: UInt32
+    var channel: Int
+    var note: Int
+    var velocity: Int
+    var generation: Int
+}
+
+/// Begrenzte Übergabe der Learn-Ereignisse an Main (v1.20.39, Codex R3-04/R3-10). Mehrere
+/// Produzenten erlaubt (CoreMIDI sichert keine Serialisierung der Lese-Callbacks über mehrere
+/// Quellen eines Ports zu), ein Konsument (Main). Gebundene MPMC-Warteschlange nach Vyukov: je
+/// Platz eine Sequenznummer, Produzenten reservieren per CAS, kein Lock, keine Allokation.
+/// Voll: das Ereignis fällt weg und `overflowed` wird gesetzt; der nächste Abruf verwirft alles
+/// Anstehende und liefert genau ein `abort` (keine halbe Folge aus der abgebrochenen Sitzung).
+final class LearnKeyRing {
+    static let capacity = 256                       // Zweierpotenz
+    private let seq = UnsafeMutablePointer<UnsafeAtomic<Int>>.allocate(capacity: LearnKeyRing.capacity)
+    private let payload = UnsafeMutablePointer<UInt64>.allocate(capacity: LearnKeyRing.capacity)
+    private let sources = UnsafeMutablePointer<UInt32>.allocate(capacity: LearnKeyRing.capacity)
+    private let head = UnsafeAtomic<Int>.create(0)  // Produzenten
+    private var tail = 0                            // nur Main
+    let overflowed = ManagedAtomic<Bool>(false)
+
+    init() {
+        for i in 0..<Self.capacity { (seq + i).initialize(to: .create(i)) }
+        payload.initialize(repeating: 0, count: Self.capacity)
+        sources.initialize(repeating: 0, count: Self.capacity)
+    }
+    deinit {
+        for i in 0..<Self.capacity { seq[i].destroy() }
+        seq.deallocate(); payload.deallocate(); sources.deallocate(); head.destroy()
+    }
+
+    /// RT-sicher, mehrere Produzenten.
+    func push(_ e: LearnKeyEvent) {
+        let packed = UInt64(e.kind.rawValue) | UInt64(e.channel & 0xF) << 8 | UInt64(e.note & 0x7F) << 12
+            | UInt64(e.velocity & 0x7F) << 19 | UInt64(UInt32(truncatingIfNeeded: e.generation)) << 32
+        var pos = head.load(ordering: .relaxed)
+        while true {
+            let slot = pos & (Self.capacity - 1)
+            let s = seq[slot].load(ordering: .acquiring)
+            if s == pos {
+                let (ok, cur) = head.weakCompareExchange(expected: pos, desired: pos + 1, ordering: .relaxed)
+                if ok {
+                    payload[slot] = packed; sources[slot] = e.source
+                    seq[slot].store(pos + 1, ordering: .releasing)
+                    return
+                }
+                pos = cur
+            } else if s < pos {
+                overflowed.store(true, ordering: .releasing); return      // voll
+            } else {
+                pos = head.load(ordering: .relaxed)
+            }
+        }
+    }
+
+    private func pop() -> LearnKeyEvent? {
+        let slot = tail & (Self.capacity - 1)
+        guard seq[slot].load(ordering: .acquiring) == tail + 1 else { return nil }
+        let p = payload[slot], src = sources[slot]
+        seq[slot].store(tail + Self.capacity, ordering: .releasing)
+        tail += 1
+        return LearnKeyEvent(kind: LearnKeyEvent.Kind(rawValue: UInt8(p & 0xFF)) ?? .off, source: src,
+                             channel: Int((p >> 8) & 0xF), note: Int((p >> 12) & 0x7F),
+                             velocity: Int((p >> 19) & 0x7F), generation: Int(Int32(truncatingIfNeeded: p >> 32)))
+    }
+
+    var hasPending: Bool {
+        overflowed.load(ordering: .relaxed) || seq[tail & (Self.capacity - 1)].load(ordering: .acquiring) == tail + 1
+    }
+
+    /// Main. Begrenzt auf eine Ringfüllung je Aufruf.
+    func drain(_ body: (LearnKeyEvent) -> Void) {
+        if overflowed.exchange(false, ordering: .acquiring) {
+            while pop() != nil {}
+            body(LearnKeyEvent(kind: .abort, source: 0, channel: 0, note: 0, velocity: 0, generation: 0))
+            return
+        }
+        for _ in 0..<Self.capacity {
+            guard let e = pop() else { return }
+            body(e)
+        }
     }
 }

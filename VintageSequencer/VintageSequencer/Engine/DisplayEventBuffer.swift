@@ -5,9 +5,13 @@ import Atomics
 /// Ein Display-Update-Event: welcher Track welchen Step anzeigen soll.
 ///
 /// Produziert vom Tick-Thread, konsumiert vom Main-Thread (Display-Drain).
+/// Ab v1.20.7 trägt das Ereignis die Runtime-Bindung (Slot + Epoche) statt des Track-Index:
+/// Main löst sie in die Track-Identität auf. Ein Index war nach Einfügen/Verschieben/Pattern-
+/// wechsel mehrdeutig; eine veraltete Bindung (frühere Sitzung, freigegebener Slot) fällt weg.
 struct DisplayEvent {
-    var trackIdx: UInt8
+    var slot:     UInt8
     var stepIdx:  UInt8
+    var epoch:    UInt32
     var hostTime: UInt64      // geplanter Tick-Zeitpunkt (MIDITimeStamp)
 }
 
@@ -33,7 +37,7 @@ final class DisplayEventBuffer {
 
     init() {
         slots = .allocate(capacity: Self.capacity)
-        slots.initialize(repeating: DisplayEvent(trackIdx: 0, stepIdx: 0, hostTime: 0),
+        slots.initialize(repeating: DisplayEvent(slot: 0, stepIdx: 0, epoch: 0, hostTime: 0),
                          count: Self.capacity)
     }
 
@@ -45,11 +49,11 @@ final class DisplayEventBuffer {
     // MARK: - Producer (Tick-Thread)
 
     @inline(__always)
-    func push(trackIdx: UInt8, stepIdx: UInt8, hostTime: UInt64) {
+    func push(slot: UInt8, stepIdx: UInt8, epoch: UInt32, hostTime: UInt64) {
         let t = tail.load(ordering: .relaxed)          // nur der Producer schreibt tail
         let h = head.load(ordering: .acquiring)
         guard t &- h < Self.capacity else { return }   // voll → verwerfen
-        slots[t & mask] = DisplayEvent(trackIdx: trackIdx, stepIdx: stepIdx, hostTime: hostTime)
+        slots[t & mask] = DisplayEvent(slot: slot, stepIdx: stepIdx, epoch: epoch, hostTime: hostTime)
         tail.store(t &+ 1, ordering: .releasing)       // Slot veröffentlichen
     }
 

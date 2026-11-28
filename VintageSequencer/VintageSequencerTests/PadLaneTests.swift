@@ -159,6 +159,27 @@ import Foundation
         #expect(lane.displayNumerator == 5)
     }
 
+    /// Breite 1:1 / halb / Auto (v1.20.23): zeitgetreu wie kurze Steps, halb so breit, kompakt;
+    /// „Gruppe“ (verschieden lange Steps) bleibt Auto. Speichern und Laden behalten die Wahl.
+    @Test func longStepWidthTimeTrueHalfAuto() throws {
+        let lane = LaneData(stepCount: 4)
+        lane.stepLengthNumerator = 16; lane.stepLengthDenominator = 1          // ein Takt
+        lane.stepWidth = LaneData.timeTrueWidth
+        #expect(lane.displayNumerator == 16 && lane.displayDenominator == 1)
+        lane.stepWidth = LaneData.halfWidth
+        #expect(lane.displayNumerator == 16 && lane.displayDenominator == 2)
+        lane.stepWidth = 0
+        #expect(lane.displayNumerator == 2 && lane.displayDenominator == 1)
+        lane.stepWidth = LaneData.timeTrueWidth; lane.stepGroup = true
+        #expect(lane.widthMode == 0 && lane.displayNumerator == lane.autoWidth && lane.displayDenominator == 1)
+        lane.stepGroup = false
+        let back = try JSONDecoder().decode(LaneData.self, from: JSONEncoder().encode(lane))
+        #expect(back.stepWidth == LaneData.timeTrueWidth)
+        lane.stepWidth = -9; lane.clampToValidRanges()
+        #expect(lane.stepWidth == LaneData.halfWidth)
+        #expect(Str("de").stepWidthChoice(LaneData.halfWidth) == "½" && Str("en").stepWidthShort(0) == "A")
+    }
+
     /// Der Anfasser zieht kurze Längen zeitgetreu, lange stufenweise (eine Step-Breite je Stufe).
     @Test func ratioDragIsTrueToTimeThenStepwise() {
         let ratios = TrackData.stepRatios(.common)
@@ -187,7 +208,7 @@ import Foundation
     @MainActor @Test func stepWidthAndRndModeAreUndoable() throws {
         let lane = LaneData(stepCount: 4); lane.stepLengthNumerator = 64
         let td = TrackData(name: "P", lane: lane)
-        let um = UndoManager()
+        let um = DocumentUndoManager()
         ModelWriter().apply(.setStepWidth(trackID: td.id, old: 0, new: 3), to: td, undoManager: um)
         #expect(lane.displayNumerator == 3 && lane.stepLengthNumerator == 64)
         um.undo()

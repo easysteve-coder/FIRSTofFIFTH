@@ -10,17 +10,24 @@ struct TrackRowView: View {
     /// jeder Farbänderung sofort (v1.18.25).
     private var accentColor: Color { VintageTheme.color(for: track.data) }
     var trackIndex:   Int        = 0
+    /// Spurzahl des Patterns (Menü: Verschieben/Löschen). Als Wert, weil die Zeile die Engine
+    /// nicht beobachtet (v1.20.8).
+    var trackCount:   Int        = 1
     var onRandomize:  (() -> Void)?
     var onClear:      (() -> Void)?
     var onDelete:     (() -> Void)?
 
-    @EnvironmentObject private var engine: SequencerEngine
-    @Environment(\.undoManager) private var undoManager
+    // Nur Aktionsziel, nicht beobachtet (EngineEnvironment.swift, v1.20.8).
+    @Environment(\.sequencerEngine) private var engineRef
+    private var engine: SequencerEngine {
+        guard let engineRef else { fatalError("\\.sequencerEngine fehlt in der Umgebung (MainView setzt sie)") }
+        return engineRef
+    }
+    @Environment(\.documentUndo) private var undoManager
     @AppStorage("appLanguage")    private var lang:           String = "en"
     @AppStorage("showTooltips")   private var showTooltips:   Bool   = true
     private var s: Str { Str(lang) }
     private func tip(_ t: String) -> String { showTooltips ? t : "" }
-    @State private var showMultiEdit = false
     // CC-Lane draw mode (nur für kind == .cc).
     // Step-Lane-Purify P1 (v1.10.0): cc1DrawMode/cc2DrawMode entfernt —
     // Step-Lanes haben keine CC-Knob-Reihen mehr.
@@ -38,49 +45,21 @@ struct TrackRowView: View {
 
     // MARK: - Context menu
 
-    // Spurfarbe (Track-Farben-Slice v1.12.1, Palette 16 + Farbrad seit v1.18.25). Schreibweg
-    // `ModelCommand.setTrackColor` + `ModelWriter` (Undo). Die Swatches sind farbige
-    // Nicht-Vorlagen-Bilder — macOS färbt Menüsymbole sonst einheitlich ein, dann sah man die
-    // Farbe nicht (Stephan: „Farbe auswählen geht nicht").
-    private let colorMenuWriter = ModelWriter()
+    // Spurfarbe (Track-Farben-Slice v1.12.1, Palette 16 + Farbrad seit v1.18.25, Farbfeld-Fenster
+    // seit v1.20.28). Schreibweg `ModelCommand.setTrackColor` + `ModelWriter` (Undo).
 
+    /// Ein Eintrag öffnet das Farbfeld-Fenster (v1.20.28): ältere macOS zeigen in Menüs keine
+    /// Farbkreise, nur „Farbe 1, 2 …“.
     @ViewBuilder
     private var trackColorSubmenu: some View {
-        Menu {
-            ForEach(Array(VintageTheme.trackColors.enumerated()), id: \.offset) { idx, swatch in
-                Button {
-                    let td = track.data
-                    guard idx != td.colorIndex || td.customColor != nil else { return }
-                    colorMenuWriter.apply(
-                        .setTrackColor(trackID: td.id, oldIndex: td.colorIndex, oldCustom: td.customColor,
-                                       newIndex: idx, newCustom: nil),
-                        to: td, undoManager: undoManager)
-                } label: {
-                    Label {
-                        Text(s.colorName(idx + 1))
-                    } icon: {
-                        Image(nsImage: TrackColorPanel.swatch(NSColor(swatch),
-                                                              selected: idx == track.data.colorIndex
-                                                                        && track.data.customColor == nil))
-                    }
-                }
-            }
-            Divider()
-            Button {
-                TrackColorPanel.shared.open(for: track.data, undoManager: undoManager, title: s.trackColorWheel)
-            } label: {
-                Label {
-                    Text(s.trackColorWheel)
-                } icon: {
-                    if track.data.customColor != nil {
-                        Image(nsImage: TrackColorPanel.swatch(NSColor(accentColor), selected: true))
-                    } else {
-                        Image(systemName: "paintpalette")
-                    }
-                }
-            }
+        Button {
+            TrackColorPalette.shared.open(for: track.data, undoManager: undoManager, s: s, engine: engine)
         } label: {
-            Label(s.trackColorMenu, systemImage: "paintpalette")
+            Label {
+                Text(s.trackColorMenu + " …")
+            } icon: {
+                Image(nsImage: TrackColorPanel.swatch(NSColor(accentColor), selected: false))
+            }
         }
     }
 
@@ -98,6 +77,11 @@ struct TrackRowView: View {
                 Label(s.addCCTrack, systemImage: "dial.min")
             }
             Button {
+                insertTrackBelow(kind: .midi)
+            } label: {
+                Label(s.addMIDITrack, systemImage: "pianokeys")
+            }
+            Button {
                 engine.addAudioLoopTrackUndoable(actionName: s.undoAddTrack)
             } label: {
                 Label(s.addAudioLoopTrack, systemImage: "waveform.circle")
@@ -111,6 +95,32 @@ struct TrackRowView: View {
             TrackOutputItems(track: track, directory: engine.rack.directory, s: s)
         } label: {
             Label(s.trackOutputMenu, systemImage: "pianokeys")
+        }
+
+        if track.data.isAudioLoop, let id = track.data.instrumentID {
+            // Aufnahme löschen (Stephan, v1.20.39): wie CLR, auch im Rechtsklick; mit ⌘Z zurück.
+            Button(role: .destructive) {
+                engine.clearAudioLoopUndoable(id, actionName: s.undoLoopClear)
+            } label: {
+                Label(s.loopDeleteRecording, systemImage: "trash")
+            }
+            .disabled(engine.rack.loopMaterial(id) == nil || engine.rack.loopCore(for: id)?.isQuiescent != true)
+        }
+
+        if track.lane.kind == .step {
+            // Markieren (v1.20.17): alle Steps, z. B. um sie mit ⌘I auf eine Tonhöhe zu setzen.
+            Button {
+                grid.selectAll()
+            } label: {
+                Label(s.selectAllStepsMenu, systemImage: "checkmark.rectangle.stack")
+            }
+            Button {
+                grid.showMultiEdit = true
+            } label: {
+                Label(s.editSelectedStepsMenu, systemImage: "slider.horizontal.3")
+            }
+            .disabled(grid.selectedSteps.isEmpty)
+            Divider()
         }
 
         if track.lane.kind == .step {
@@ -142,7 +152,7 @@ struct TrackRowView: View {
         } label: {
             Label(s.moveTrackDown, systemImage: "arrow.down")
         }
-        .disabled(trackIndex >= engine.currentPattern.tracks.count - 1)
+        .disabled(isLastTrack)
         Button {
             let c = track.data.isCollapsed
             engine.setTrackCollapsedUndoable(at: trackIndex, !c, actionName: c ? s.expandTrack : s.collapseTrack)
@@ -162,7 +172,7 @@ struct TrackRowView: View {
         } label: {
             Label(s.deleteTrack, systemImage: "trash")
         }
-        .disabled(engine.currentPattern.tracks.count <= 1)
+        .disabled(isOnlyTrack)
     }
 
     private func insertTrackBelow(kind: LaneKind) {
@@ -215,6 +225,7 @@ struct TrackRowView: View {
             .frame(width: VintageTheme.trackHeaderWidth)
             // Klick in den Spurkopf hebt im Mixer den Kanal hervor, den die Spur spielt.
             .simultaneousGesture(TapGesture().onEnded {
+                grid.touchSelection()
                 engine.rack.highlightedChannel = track.instrumentID.flatMap { engine.rack.channel($0)?.id }
             })
 
@@ -228,14 +239,8 @@ struct TrackRowView: View {
             // ── RIGHT: step grid VStack — ruhige, versenkte Rasterfläche (GUI-01) ──
             VStack(spacing: 0) {
 
-                // Selection action bar + Escape handler — extracted to StepSelectionToolbar (E2).
-                StepSelectionToolbar(
-                    selectedSteps: $grid.selectedSteps,
-                    isSelecting:   grid.rubberAnchorContentX != nil,
-                    showMultiEdit: $showMultiEdit,
-                    track: track,
-                    accentColor: accentColor
-                )
+                // Markierung: Hinweis in der Statusleiste, Befehle in `StepSelectionCommands`
+                // (v1.20.17; vorher Aktionsleiste über den Steps).
 
                 // ── Lane body — lane-kind-dispatched via LaneBodyView (Lane Slice 4) ──
                 // Track-Rahmen bleibt kind-neutral; der konkrete Body-View wird in
@@ -250,7 +255,7 @@ struct TrackRowView: View {
                 )
             }
             .background(GridWellSurface())
-            .sheet(isPresented: $showMultiEdit) {
+            .sheet(isPresented: $grid.showMultiEdit) {
                 MultiStepEditView(track: track,
                                   indices: Array(grid.selectedSteps).sorted(),
                                   accentColor: accentColor)
@@ -261,6 +266,12 @@ struct TrackRowView: View {
             // Rechter Rand (v1.17.3): Einklappen und Ziehgriff, gleiche Breite für alle Arten.
             rowEdge
         }
+        .onAppear { grid.connectSelection(engine.stepSelection, track: track) }
+        // Wird die Spur kürzer, fallen nicht mehr vorhandene Steps aus der Markierung.
+        .onValueChange(of: track.lane.stepCount) { count in
+            let valid = grid.selectedSteps.filter { $0 < count }
+            if valid.count != grid.selectedSteps.count { grid.selectedSteps = valid }
+        }
         // GUI-01: gleicher Modulrahmen für Step- und CC-Spuren — gebürstetes dunkles Metall.
         .background(MetalSurface(tone: .darkMetal))
         .clipShape(RoundedRectangle(cornerRadius: 7))
@@ -268,6 +279,8 @@ struct TrackRowView: View {
             RoundedRectangle(cornerRadius: 7)
                 .strokeBorder(Color.black.opacity(0.65), lineWidth: 1)
         )
+        // Berührte Spur (Ziel von ⌘A) mit Rahmen in der Markierungsfarbe (v1.20.17).
+        .overlay(LaneFocusRing(focus: engine.stepSelection.laneFocus, trackID: track.id))
         // Arch-Slice-3: .onChange(of: engine.activeSelectionTrack) entfernt.
         // Das Löschen der Selektion auf nicht-aktiven Tracks übernimmt jetzt
         // StepGridCoordinator.connectInteractionController via Combine:
@@ -280,3 +293,24 @@ struct TrackRowView: View {
 // EdgeAutoScroller   — extracted to EdgeAutoScroller.swift   (E2.4)
 // CornerDotHandle    — extracted to CornerDotHandle.swift    (E2.4)
 // HandleNSView       — extracted to CornerDotHandle.swift    (E2.4)
+
+// MARK: - Vergleichsgrenze (v1.20.8, Codex GUI-P04)
+
+/// `MainView` baut die Zeilen bei jedem Engine-Signal neu; ohne diese Grenze liefe jeder
+/// Zeilen-Body mit (Closures sind nicht vergleichbar). Eigene Abhängigkeiten der Zeile
+/// (TrackViewModel, Koordinator, Umgebungswerte) wirken unabhängig davon.
+///
+/// Verglichen: Identität des ViewModels, Position und die beiden Menüzustände, die von der
+/// Spurzahl abhängen (letzte Spur → nicht nach unten verschiebbar; einzige Spur → nicht
+/// löschbar). Die Spurzahl selbst zählt nicht: sonst liefen beim Anhängen alle Zeilen neu.
+/// Die Closures fangen nur Track und Position ein und sind bei gleichen Werten gleichwertig.
+extension TrackRowView: Equatable {
+    var isLastTrack: Bool { trackIndex >= trackCount - 1 }
+    var isOnlyTrack: Bool { trackCount <= 1 }
+    static func == (lhs: TrackRowView, rhs: TrackRowView) -> Bool {
+        lhs.track === rhs.track &&
+        lhs.trackIndex == rhs.trackIndex &&
+        lhs.isLastTrack == rhs.isLastTrack &&
+        lhs.isOnlyTrack == rhs.isOnlyTrack
+    }
+}

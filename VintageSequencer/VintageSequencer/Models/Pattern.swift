@@ -47,6 +47,42 @@ extension Pattern {
     /// Vergibt Zeilen nach Zeilennummer: Spur n jedes Patterns bekommt dieselbe Zeile.
     /// `all: false` (Laden) betrifft nur Spuren ohne Zeile aus der Datei; trägt eine
     /// andere Spur an derselben Nummer schon eine, wird sie übernommen.
+    /// Zeilen nach Name und Spurart (v1.20.85): „Kick“ in A und „Kick“ in B teilen eine Zeile,
+    /// unabhängig von der Position. Zwei gleichnamige Spuren in einem Pattern bekommen je eine
+    /// eigene Zeile (die zweite teilt sich mit der zweiten gleichnamigen der anderen Patterns).
+    /// `known`: schon vorhandene Zeilen je Schlüssel, die zuerst vergeben werden.
+    static func rowKey(_ t: TrackData) -> String { "\(t.lane.kind.rawValue)|\(t.name.lowercased())" }
+
+    static func assignRowsByName(_ patterns: [Pattern], known: [String: [UUID]] = [:]) {
+        var rows = known
+        for p in patterns {
+            var seen: [String: Int] = [:]
+            for t in p.tracks {
+                let key = rowKey(t)
+                let k = seen[key, default: 0]
+                seen[key] = k + 1
+                var list = rows[key, default: []]
+                if k < list.count { t.row = list[k] } else { t.row = UUID(); list.append(t.row); rows[key] = list }
+            }
+        }
+    }
+
+    /// Vorhandene Zeilen je Schlüssel (in Patternfolge, je Pattern in Spurfolge).
+    static func rowsByName(_ patterns: [Pattern]) -> [String: [UUID]] {
+        var rows: [String: [UUID]] = [:]
+        for p in patterns {
+            var seen: [String: Int] = [:]
+            for t in p.tracks {
+                let key = rowKey(t)
+                let k = seen[key, default: 0]
+                seen[key] = k + 1
+                var list = rows[key, default: []]
+                if k >= list.count, !list.contains(t.row) { list.append(t.row); rows[key] = list }
+            }
+        }
+        return rows
+    }
+
     static func assignMissingRows(_ patterns: [Pattern], all: Bool = false) {
         let depth = patterns.map(\.tracks.count).max() ?? 0
         for n in 0..<depth {
@@ -99,13 +135,33 @@ extension Pattern: Codable {
         // nächsten Add keine Namenskollision mit existierenden „Track N"-Namen
         // entsteht.
         if let persisted = try c.decodeIfPresent(Int.self, forKey: .nextTrackOrdinal) {
-            self.nextTrackOrdinal = max(persisted, tracks.count + 1)
+            self.nextTrackOrdinal = min(Pattern.maxTrackOrdinal, max(persisted, tracks.count + 1))
         } else {
-            self.nextTrackOrdinal = max(
+            self.nextTrackOrdinal = min(Pattern.maxTrackOrdinal, max(
                 Pattern.extractMaxOrdinal(from: tracks),
                 tracks.count
-            ) + 1
+            ) + 1)
         }
+    }
+
+    /// Obergrenze des Spurzählers (Codex R28b-06): eine Datei mit riesigem Zähler oder einem
+    /// Namen „Track 9223372036854775807“ darf beim Öffnen oder beim nächsten Einfügen nicht
+    /// überlaufen. Namen jenseits der Grenze bleiben, zählen aber nicht mit.
+    static let maxTrackOrdinal = 999_999
+
+    /// Nummer der nächsten neuen Spur, ohne den Zähler zu verändern: der Zähler, bei
+    /// ausgeschöpftem Zähler die kleinste freie Nummer (R28c-07/R28d-03). Spur und Mixer-Kanal
+    /// einer Audio-Loop-Spur nehmen ihren Namen aus derselben Vergabe.
+    var ordinalForNewTrack: Int {
+        nextTrackOrdinal < Pattern.maxTrackOrdinal ? nextTrackOrdinal : Pattern.firstFreeOrdinal(in: tracks)
+    }
+
+    /// Kleinste Nummer ≥ 1, die keine Spur als letzte Zahl im Namen trägt.
+    static func firstFreeOrdinal(in tracks: [TrackData]) -> Int {
+        let used = Set(tracks.compactMap { $0.name.split(separator: " ").last.flatMap { Int($0) } })
+        var n = 1
+        while used.contains(n) { n += 1 }
+        return n
     }
 
     /// Extrahiert die höchste Zahl N aus Namen der Form „Track N" oder „Spur N".
@@ -114,7 +170,7 @@ extension Pattern: Codable {
         var best = 0
         for t in tracks {
             let parts = t.name.split(separator: " ")
-            guard parts.count >= 2, let n = Int(parts.last!) else { continue }
+            guard parts.count >= 2, let n = Int(parts.last!), n < maxTrackOrdinal else { continue }
             if n > best { best = n }
         }
         return best

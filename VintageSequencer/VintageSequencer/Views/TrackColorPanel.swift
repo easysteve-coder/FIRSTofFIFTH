@@ -13,11 +13,13 @@ final class TrackColorPanel: NSObject {
     static let shared = TrackColorPanel()
     private weak var track: TrackData?
     private weak var undoManager: UndoManager?
+    private weak var engine: SequencerEngine?
     private let writer = ModelWriter()
 
-    func open(for td: TrackData, undoManager: UndoManager?, title: String) {
+    func open(for td: TrackData, undoManager: UndoManager?, title: String, engine: SequencerEngine? = nil) {
         track = td
         self.undoManager = undoManager
+        self.engine = engine
         let panel = NSColorPanel.shared
         panel.title = "\(title) — \(td.name)"
         panel.showsAlpha = false
@@ -32,6 +34,7 @@ final class TrackColorPanel: NSObject {
 
     @objc private func colorChanged(_ sender: NSColorPanel) {
         guard let td = track, let hex = Self.hex(sender.color), hex != td.customColor else { return }
+        if let engine { engine.setRowColor(of: td, index: td.colorIndex, custom: hex); return }   // ganze Zeile (v1.20.85)
         writer.apply(.setTrackColor(trackID: td.id, oldIndex: td.colorIndex, oldCustom: td.customColor,
                                     newIndex: td.colorIndex, newCustom: hex),
                      to: td, undoManager: undoManager)
@@ -58,5 +61,106 @@ final class TrackColorPanel: NSObject {
         }
         img.isTemplate = false
         return img
+    }
+}
+
+// MARK: - Farbfeld-Fenster (v1.20.28)
+//
+// Stephan (iMac, macOS 12): „Die Farben sollten beim Dropdownmenü zu sehen sein und nicht nur
+// Color 1,2,3,4." Ältere macOS zeigen in SwiftUI-Menüs keine Symbole, also nur die Namen. Ein
+// kleines Fenster an der Maus zeigt die 16 Farben als Felder (aktuelle umrandet) und das Farbrad;
+// ein Klick setzt die Farbe (Undo-Schritt) und schließt es. Klick daneben oder Esc schließt.
+
+@MainActor
+final class TrackColorPalette: NSObject, NSWindowDelegate {
+    static let shared = TrackColorPalette()
+    private var panel: NSPanel?
+    private let writer = ModelWriter()
+
+    func open(for td: TrackData, undoManager: UndoManager?, s: Str, engine: SequencerEngine? = nil) {
+        close()
+        let view = TrackColorPaletteView(
+            current: td.customColor == nil ? td.colorIndex : nil,
+            names: (1...VintageTheme.trackColors.count).map { s.colorName($0) },
+            wheelTitle: s.trackColorWheel,
+            pick: { [weak self, weak td] idx in
+                guard let self, let td, idx >= 0 else { self?.close(); return }
+                if let engine, idx != td.colorIndex || td.customColor != nil {
+                    engine.setRowColor(of: td, index: idx, custom: nil)                // ganze Zeile (v1.20.85)
+                } else if idx != td.colorIndex || td.customColor != nil {
+                    self.writer.apply(.setTrackColor(trackID: td.id, oldIndex: td.colorIndex, oldCustom: td.customColor,
+                                                     newIndex: idx, newCustom: nil),
+                                      to: td, undoManager: undoManager)
+                }
+                self.close()
+            },
+            wheel: { [weak self, weak td] in
+                self?.close()
+                guard let td else { return }
+                TrackColorPanel.shared.open(for: td, undoManager: undoManager, title: s.trackColorWheel, engine: engine)
+            })
+        #if DEBUG
+        _pick = view.pick
+        #endif
+        let host = NSHostingView(rootView: view)
+        host.frame.size = host.fittingSize
+        let p = NSPanel(contentRect: NSRect(origin: .zero, size: host.fittingSize),
+                        styleMask: [.titled, .closable, .utilityWindow, .nonactivatingPanel], backing: .buffered, defer: false)
+        p.title = "\(s.trackColorMenu) — \(td.name)"
+        p.contentView = host
+        p.isFloatingPanel = true
+        p.hidesOnDeactivate = true
+        p.isReleasedWhenClosed = false
+        p.delegate = self
+        let m = NSEvent.mouseLocation
+        p.setFrameTopLeftPoint(NSPoint(x: m.x - 20, y: m.y + 10))
+        if let screen = NSScreen.screens.first(where: { $0.frame.contains(m) }) {
+            var f = p.frame
+            f.origin.x = min(max(f.minX, screen.visibleFrame.minX), screen.visibleFrame.maxX - f.width)
+            f.origin.y = min(max(f.minY, screen.visibleFrame.minY), screen.visibleFrame.maxY - f.height)
+            p.setFrame(f, display: false)
+        }
+        panel = p
+        p.makeKeyAndOrderFront(nil)
+    }
+
+    func close() { panel?.orderOut(nil); panel = nil }
+
+    func windowDidResignKey(_ notification: Notification) { close() }
+
+    #if DEBUG
+    var _isOpen: Bool { panel != nil }
+    /// Klick auf ein Farbfeld (Tests).
+    private(set) var _pick: ((Int) -> Void)?
+    #endif
+}
+
+struct TrackColorPaletteView: View {
+    let current: Int?
+    let names: [String]
+    let wheelTitle: String
+    let pick: (Int) -> Void
+    let wheel: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            LazyVGrid(columns: Array(repeating: GridItem(.fixed(30), spacing: 8), count: 8), spacing: 8) {
+                ForEach(Array(VintageTheme.trackColors.enumerated()), id: \.offset) { idx, c in
+                    Button { pick(idx) } label: {
+                        Circle().fill(c)
+                            .frame(width: 26, height: 26)
+                            .overlay(Circle().stroke(Color.white, lineWidth: current == idx ? 2.5 : 0))
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(names[idx])
+                }
+            }
+            Button(wheelTitle, action: wheel)
+        }
+        .padding(12)
+        .background(VintageTheme.panelDark)
+        .preferredColorScheme(.dark)
+        .onExitCommand { pick(-1) }
     }
 }

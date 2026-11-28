@@ -9,6 +9,11 @@ NS_ASSUME_NONNULL_BEGIN
 
 NSString *_Nullable FoFEngineConnect(AVAudioEngine *engine, AVAudioNode *from, AVAudioNode *to,
                                      AVAudioFormat *_Nullable format);
+/// Busgenau (v1.19.0, Multi-Out): Ausgangsbus `fromBus` von `from` auf Eingangsbus `toBus` von `to`.
+NSString *_Nullable FoFEngineConnectBus(AVAudioEngine *engine, AVAudioNode *from, AVAudioNodeBus fromBus,
+                                        AVAudioNode *to, AVAudioNodeBus toBus, AVAudioFormat *_Nullable format);
+/// Trennt nur den Eingangsbus `bus` von `node` (die übrigen Abgänge der Quelle bleiben).
+NSString *_Nullable FoFEngineDisconnectInputBus(AVAudioEngine *engine, AVAudioNode *node, AVAudioNodeBus bus);
 NSString *_Nullable FoFEngineDisconnectOutput(AVAudioEngine *engine, AVAudioNode *node);
 NSString *_Nullable FoFEngineDisconnectInput(AVAudioEngine *engine, AVAudioNode *node);
 NSString *_Nullable FoFEngineAttach(AVAudioEngine *engine, AVAudioNode *node);
@@ -21,6 +26,8 @@ NSString *_Nullable FoFEngineStop(AVAudioEngine *engine);
 /// Tests: trifft der Block auf einen der Knoten zu, wirft `FoFEngineConnect` innerhalb seines
 /// @try (Fehlerinjektion an der Stelle des echten Aufrufs). nil = aus.
 extern bool (^_Nullable FoFConnectFaultHook)(AVAudioNode *node);
+/// Tests: nur busgenaue Anschlüsse (`FoFEngineConnectBus`, Aux-Eingang), geprüft am Ziel.
+extern bool (^_Nullable FoFConnectBusFaultHook)(AVAudioNode *target);
 /// Tests: wie oben für `FoFEngineDetach` und `FoFEngineDisconnectInput` (Aufräumfehler).
 extern bool (^_Nullable FoFCleanupFaultHook)(AVAudioNode *node);
 /// Tests: `FoFEngineStop` wirft, solange der Block true liefert.

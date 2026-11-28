@@ -20,8 +20,13 @@ struct CCLaneHeaderView: View {
     @Binding var drawMode: Bool
     var onDelete:     (() -> Void)?
 
-    @Environment(\.undoManager) private var undoManager
-    @EnvironmentObject private var engine: SequencerEngine
+    @Environment(\.documentUndo) private var undoManager
+    // Nur Aktionsziel, nicht beobachtet (EngineEnvironment.swift, v1.20.8).
+    @Environment(\.sequencerEngine) private var engineRef
+    private var engine: SequencerEngine {
+        guard let engineRef else { fatalError("\\.sequencerEngine fehlt in der Umgebung (MainView setzt sie)") }
+        return engineRef
+    }
     @AppStorage("appLanguage") private var lang:        String = "en"
     @AppStorage("showCCCurve") private var showCCCurve: Bool   = true
     @AppStorage("showTooltips") private var showTooltips: Bool = true
@@ -91,6 +96,8 @@ struct CCLaneHeaderView: View {
                 // einen Parameter des Instruments. Eigene Blatt-View (folgt der Kanalliste).
                 CCTargetButton(track: track, directory: engine.rack.directory,
                                accent: accentColor, s: s)
+                CCLearnButton(track: track, directory: engine.rack.directory, learn: engine.parameterLearn,
+                              accent: accentColor, s: s)
                 if track.lane.ccParameter == nil || track.instrumentID == nil {
                 Text(s.ccNumberLabel)
                     .font(VintageTheme.monoSmall)
@@ -179,6 +186,7 @@ struct CCLaneHeaderView: View {
                 }
                 .buttonStyle(VintageSmallButtonStyle(isActive: false, accent: .gray))
                 .disabled(track.lane.ccIsMuted)
+                .help(tip(s.ccResetTooltip))
 
                 Spacer()
 
@@ -211,6 +219,31 @@ struct CCLaneHeaderView: View {
     }
 }
 
+// MARK: - CCLearnButton
+
+/// Learn für das CC-Ziel (v1.20.108): der nächste im Plug-in bewegte Regler wird das Ziel.
+/// Ohne Instrumentenkanal unsichtbar. Beobachtet nur die Learn-Sitzung und das Kanalverzeichnis.
+struct CCLearnButton: View {
+    @ObservedObject var track: TrackViewModel
+    @ObservedObject var directory: ChannelDirectory
+    @ObservedObject var learn: ParameterLearn
+    let accent: Color
+    let s: Str
+    @Environment(\.sequencerEngine) private var engineRef
+
+    var body: some View {
+        if directory.entries.contains(where: { $0.id == track.instrumentID }) {
+            let active = learn.trackID == track.id
+            Button(active ? s.ccLearnWaiting : s.ccLearnButton) {
+                engineRef?.toggleParameterLearn(trackID: track.id)
+            }
+            .buttonStyle(VintageSmallButtonStyle(isActive: active, accent: active ? VintageTheme.amber : accent))
+            .help(active ? s.ccLearnWaitingHelp : s.ccLearnHelp)
+            .accessibilityLabel(s.ccLearnButton)
+        }
+    }
+}
+
 // MARK: - CCTargetButton
 
 /// Ziel einer CC-Lane (v1.13.9; Auswahlfenster v1.17.1): MIDI-CC oder ein Parameter des
@@ -224,8 +257,13 @@ struct CCTargetButton: View {
     @ObservedObject var directory: ChannelDirectory
     let accent: Color
     let s: Str
-    @EnvironmentObject private var engine: SequencerEngine
-    @Environment(\.undoManager) private var undoManager
+    // Nur Aktionsziel, nicht beobachtet (EngineEnvironment.swift, v1.20.8).
+    @Environment(\.sequencerEngine) private var engineRef
+    private var engine: SequencerEngine {
+        guard let engineRef else { fatalError("\\.sequencerEngine fehlt in der Umgebung (MainView setzt sie)") }
+        return engineRef
+    }
+    @Environment(\.documentUndo) private var undoManager
     @State private var showPicker = false
 
     var body: some View {

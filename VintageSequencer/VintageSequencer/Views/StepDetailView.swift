@@ -7,7 +7,7 @@ struct StepDetailView: View {
     var accentColor: Color = VintageTheme.amber
 
     @Environment(\.dismiss)     private var dismiss
-    @Environment(\.undoManager) private var undoManager
+    @Environment(\.documentUndo) private var undoManager
     @AppStorage("appLanguage")  private var lang: String = "en"
     private var s: Str { Str(lang) }
 
@@ -78,7 +78,7 @@ struct StepDetailView: View {
                         Text(GMDrumMap.name(for: step.note) ?? step.noteName)
                             .font(VintageTheme.monoSmall).foregroundColor(accentColor.opacity(0.85))
                     } else {
-                        Text(step.chordName)
+                        Text(track.chordLabels[index] ?? step.chordName)
                             .font(.system(size: 13, weight: .bold, design: .monospaced))
                             .foregroundColor(accentColor)
                     }
@@ -127,6 +127,13 @@ struct StepDetailView: View {
                          value: Binding(get: { step.probability * 100 },
                                         set: { v in modify { $0.probability = v / 100.0 } }),
                          range: 0...100, size: 44, accentColor: accentColor)
+
+                // Human Feel (v1.20.114): früher/später in Prozent der Steplänge.
+                KnobView(label: "NUDGE%",
+                         value: Binding(get: { step.nudge * 100 },
+                                        set: { v in modify { $0.nudge = (v / 100).rounded(toPlaces: 2) } }),
+                         range: -50...50, size: 44, accentColor: accentColor)
+                    .help(s.nudgeHelp)
             }
 
             Rectangle().fill(VintageTheme.panelBorder).frame(height: 1)
@@ -256,6 +263,7 @@ struct MultiStepEditView: View {
     @State private var velVal:        Double = 100
     @State private var gateVal:       Double = 0.5
     @State private var probVal:       Double = 100
+    @State private var nudgeVal:      Double = 0
     // Transpose: Snapshot der Ausgangsnoten + Offset-Regler
     @State private var transposeBase:   [Int: [Int]] = [:]
     @State private var transposeOffset: Double = 0
@@ -346,6 +354,11 @@ struct MultiStepEditView: View {
                                             set: { v in probVal = v; applyAll { $0.probability = v / 100 } }),
                              range: 0...100, size: 44, accentColor: accentColor)
                 }
+                KnobView(label: "NUDGE%",
+                         value: Binding(get: { nudgeVal },
+                                        set: { v in nudgeVal = v; applyAll { $0.nudge = (v / 100).rounded(toPlaces: 2) } }),
+                         range: -50...50, size: 44, accentColor: accentColor)
+                    .help(s.nudgeHelp)
                 Spacer()
             }
 
@@ -433,6 +446,7 @@ struct MultiStepEditView: View {
                 bulkNotes = track.lane.steps[first].notes
                 noteVal   = Double(track.lane.steps[first].note)
                 gateVal   = track.lane.steps[first].gate       // Anzeige zeigt den echten Stand
+                nudgeVal  = track.lane.steps[first].nudge * 100
             }
             session.baseline = track.lane.steps
             session.dirty    = false
@@ -697,4 +711,8 @@ private struct PianoKeyboardView: View {
             notes.append(snapped); notes.sort()
         }
     }
+}
+
+private extension Double {
+    func rounded(toPlaces n: Int) -> Double { let f = pow(10.0, Double(n)); return (self * f).rounded() / f }
 }

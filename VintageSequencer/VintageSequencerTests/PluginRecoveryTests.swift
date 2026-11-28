@@ -207,13 +207,15 @@ import AVFoundation
         rack._instantiateOverride = { _, done in done(AVAudioUnitSampler()) }
         var connectsAfter = 0, cleanupsAfter = 0
         var faulted = false
-        FoFConnectFaultHook = { n in if faulted { connectsAfter += 1 }; return n === faulty }
-        FoFCleanupFaultHook = { n in if faulted { cleanupsAfter += 1 }; return n === faulty }
+        var mine: AVAudioEngine?             // Haken sind prozessweit: nur Knoten dieser Engine zählen
+        FoFConnectFaultHook = { n in if faulted, n.engine === mine { connectsAfter += 1 }; return n === faulty }
+        FoFCleanupFaultHook = { n in if faulted, n.engine === mine { cleanupsAfter += 1 }; return n === faulty }
         defer { rack._instantiateOverride = nil; FoFConnectFaultHook = nil; FoFCleanupFaultHook = nil }
         let b = try #require(rack.addChannel(name: "B")), a = try #require(rack.addChannel(name: "A"))
         for id in [a, b] { rack.setMuted(id, true) }
         rack.setInstrument(Self.instrument, for: b)                     // gesunder Kanal
         let engine = try #require(rack._liveInstrument(b)?.engine)
+        mine = engine
         rack._instantiateOverride = { _, done in let u = AVAudioUnitSampler(); faulty = u; done(u) }
         rack.setInstrument(Self.instrument, for: a)                     // Verbinden und Lösen werfen
         #expect(rack.engineError != nil)
@@ -322,11 +324,13 @@ import AVFoundation
         var faulty: AVAudioNode?
         rack._instantiateOverride = { _, done in done(AVAudioUnitSampler()) }
         var cleanupsAfter = 0, faulted = false
-        FoFCleanupFaultHook = { n in if faulted { cleanupsAfter += 1 }; return n === faulty }
+        var mine: AVAudioEngine?             // Haken sind prozessweit: nur Knoten dieser Engine zählen
+        FoFCleanupFaultHook = { n in if faulted, n.engine === mine { cleanupsAfter += 1 }; return n === faulty }
         defer { rack._instantiateOverride = nil; FoFCleanupFaultHook = nil }
         let a = try #require(rack.addChannel(name: "A")), b = try #require(rack.addChannel(name: "B"))
         for id in [a, b] { rack.setMuted(id, true); rack.setInstrument(Self.instrument, for: id) }
         faulty = try #require(rack._liveInstrument(a))
+        mine = faulty?.engine
         let gainA = try #require(rack._liveGain(a))
         #expect(gainA.engine != nil)
         rack.removeChannel(a)
@@ -394,5 +398,69 @@ import AVFoundation
         try await invalidate(fx)
         try await Task.sleep(nanoseconds: UInt64(rack.recoveryQuietTime * 2e9))
         #expect(loads.count == 5)
+    }
+}
+
+// v1.20.109 — Ruhende Instrumente: ein unbenutztes, stilles Instrument hängt nach der Ruhezeit
+// nicht mehr im Renderweg und wacht bei Bedarf, beim Vorhören und beim Öffnen des Editors auf.
+@MainActor @Suite(.serialized) struct InstrumentSleepTests {
+    private static let ref = PluginRef(description: AudioComponentDescription(
+        componentType: kAudioUnitType_MusicDevice, componentSubType: 0x736D706C, componentManufacturer: kAudioUnitManufacturer_Apple,
+        componentFlags: 0, componentFlagsMask: 0), name: "Sleep")
+
+    private func connected(_ rack: InstrumentRack, _ id: UUID) -> Bool {
+        guard let u = rack._liveInstrument(id), let e = u.engine else { return false }
+        return !e.outputConnectionPoints(for: u, outputBus: 0).isEmpty
+    }
+
+    @Test func unusedSilentInstrumentRestsAndWakesWhenNeeded() throws {
+        let rack = InstrumentRack()
+        rack._instantiateOverride = { _, done in done(AVAudioUnitSampler()) }
+        defer { rack._instantiateOverride = nil; UserDefaults.standard.removeObject(forKey: InstrumentRack.sleepDefaultsKey) }
+        UserDefaults.standard.removeObject(forKey: InstrumentRack.sleepDefaultsKey)
+        let id = try #require(rack.addChannel(name: "A"))
+        rack.setInstrument(Self.ref, for: id)
+        #expect(rack.instrumentStatus[id] == .ready)
+        var needed: Set<UUID> = [id]
+        rack.neededChannels = { needed }
+        var clock = Date()
+        rack._sleepNow = { clock }
+        rack.updateSleep()
+        #expect(connected(rack, id) && !rack._isSleeping(id), "gebraucht: wach")
+        needed = []
+        rack.updateSleep()
+        #expect(!rack._isSleeping(id), "erst nach der Ruhezeit")
+        clock = clock.addingTimeInterval(InstrumentRack.sleepSilence + 0.5)
+        rack.updateSleep()
+        #expect(rack._isSleeping(id) && !connected(rack, id) && rack.sleepingChannels.contains(id))
+        needed = [id]
+        rack.updateSleep(wakeOnly: true)
+        #expect(!rack._isSleeping(id) && connected(rack, id), "Bedarf weckt sofort")
+        // Vorhören weckt.
+        needed = []
+        clock = clock.addingTimeInterval(InstrumentRack.sleepSilence + 0.5)
+        rack.updateSleep()
+        #expect(rack._isSleeping(id))
+        rack.sendFromMain(route: rack.route(for: id), 0x90, 60, 100)
+        #expect(!rack._isSleeping(id) && connected(rack, id))
+        // Ausgeschaltet in den Einstellungen: nie ruhen.
+        rack.sleepAllowed = false
+        clock = clock.addingTimeInterval(InstrumentRack.sleepSilence + 0.5)
+        rack.updateSleep()
+        #expect(!rack._isSleeping(id))
+    }
+
+    /// Engine: gebraucht sind nur Instrumente mit klingenden Spuren im laufenden Pattern bzw. im Song.
+    @Test func channelsInUseFollowContentPatternsAndSong() throws {
+        let engine = SequencerEngine()
+        let ch = try #require(engine.rack.addChannel(name: "Synth"))
+        let placed = engine.addTrack(kind: .step)
+        let t = try #require(placed.first { $0.pattern === engine.patterns[0] }?.track)
+        t.output = .instrument(ch)
+        #expect(!engine.instrumentChannelsInUse().contains(ch), "keine aktiven Steps: wird nicht gebraucht")
+        t.lane.steps[0].isActive = true
+        #expect(engine.instrumentChannelsInUse().contains(ch))
+        t.isMuted = true
+        #expect(!engine.instrumentChannelsInUse().contains(ch), "stumm: wird nicht gebraucht")
     }
 }

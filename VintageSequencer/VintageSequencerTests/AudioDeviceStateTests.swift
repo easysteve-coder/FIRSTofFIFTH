@@ -34,12 +34,25 @@ import CoreAudio
         let e = AudioDeviceState.endpoint(unit: engine.outputNode.audioUnit, running: true,
                                           format: fmt, input: false, error: nil)
         let id = try #require(e.deviceID)
-        #expect(id == AudioDevices.current(of: engine.outputNode.audioUnit))
+        let raw = try #require(AudioDevices.current(of: engine.outputNode.audioUnit))
+        #expect(id == AudioDevices.resolved(raw, input: false))
         #expect(e.device == AudioDevices.name(id))
+        #expect(e.device?.hasPrefix(AudioDevices.engineAggregatePrefix) != true)
         #expect(e.channels == Int(fmt.channelCount))
         #expect(e.sampleRate == fmt.sampleRate)
         // Gleich dem Standard, solange niemand umschaltet.
         #expect(e.differsFromDefault == (id != e.systemDefaultID))
+    }
+
+    /// v1.18.40 — Gewöhnliche Geräte bleiben, wie sie sind; nur das Sammelgerät der Engine
+    /// („CADefaultDeviceAggregate-…") wird auf sein Untergerät aufgelöst.
+    @Test func plainDevicesResolveToThemselves() {
+        for input in [false, true] {
+            guard let d = AudioDevices.systemDefault(input: input) else { continue }
+            if AudioDevices.name(d)?.hasPrefix(AudioDevices.engineAggregatePrefix) == true { continue }
+            #expect(AudioDevices.resolved(d, input: input) == d)
+        }
+        #expect(AudioDevices.resolved(AudioDeviceID(kAudioObjectUnknown), input: false) == AudioDeviceID(kAudioObjectUnknown))
     }
 
     @Test func differsOnlyWhileRunningOnAnotherDevice() {

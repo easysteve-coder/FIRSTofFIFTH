@@ -197,7 +197,7 @@ struct UndoRedoTests {
     /// Kein Seiteneffekt auf anderen Tracks.
     @Test func setStepCountUndoRedo() {
         let track      = TrackData(name: "Test", stepCount: 16, midiChannel: 1)
-        let um         = UndoManager()
+        let um         = DocumentUndoManager()
         let writer     = ModelWriter()
 
         // Änderung anwenden
@@ -219,7 +219,7 @@ struct UndoRedoTests {
     /// Ratio-Änderung via ModelWriter ist vollständig undo- und redoable.
     @Test func setRatioUndoRedo() {
         let track  = TrackData(name: "Ratio", stepCount: 16, midiChannel: 1)
-        let um     = UndoManager()
+        let um     = DocumentUndoManager()
         let writer = ModelWriter()
 
         let command = ModelCommand.setRatio(
@@ -244,7 +244,7 @@ struct UndoRedoTests {
     @Test func setTrackColorIndexUndoRedo() {
         let track  = TrackData(name: "Color", stepCount: 16, midiChannel: 1)
         track.colorIndex = 2
-        let um     = UndoManager()
+        let um     = DocumentUndoManager()
         let writer = ModelWriter()
 
         let command = ModelCommand.setTrackColorIndex(trackID: track.id, old: 2, new: 5)
@@ -280,7 +280,7 @@ struct UndoRedoTests {
     @Test func undoDoesNotAffectOtherTracks() {
         let trackA = TrackData(name: "A", stepCount: 16, midiChannel: 1)
         let trackB = TrackData(name: "B", stepCount: 32, midiChannel: 2)
-        let um     = UndoManager()
+        let um     = DocumentUndoManager()
         let writer = ModelWriter()
 
         writer.apply(

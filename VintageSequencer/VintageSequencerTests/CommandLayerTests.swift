@@ -8,8 +8,8 @@ import Combine
 // Subscriptions, MIDI-Learn. Jeder Test bildet einen zuvor fehlerhaften Ablauf ab.
 
 /// Undo-Manager ohne Event-Gruppierung: jede Aktion ist ein eigener Undo-Schritt.
-private func makeUndoManager() -> UndoManager {
-    let um = UndoManager()
+private func makeDocumentUndoManager() -> UndoManager {
+    let um = DocumentUndoManager()
     um.groupsByEvent = false
     return um
 }
@@ -18,7 +18,7 @@ private func action(_ um: UndoManager, _ body: () -> Void) {
 }
 private func makeEngine() -> (SequencerEngine, UndoManager) {
     let engine = SequencerEngine()
-    let um = makeUndoManager()
+    let um = makeDocumentUndoManager()
     engine.undoManager = um
     return (engine, um)
 }
@@ -139,12 +139,19 @@ private func makeEngine() -> (SequencerEngine, UndoManager) {
         engine.copyCurrentPattern()
         engine.patterns[0].tracks.removeLast(2)   // aktuelles Pattern: 3 Tracks
         engine.play()
-        engine.pasteToCurrentPattern()    // 5 Tracks ins laufende Pattern
-        let displayCount = engine.playbackDisplay.steps.count
-        let snapshotCount = engine._rt1PublishedBundle()?.snapshot.tracks.count
+        // Ab v1.20.65 ganzes Pattern nur im Stillstand: abgelehnt, Anzeige bleibt beim Bestand.
+        engine.pasteToCurrentPattern()
+        #expect(engine.currentPattern.tracks.count == 3)
         engine.stop()
-        #expect(displayCount == 5)
-        #expect(snapshotCount == 5)
+        engine.pasteToCurrentPattern()    // 5 Tracks
+        engine.play()
+        // v1.20.7: Die Anzeige folgt der Runtime-Bindung jedes Snapshot-Tracks zu seiner Identität.
+        let snap = engine._rt1PublishedBundle()?.snapshot
+        let owners = snap?.tracks.map { engine._displayTrackID(slot: $0.slot, epoch: $0.epoch) } ?? []
+        let ids = engine.currentPattern.tracks.map(\.id)
+        engine.stop()
+        #expect(snap?.tracks.count == 5)
+        #expect(owners == ids.map { Optional($0) })
     }
 }
 

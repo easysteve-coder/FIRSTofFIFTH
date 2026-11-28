@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 // MARK: - AudioLoopRowView (v1.15.0)
 //
@@ -16,6 +17,8 @@ struct AudioLoopRowView<Menu: View, Edge: View>: View {
     var height: CGFloat
     let edge: () -> Edge
     @ViewBuilder var contextMenu: () -> Menu
+
+    @Environment(\.sequencerEngine) private var engineRef
 
     init(track: TrackViewModel, rack: InstrumentRack, accentColor: Color, height: CGFloat,
          edge: @escaping () -> Edge,
@@ -48,11 +51,33 @@ struct AudioLoopRowView<Menu: View, Edge: View>: View {
             .frame(maxWidth: .infinity)
             .frame(height: height)
             .background(GridWellSurface())
+            // Audiodatei auf die Wellenform ziehen (v1.20.33).
+            .onDrop(of: [UTType.fileURL], isTargeted: nil) { providers in
+                guard let id = track.instrumentID, let p = providers.first else { return false }
+                _ = p.loadObject(ofClass: URL.self) { url, _ in
+                    guard let url else { return }
+                    DispatchQueue.main.async {
+                        let lang = UserDefaults.standard.string(forKey: "appLanguage") ?? "en"
+                        let s = Str(lang)
+                        engineRef?.importAudioLoopUndoable(id, url: url, actionName: s.undoLoopImport) { err in
+                            guard let err else { return }
+                            let a = NSAlert()
+                            a.messageText = s.loopImportFailed(url.lastPathComponent)
+                            a.informativeText = s.loopImportReason(err)
+                            a.runModal()
+                        }
+                    }
+                }
+                return true
+            }
             edge().frame(height: height)
         }
         .background(VintageTheme.panel)
         .clipShape(RoundedRectangle(cornerRadius: 7))
         .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.red.opacity(0.35), lineWidth: 1))
+        // Klick markiert die Loop-Spur (v1.20.36): Rahmen, Ziel des MIDI-Keyboards (Slice-Spur).
+        .simultaneousGesture(TapGesture().onEnded { engineRef?.stepSelection.laneFocus.set(track.id) })
+        .overlay { if let e = engineRef { LaneFocusRing(focus: e.stepSelection.laneFocus, trackID: track.id) } }
     }
 }
 
@@ -63,16 +88,35 @@ private struct AudioLoopHeader: View {
     let rack: InstrumentRack
     let display: AudioLoopDisplay?
     var accentColor: Color
-    @EnvironmentObject private var engine: SequencerEngine
+    // Nur Aktionsziel, nicht beobachtet (EngineEnvironment.swift, v1.20.8).
+    @Environment(\.sequencerEngine) private var engineRef
+    private var engine: SequencerEngine {
+        guard let engineRef else { fatalError("\\.sequencerEngine fehlt in der Umgebung (MainView setzt sie)") }
+        return engineRef
+    }
     @AppStorage("appLanguage") private var lang: String = "en"
     @AppStorage("showTooltips") private var showTooltips: Bool = true
     private var s: Str { Str(lang) }
     private func tip(_ t: String) -> String { showTooltips ? t : "" }
 
     var body: some View {
+        HStack(spacing: 6) {
+            rows
+            // Eingangspegel senkrecht am rechten Rand des Kopfs (v1.18.42).
+            if let display { LoopHeaderMeter(display: display, s: s) }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .simultaneousGesture(TapGesture().onEnded { engine.lastAudioLoopTrack = track.id })
+    }
+
+    private var rows: some View {
         VStack(alignment: .leading, spacing: 6) {
             // ── Zeile 1: Schild, Name, m/s ─────────────────────────────────
             HStack(spacing: 4) {
+                // Spurfarbe wie bei den anderen Spuren (v1.20.28, Stephan: „die Farbe der
+                // Audiospur sieht man nicht“).
+                Circle().fill(accentColor).frame(width: 6, height: 6)
                 Text(s.loopBadge)
                     .font(.system(size: 8, weight: .heavy, design: .monospaced))
                     .foregroundColor(.black)
@@ -84,7 +128,7 @@ private struct AudioLoopHeader: View {
             }
 
             if let display {
-                AudioLoopControls(track: track, rack: rack, display: display)
+                AudioLoopControls(track: track, rack: rack, display: display, accentColor: accentColor)
             } else {
                 Text(s.loopNoChannel)
                     .font(VintageTheme.monoSmall)
@@ -92,9 +136,15 @@ private struct AudioLoopHeader: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .simultaneousGesture(TapGesture().onEnded { engine.lastAudioLoopTrack = track.id })
+    }
+}
+
+/// Beobachtet nur den Anzeigezustand des Kanals, damit der Kopf nicht mit jedem Status neu baut.
+private struct LoopHeaderMeter: View {
+    @ObservedObject var display: AudioLoopDisplay
+    let s: Str
+    var body: some View {
+        InputLevelMeter(core: display.core, active: display.status.inputActive, s: s)
     }
 }
 
@@ -103,7 +153,13 @@ private struct AudioLoopControls: View {
     @ObservedObject var track: TrackViewModel
     let rack: InstrumentRack
     @ObservedObject var display: AudioLoopDisplay
-    @EnvironmentObject private var engine: SequencerEngine
+    var accentColor: Color
+    // Nur Aktionsziel, nicht beobachtet (EngineEnvironment.swift, v1.20.8).
+    @Environment(\.sequencerEngine) private var engineRef
+    private var engine: SequencerEngine {
+        guard let engineRef else { fatalError("\\.sequencerEngine fehlt in der Umgebung (MainView setzt sie)") }
+        return engineRef
+    }
     @AppStorage("appLanguage") private var lang: String = "en"
     @AppStorage("showTooltips") private var showTooltips: Bool = true
     private var s: Str { Str(lang) }
@@ -115,6 +171,103 @@ private struct AudioLoopControls: View {
         var s = display.settings
         change(&s)
         rack.setAudioLoopSettings(s, for: display.channelID)
+    }
+
+    // MARK: Länge und Verkürzung (v1.20.34)
+
+    /// Einheit der Verkürzung in Sechzehnteln: Achtel, in x/16-Takten Sechzehntel.
+    private var trimUnit: Int { engine.timeSignature.denominator == 16 ? 1 : 2 }
+    private var sixteenthsPerBar: Int { max(1, Int((engine.timeSignature.quartersPerBar * 4).rounded())) }
+
+    private func trimTitle(_ units: Int) -> String {
+        trimUnit == 1 ? "\(units)/16" : "\(units / 2)/8"
+    }
+
+    private func lengthLabel(_ settings: AudioLoopSettings) -> String {
+        guard let t = settings.trim else { return s.songBars(settings.bars) }
+        return t.perBar == sixteenthsPerBar ? trimTitle(t.units) : "\(Int((settings.playedFraction * 100).rounded())) %"
+    }
+
+    private func lengthMenu(_ settings: AudioLoopSettings, hasMaterial: Bool) -> NSMenu {
+        var items: [NSMenuItem] = AudioLoopSettings.barOptions.map { b in
+            ClosureMenuItem(title: s.songBars(b), checked: b == settings.bars) {
+                update { $0.bars = b; $0.trim = nil }
+            }.with(enabled: !hasMaterial)
+        }
+        items.append(.separator())
+        items.append(.note(s.loopTrimHeader))
+        items.append(ClosureMenuItem(title: s.loopTrimFull, checked: settings.trim == nil) { update { $0.trim = nil } })
+        let per = sixteenthsPerBar, unit = trimUnit
+        let total = settings.bars * per
+        let sub = NSMenu(); sub.autoenablesItems = false
+        for u in stride(from: total - unit, through: unit, by: -unit) {
+            let t = LoopTrim(units: u, perBar: per)
+            sub.addItem(ClosureMenuItem(title: trimTitle(u), checked: settings.trim == t) { update { $0.trim = t } })
+        }
+        let shorter = NSMenuItem(title: s.loopTrimShorter, action: nil, keyEquivalent: "")
+        shorter.submenu = sub
+        shorter.isEnabled = total > unit
+        items.append(shorter)
+        return .of(items)
+    }
+
+    // MARK: Audiodatei laden/speichern (v1.20.33)
+
+    private func loadFile(_ url: URL) {
+        let s = s
+        engine.importAudioLoopUndoable(display.channelID, url: url, actionName: s.undoLoopImport) { err in
+            guard let err else { return }
+            let a = NSAlert()
+            a.messageText = s.loopImportFailed(url.lastPathComponent)
+            a.informativeText = s.loopImportReason(err)
+            a.runModal()
+        }
+    }
+
+    private func openFile() {
+        let p = NSOpenPanel()
+        p.allowedContentTypes = [.audio]
+        p.allowsMultipleSelection = false
+        p.message = s.loopImportTip
+        guard p.runModal() == .OK, let url = p.url else { return }
+        loadFile(url)
+    }
+
+    private func exportFile() {
+        guard let st = rack.loopMaterial(display.channelID) else { return }
+        let p = NSSavePanel()
+        p.allowedContentTypes = [.wav]
+        p.nameFieldStringValue = (track.name.isEmpty ? "Loop" : track.name) + ".wav"
+        guard p.runModal() == .OK, let url = p.url else { return }
+        if !AudioLoopFileIO.exportWAV(st, to: url) {
+            let a = NSAlert(); a.messageText = s.loopExportFailed; a.runModal()
+        }
+    }
+
+    /// Menü der Abspielart (v1.20.30): Art, Stücklänge, Stärke.
+    private func playMenu(_ p: LoopPlaySettings) -> NSMenu {
+        let grains = p.mode == .granular
+        let slicing = p.mode == .slices || p.mode == .glitch || grains || p.mode == .steps
+        var items: [NSMenuItem] = [.note(s.loopPlayHeader)]
+        items += LoopPlayMode.allCases.map { m in
+            ClosureMenuItem(title: s.loopPlayName(m), checked: p.mode == m) { update { $0.play.mode = m } }
+        }
+        items.append(.separator())
+        items.append(.note(grains ? s.loopGrainSizeHeader : s.loopPlaySliceHeader))
+        items += LoopPlaySettings.sliceOptions.map { n in
+            ClosureMenuItem(title: grains ? "\(Int(LoopPlaySettings.grainMs(n))) ms" : s.noteValue(num: n, den: 1, meter: .common),
+                            checked: p.slice == n) {
+                update { $0.play.slice = n }
+            }.with(enabled: slicing)
+        }
+        items.append(.separator())
+        items.append(.note(grains ? s.loopGrainSpreadHeader : s.loopPlayAmountHeader))
+        items += LoopPlaySettings.amountOptions.map { a in
+            ClosureMenuItem(title: "\(Int(a * 100)) %", checked: abs(p.amount - a) < 0.01) {
+                update { $0.play.amount = a }
+            }.with(enabled: slicing && p.mode != .steps)
+        }
+        return .of(items)
     }
 
     var body: some View {
@@ -133,15 +286,42 @@ private struct AudioLoopControls: View {
                 .buttonStyle(VintageSmallButtonStyle(isActive: false, accent: .red))
                 .disabled(!st.hasMaterial || !st.isQuiescent)
                 .help(tip(s.loopClearTip))
-            Spacer(minLength: 0)
+            // Datei laden / als WAV ausgeben (v1.20.33).
             MenuKey(menu: {
-                .of(AudioLoopSettings.barOptions.map { b in
-                    ClosureMenuItem(title: s.songBars(b), checked: b == settings.bars) { update { $0.bars = b } }
-                })
+                .of([ClosureMenuItem(title: s.loopImportItem, checked: false) { openFile() }.with(enabled: st.isQuiescent),
+                     ClosureMenuItem(title: s.loopExportItem, checked: false) { exportFile() }.with(enabled: st.hasMaterial)])
             }) {
-                Text(s.songBars(settings.bars)).font(VintageTheme.monoSmall)
-                    .foregroundColor(VintageTheme.textPrimary)
-                    .padding(.horizontal, 4).padding(.vertical, 3)
+                Text(s.loopFileLabel).font(VintageTheme.monoSmall).lineLimit(1)
+                    .foregroundColor(VintageTheme.textSecondary)
+                    .padding(.horizontal, 6).frame(height: 20)
+                    .background(PlasticKeyBackground(cornerRadius: 3))
+            }
+            .fixedSize()
+            .help(tip(s.loopFileTip))
+            Spacer(minLength: 0)
+            MenuKey(menu: { lengthMenu(settings, hasMaterial: st.hasMaterial) }) {
+                // Wie die Ausgangswahl der Step-Spuren (v1.20.29, Stephan: „konsistenter“).
+                HStack(spacing: 3) {
+                    Text(lengthLabel(settings)).font(VintageTheme.monoSmall).lineLimit(1)
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.down").font(.system(size: 6, weight: .bold))
+                }
+                .padding(.horizontal, 5)
+                .foregroundColor(st.hasMaterial ? VintageTheme.textSecondary : .black)
+                .frame(width: 82, height: 20)
+                .background(
+                    ZStack {
+                        PlasticKeyBackground(cornerRadius: 3)
+                        if !st.hasMaterial {
+                            RoundedRectangle(cornerRadius: 3)
+                                .fill(LinearGradient(colors: [accentColor, accentColor.opacity(0.78)],
+                                                     startPoint: .top, endPoint: .bottom))
+                                .padding(1)
+                        }
+                    }
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 3))
+                .overlay(RoundedRectangle(cornerRadius: 3).stroke(accentColor.opacity(0.55), lineWidth: 1))
             }
             .fixedSize()
             .disabled(st.hasMaterial)
@@ -150,8 +330,10 @@ private struct AudioLoopControls: View {
 
         // ── Zeile 3: Eingang, Mithören, Gate ───────────────────────
         HStack(spacing: 4) {
+            // Feste Breite nach Inhalt (Stephan: Input/Mon nicht lesbar — wurden gestaucht).
             Button(s.loopInputChannel(settings.inputChannel, stereo: settings.stereo)) { showInput = true }
                 .buttonStyle(VintageSmallButtonStyle(isActive: false))
+                .lineLimit(1).fixedSize().layoutPriority(2)
                 .help(tip(s.loopInputTip))
                 .popover(isPresented: $showInput, arrowEdge: .bottom) {
                     LoopInputPopover(settings: settings, devices: rack.loops.devices,
@@ -160,15 +342,42 @@ private struct AudioLoopControls: View {
                 }
             Button(s.loopMonLabel) { update { $0.monitor.toggle() } }
                 .buttonStyle(VintageSmallButtonStyle(isActive: settings.monitor))
+                .lineLimit(1).fixedSize().layoutPriority(2)
                 .help(tip(s.loopMonitorTip))
-            Button(settings.gate.position == .off ? s.loopGateLabel
-                   : "\(s.loopGateLabel) \(s.gatePosition(settings.gate.position))") { showGate = true }
-                .buttonStyle(VintageSmallButtonStyle(isActive: settings.gate.position != .off,
-                                                     accent: Color(red: 0.3, green: 0.8, blue: 1.0)))
+            // Gate wie ein Effektplatz (v1.20.37): links Ein/Aus, Mitte Einstellungen, rechts Ort.
+            let gatePos = settings.gate.isOn ? settings.gate.position : (settings.gate.resume ?? .input)
+            MixerSlotRow(title: "\(s.loopGateLabel) \(s.gatePositionShort(gatePos))",
+                         tint: Color(red: 0.2, green: 0.6, blue: 0.85),
+                         isOn: settings.gate.isOn, canToggle: true, canOpen: true,
+                         toggle: { update { $0.gate.toggle() } },
+                         open: { showGate = true },
+                         choices: [GatePosition.input, .preFader, .postFader].map { p in
+                             MixerSlotChoice(id: p.rawValue, title: s.gatePosition(p), selected: settings.gate.position == p) {
+                                 update { $0.gate.position = p; $0.gate.resume = nil }
+                             }
+                         }, s: s, height: 19)
+                .frame(minWidth: 60, maxWidth: 80)
                 .help(tip(s.loopGateTip))
                 .popover(isPresented: $showGate, arrowEdge: .bottom) {
                     GatePopover(gate: settings.gate, s: s) { g in update { $0.gate = g } }
                 }
+            // Abspielart (v1.20.30): Vorwärts, Rückwärts, Pingpong, Zufall, Glitch.
+            MenuKey(menu: { playMenu(settings.play) }) {
+                Text(s.loopPlayShort(settings.play.mode))
+                    .font(VintageTheme.monoSmall)
+                    .foregroundColor(settings.play.mode == .forward ? VintageTheme.textPrimary : .black)
+                    .padding(.horizontal, 5).padding(.vertical, 3)
+                    .background(
+                        ZStack {
+                            PlasticKeyBackground(cornerRadius: 3)
+                            if settings.play.mode != .forward {
+                                RoundedRectangle(cornerRadius: 3).fill(accentColor).padding(1)
+                            }
+                        })
+                    .clipShape(RoundedRectangle(cornerRadius: 3))
+            }
+            .fixedSize()
+            .help(tip(s.loopPlayTip))
             LoopDeviceLabel(devices: rack.loops.devices, s: s)
             Spacer(minLength: 0)
         }
@@ -193,9 +402,13 @@ private struct RecordButton: View {
 
     var body: some View {
         if status.armed || status.state == .finishing {
-            TimelineView(.periodic(from: .now, by: 0.125)) { _ in
-                face(blinkOn: Int(Date().timeIntervalSinceReferenceDate * 4) % 2 == 0)
-            }
+            // Blinken als Ebenen-Animation (v1.20.10): beleuchtet/unbeleuchtet im Gegentakt,
+            // gleiches Bild wie vorher, kein Bildtakt im Fenstergraphen.
+            // Unsichtbar, aber bedienbar: die sichtbaren Bilder liegen in den Blink-Ebenen.
+            face(blinkOn: true)
+                .opacity(0.001)
+                .overlay(BlinkLayerHost(on: face(blinkOn: true), off: face(blinkOn: false))
+                    .frame(width: 58, height: 22).allowsHitTesting(false))
         } else {
             face(blinkOn: true)
         }
@@ -223,56 +436,49 @@ private struct RecordButton: View {
     }
 }
 
-/// Eingangspegel (v1.18.27, vorher nur LED): Balken −60…0 dBFS mit Abfall und Spitzenhalter,
-/// grün, gelb ab −12 dB, rot ab −1 dB; Zahl = gehaltene Spitze. Fragt nur ab, solange der
-/// Kanal den Eingang braucht (Mithören, scharf, Aufnahme) — sonst gedimmt.
+/// Eingangspegel (v1.18.27, vorher nur LED; seit v1.18.42 senkrecht im Spurkopf): Balken
+/// −60…0 dBFS von unten mit Abfall und Spitzenhalter, grün, gelb ab −12 dB, rot ab −1 dB;
+/// gehaltene Spitze in der Hilfe. Fragt nur ab, solange der Kanal den Eingang braucht
+/// (Mithören, scharf, Aufnahme) — sonst gedimmt.
 private struct InputLevelMeter: View {
     let core: AudioLoopCore
     let active: Bool
     let s: Str
-    @State private var ballistics = InputMeterBallistics()
 
     var body: some View {
         if active {
-            TimelineView(.periodic(from: .now, by: 1.0 / 30)) { ctx in
-                let r = ballistics.step(peak: core.takeInputPeak(), at: ctx.date.timeIntervalSinceReferenceDate)
-                face(level: r.level, hold: r.hold)
-            }
+            // Ebenen am Anzeigetakt des Fensters (v1.20.10), keine TimelineView.
+            InputMeterLayerHost(core: core)
+            .frame(width: 6)
+            .frame(maxHeight: .infinity)
+            .help(s.loopInputLevelTip)
         } else {
             face(level: nil, hold: nil)
         }
     }
 
     private func face(level: Float?, hold: Float?) -> some View {
-        HStack(spacing: 4) {
-            Text("IN").font(.system(size: 9, weight: .bold, design: .monospaced))
-                .foregroundColor(VintageTheme.textSecondary)
-            Canvas { ctx, size in
-                ctx.fill(Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: 2),
-                         with: .color(Color.black.opacity(0.45)))
-                guard let level else { return }
-                let x = CGFloat(InputMeterBallistics.position(level)) * size.width
-                let yellow = CGFloat(InputMeterBallistics.position(-12)) * size.width
-                let red = CGFloat(InputMeterBallistics.position(-1)) * size.width
-                func bar(_ from: CGFloat, _ to: CGFloat, _ c: Color) {
-                    guard to > from else { return }
-                    ctx.fill(Path(CGRect(x: from, y: 1, width: to - from, height: size.height - 2)), with: .color(c))
-                }
-                bar(0, min(x, yellow), .green)
-                bar(yellow, min(x, red), .yellow)
-                bar(red, x, .red)
-                if let hold, hold > InputMeterBallistics.floor {
-                    let hx = CGFloat(InputMeterBallistics.position(hold)) * size.width
-                    ctx.fill(Path(CGRect(x: min(hx, size.width - 2), y: 0, width: 2, height: size.height)),
-                             with: .color(hold > -1 ? .red : .white.opacity(0.85)))
-                }
+        Canvas { ctx, size in
+            ctx.fill(Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: 2),
+                     with: .color(Color.black.opacity(0.45)))
+            guard let level else { return }
+            // Höhe von unten: 0 = −60 dBFS, size.height = 0 dBFS.
+            func y(_ db: Float) -> CGFloat { size.height * (1 - CGFloat(InputMeterBallistics.position(db))) }
+            let top = y(level), yellow = y(-12), red = y(-1)
+            func bar(_ from: CGFloat, _ to: CGFloat, _ c: Color) {     // from unten, to oben
+                guard from > to else { return }
+                ctx.fill(Path(CGRect(x: 1, y: to, width: size.width - 2, height: from - to)), with: .color(c))
             }
-            .frame(width: 120, height: 8)
-            Text(hold.map { $0 > InputMeterBallistics.floor ? String(format: "%.0f", $0) : "-∞" } ?? "")
-                .font(.system(size: 9, design: .monospaced))
-                .foregroundColor((hold ?? -100) > -1 ? .red : VintageTheme.textSecondary)
-                .frame(width: 22, alignment: .trailing)
+            bar(size.height, max(top, yellow), .green)
+            bar(yellow, max(top, red), .yellow)
+            bar(red, top, .red)
+            if let hold, hold > InputMeterBallistics.floor {
+                ctx.fill(Path(CGRect(x: 0, y: max(0, y(hold) - 1), width: size.width, height: 2)),
+                         with: .color(hold > -1 ? .red : .white.opacity(0.85)))
+            }
         }
+        .frame(width: 6)
+        .frame(maxHeight: .infinity)
         .opacity(level == nil ? 0.4 : 1)
         .help(s.loopInputLevelTip)
     }
@@ -485,6 +691,7 @@ private struct AudioLoopBody: View {
     @ObservedObject var display: AudioLoopDisplay
     var accentColor: Color
     @AppStorage("appLanguage") private var lang: String = "en"
+    @Environment(\.displayScale) private var displayScale
     private var s: Str { Str(lang) }
 
     var body: some View {
@@ -493,40 +700,26 @@ private struct AudioLoopBody: View {
         let wave = display.wave
         ZStack {
             Canvas { ctx, size in
-                // Taktlinien
-                for b in 1..<max(bars, 2) where b < bars {
-                    let x = size.width * CGFloat(b) / CGFloat(bars)
-                    ctx.fill(Path(CGRect(x: x, y: 0, width: 1, height: size.height)),
-                             with: .color(VintageTheme.textDim.opacity(0.4)))
-                }
-                // Wellenform, überhöht (v1.18.27): auf die Spitze normiert, leise Stellen angehoben
-                if !wave.isEmpty {
-                    let mid = size.height / 2
-                    let w = size.width / CGFloat(wave.count)
-                    let gain = WaveformScale.gain(for: wave)
-                    var path = Path()
-                    for (i, b) in wave.enumerated() {
-                        let top = mid - WaveformScale.height(b.hi, gain: gain) * mid * 0.92
-                        let bottom = mid - WaveformScale.height(b.lo, gain: gain) * mid * 0.92
-                        path.addRect(CGRect(x: CGFloat(i) * w, y: top, width: max(1, w - 0.5),
-                                            height: max(1, bottom - top)))
-                    }
-                    ctx.fill(path, with: .color(accentColor.opacity(0.75)))
-                }
+                LoopWaveDrawing.draw(ctx, size: size, bars: bars, wave: wave, accent: accentColor,
+                                     scale: displayScale, played: display.settings.playedFraction)
             }
             if st.playing, st.frames > 0 {
                 LoopPlayhead(core: display.core, frames: st.frames)
             }
         }
-        .overlay(alignment: .topTrailing) {
-            InputLevelMeter(core: display.core, active: st.inputActive, s: s)
-                .padding(.top, 2).padding(.trailing, 4)
-        }
+        // Abschnitte = Bildpunkte der Breite (v1.20.28).
+        .background(GeometryReader { g in
+            Color.clear
+                .onAppear { display.setWantedBuckets(Int(g.size.width * displayScale)) }
+                .onValueChange(of: g.size.width) { w in display.setWantedBuckets(Int(w * displayScale)) }
+        })
         .overlay(alignment: .leading) {
             if let err = display.error {
                 Text(s.loopError(err)).font(VintageTheme.monoSmall).foregroundColor(.red).padding(8)
             } else if st.rateMismatch {
                 Text(s.loopRateMismatch).font(VintageTheme.monoSmall).foregroundColor(.red).padding(8)
+            } else if st.tempoOutOfRange {
+                Text(s.loopTempoOutOfRange).font(VintageTheme.monoSmall).foregroundColor(.red).padding(8)
             } else if !st.hasMaterial {
                 Text(s.loopEmptyHint).font(VintageTheme.monoSmall)
                     .foregroundColor(VintageTheme.textSecondary).padding(8)
@@ -561,14 +754,82 @@ private struct LoopPlayhead: View {
     let core: AudioLoopCore
     let frames: Int
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30)) { _ in
-            let play = core.playFrame
+        // Ebene am Anzeigetakt des Fensters (v1.20.10), keine TimelineView.
+        LoopPlayheadLayerHost(core: core, frames: frames)
+    }
+}
+
+// MARK: - Wellenform-Zeichnung (gemeinsam für volle und eingeklappte Zeile, v1.20.35)
+
+enum LoopWaveDrawing {
+    static func draw(_ ctx: GraphicsContext, size: CGSize, bars: Int, wave: [AudioLoopDisplay.WaveBucket],
+                     accent: Color, scale: CGFloat, played f: Double) {
+        // Taktlinien
+        for b in 1..<max(bars, 2) where b < bars {
+            let x = size.width * CGFloat(b) / CGFloat(bars)
+            ctx.fill(Path(CGRect(x: x, y: 0, width: 1, height: size.height)),
+                     with: .color(VintageTheme.textDim.opacity(0.4)))
+        }
+        // Wellenform, überhöht (v1.18.27): auf die Spitze normiert, leise Stellen angehoben
+        if !wave.isEmpty {
+            let mid = size.height / 2
+            let w = size.width / CGFloat(wave.count)
+            let gain = WaveformScale.gain(for: wave)
+            var path = Path()
+            for (i, b) in wave.enumerated() {
+                let top = mid - WaveformScale.height(b.hi, gain: gain) * mid * 0.92
+                let bottom = mid - WaveformScale.height(b.lo, gain: gain) * mid * 0.92
+                // Schmale Abschnitte (ein Bildpunkt) ohne Lücke, breite mit Fuge.
+                path.addRect(CGRect(x: CGFloat(i) * w, y: top, width: w >= 2 ? w - 0.5 : w,
+                                    height: max(1 / scale, bottom - top)))
+            }
+            ctx.fill(path, with: .color(accent.opacity(0.75)))
+        }
+        // Verkürzt (v1.20.34): nicht gespielter Rest abgedunkelt, Endlinie.
+        if f < 1 {
+            let x = size.width * CGFloat(f)
+            ctx.fill(Path(CGRect(x: x, y: 0, width: size.width - x, height: size.height)),
+                     with: .color(Color.black.opacity(0.55)))
+            ctx.fill(Path(CGRect(x: x - 1, y: 0, width: 2, height: size.height)), with: .color(accent))
+        }
+    }
+}
+
+/// Eingeklappte Loop-Spur (v1.20.35, Stephan: „sollte die Wellenform noch zu sehen sein“):
+/// flache Wellenform mit Wiedergabeort. Beobachtet nur Verzeichnis und Anzeige ihres Kanals.
+struct CollapsedLoopWave: View {
+    @ObservedObject var track: TrackViewModel
+    @ObservedObject var directory: ChannelDirectory
+    let rack: InstrumentRack
+    var accentColor: Color
+
+    var body: some View {
+        let display = directory.entries.contains { $0.id == track.instrumentID && $0.isAudioLoop }
+            ? rack.loopDisplay(track.instrumentID) : nil
+        if let display { CollapsedLoopWaveBody(display: display, accentColor: accentColor) }
+        else { Color.clear }
+    }
+}
+
+private struct CollapsedLoopWaveBody: View {
+    @ObservedObject var display: AudioLoopDisplay
+    var accentColor: Color
+    @Environment(\.displayScale) private var displayScale
+
+    var body: some View {
+        let st = display.status
+        let wave = display.wave
+        let bars = max(display.settings.bars, 1)
+        ZStack {
             Canvas { ctx, size in
-                guard play >= 0 else { return }
-                let x = size.width * CGFloat(play) / CGFloat(frames)
-                ctx.fill(Path(CGRect(x: x - 1, y: 0, width: 2, height: size.height)),
-                         with: .color(VintageTheme.amberBright))
+                LoopWaveDrawing.draw(ctx, size: size, bars: bars, wave: wave, accent: accentColor,
+                                     scale: displayScale, played: display.settings.playedFraction)
+            }
+            if st.playing, st.frames > 0 {
+                LoopPlayhead(core: display.core, frames: st.frames)
             }
         }
+        .padding(.vertical, 3)
+        .padding(.horizontal, 4)
     }
 }

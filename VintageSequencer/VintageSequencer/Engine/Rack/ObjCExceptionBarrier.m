@@ -2,6 +2,7 @@
 
 #if DEBUG
 bool (^_Nullable FoFConnectFaultHook)(AVAudioNode *node) = nil;
+bool (^_Nullable FoFConnectBusFaultHook)(AVAudioNode *target) = nil;
 bool (^_Nullable FoFCleanupFaultHook)(AVAudioNode *node) = nil;
 bool (^_Nullable FoFStopFaultHook)(void) = nil;
 #define FOF_INJECT_STOP \
@@ -23,6 +24,25 @@ NSString *_Nullable FoFEngineConnect(AVAudioEngine *engine, AVAudioNode *from, A
         FOF_INJECT(FoFConnectFaultHook, from)
         FOF_INJECT(FoFConnectFaultHook, to)
         [engine connect:from to:to format:format];
+        return nil;
+    } @catch (NSException *e) { return describe(e); }
+}
+
+NSString *_Nullable FoFEngineConnectBus(AVAudioEngine *engine, AVAudioNode *from, AVAudioNodeBus fromBus,
+                                        AVAudioNode *to, AVAudioNodeBus toBus, AVAudioFormat *_Nullable format) {
+    @try {
+        FOF_INJECT(FoFConnectFaultHook, from)
+        FOF_INJECT(FoFConnectFaultHook, to)
+        FOF_INJECT(FoFConnectBusFaultHook, to)
+        [engine connect:from to:to fromBus:fromBus toBus:toBus format:format];
+        return nil;
+    } @catch (NSException *e) { return describe(e); }
+}
+
+NSString *_Nullable FoFEngineDisconnectInputBus(AVAudioEngine *engine, AVAudioNode *node, AVAudioNodeBus bus) {
+    @try {
+        FOF_INJECT(FoFCleanupFaultHook, node)
+        [engine disconnectNodeInput:node bus:bus];
         return nil;
     } @catch (NSException *e) { return describe(e); }
 }

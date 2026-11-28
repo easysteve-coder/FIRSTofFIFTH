@@ -21,14 +21,14 @@ struct EngineEventBufferNotesFiredTests {
     @Test func singleNotesFiredRoundtrip() {
         let buffer = EngineEventBuffer()
 
-        buffer.pushNotesFired(trackIdx: 2, notes: [60, 64, 67], offDelayMs: 250)
+        buffer.pushNotesFired(slot: 2, epoch: 0, notes: [60, 64, 67], offDelayMs: 250)
 
         var received: [EngineEvent] = []
         buffer.drain { received.append($0) }
 
         #expect(received.count          == 1)
         #expect(received[0].tag         == .notesFired)
-        #expect(received[0].trackIdx    == 2)
+        #expect(received[0].slot    == 2)
         #expect(received[0].offDelayMs  == 250)
         #expect(received[0].noteCount   == 3)
         #expect(received[0].notesArray() == [60, 64, 67])
@@ -38,7 +38,7 @@ struct EngineEventBufferNotesFiredTests {
     @Test func bufferIsEmptyAfterDrain() {
         let buffer = EngineEventBuffer()
 
-        buffer.pushNotesFired(trackIdx: 0, notes: [48], offDelayMs: 100)
+        buffer.pushNotesFired(slot: 0, epoch: 0, notes: [48], offDelayMs: 100)
 
         buffer.drain { _ in }   // einmal leeren
 
@@ -47,30 +47,30 @@ struct EngineEventBufferNotesFiredTests {
         #expect(secondDrain.isEmpty)
     }
 
-    /// trackIdx wird korrekt gespeichert und übertragen.
-    @Test func trackIdxIsPreservedCorrectly() {
+    /// Slot wird korrekt gespeichert und übertragen.
+    @Test func slotIsPreservedCorrectly() {
         let buffer = EngineEventBuffer()
 
-        buffer.pushNotesFired(trackIdx: 0,   notes: [60], offDelayMs: 0)
-        buffer.pushNotesFired(trackIdx: 7,   notes: [60], offDelayMs: 0)
-        buffer.pushNotesFired(trackIdx: 255, notes: [60], offDelayMs: 0)
+        buffer.pushNotesFired(slot: 0, epoch: 0,   notes: [60], offDelayMs: 0)
+        buffer.pushNotesFired(slot: 7, epoch: 0,   notes: [60], offDelayMs: 0)
+        buffer.pushNotesFired(slot: 255, epoch: 0, notes: [60], offDelayMs: 0)
 
         var received: [EngineEvent] = []
         buffer.drain { received.append($0) }
 
         #expect(received.count          == 3)
-        #expect(received[0].trackIdx    == 0)
-        #expect(received[1].trackIdx    == 7)
-        #expect(received[2].trackIdx    == 255)
+        #expect(received[0].slot    == 0)
+        #expect(received[1].slot    == 7)
+        #expect(received[2].slot    == 255)
     }
 
     /// offDelayMs wird korrekt als UInt16 gespeichert (inkl. Randwerte).
     @Test func offDelayMsIsPreservedCorrectly() {
         let buffer = EngineEventBuffer()
 
-        buffer.pushNotesFired(trackIdx: 0, notes: [60], offDelayMs: 0)
-        buffer.pushNotesFired(trackIdx: 0, notes: [60], offDelayMs: 500)
-        buffer.pushNotesFired(trackIdx: 0, notes: [60], offDelayMs: 65535)  // UInt16.max
+        buffer.pushNotesFired(slot: 0, epoch: 0, notes: [60], offDelayMs: 0)
+        buffer.pushNotesFired(slot: 0, epoch: 0, notes: [60], offDelayMs: 500)
+        buffer.pushNotesFired(slot: 0, epoch: 0, notes: [60], offDelayMs: 65535)  // UInt16.max
 
         var received: [EngineEvent] = []
         buffer.drain { received.append($0) }
@@ -84,9 +84,9 @@ struct EngineEventBufferNotesFiredTests {
     @Test func noteCountMatchesActualNotes() {
         let buffer = EngineEventBuffer()
 
-        buffer.pushNotesFired(trackIdx: 0, notes: [36],                    offDelayMs: 0)
-        buffer.pushNotesFired(trackIdx: 0, notes: [60, 64],                offDelayMs: 0)
-        buffer.pushNotesFired(trackIdx: 0, notes: [48, 52, 55, 59],        offDelayMs: 0)
+        buffer.pushNotesFired(slot: 0, epoch: 0, notes: [36],                    offDelayMs: 0)
+        buffer.pushNotesFired(slot: 0, epoch: 0, notes: [60, 64],                offDelayMs: 0)
+        buffer.pushNotesFired(slot: 0, epoch: 0, notes: [48, 52, 55, 59],        offDelayMs: 0)
 
         var received: [EngineEvent] = []
         buffer.drain { received.append($0) }
@@ -105,7 +105,7 @@ struct EngineEventBufferNotesFiredTests {
     @Test func zeroNotesIsHandledCorrectly() {
         let buffer = EngineEventBuffer()
 
-        buffer.pushNotesFired(trackIdx: 1, notes: [], offDelayMs: 80)
+        buffer.pushNotesFired(slot: 1, epoch: 0, notes: [], offDelayMs: 80)
 
         var received: [EngineEvent] = []
         buffer.drain { received.append($0) }
@@ -121,7 +121,7 @@ struct EngineEventBufferNotesFiredTests {
         let buffer  = EngineEventBuffer()
         let chord   = [60, 62, 64, 65, 67, 69, 71, 72]   // genau 8
 
-        buffer.pushNotesFired(trackIdx: 0, notes: chord, offDelayMs: 0)
+        buffer.pushNotesFired(slot: 0, epoch: 0, notes: chord, offDelayMs: 0)
 
         var received: [EngineEvent] = []
         buffer.drain { received.append($0) }
@@ -135,7 +135,7 @@ struct EngineEventBufferNotesFiredTests {
         let buffer     = EngineEventBuffer()
         let bigChord   = [60, 62, 64, 65, 67, 69, 71, 72, 74, 76]  // 10 Noten
 
-        buffer.pushNotesFired(trackIdx: 0, notes: bigChord, offDelayMs: 0)
+        buffer.pushNotesFired(slot: 0, epoch: 0, notes: bigChord, offDelayMs: 0)
 
         var received: [EngineEvent] = []
         buffer.drain { received.append($0) }
@@ -149,7 +149,7 @@ struct EngineEventBufferNotesFiredTests {
         let buffer = EngineEventBuffer()
         let notes  = [0, 1, 60, 64, 127]
 
-        buffer.pushNotesFired(trackIdx: 0, notes: notes, offDelayMs: 0)
+        buffer.pushNotesFired(slot: 0, epoch: 0, notes: notes, offDelayMs: 0)
 
         var received: [EngineEvent] = []
         buffer.drain { received.append($0) }
@@ -203,11 +203,11 @@ struct EngineEventBufferMixedTests {
     @Test func mixedEventTypesMaintainFIFOOrder() {
         let buffer = EngineEventBuffer()
 
-        buffer.pushNotesFired(trackIdx: 0, notes: [60],  offDelayMs: 100)
+        buffer.pushNotesFired(slot: 0, epoch: 0, notes: [60],  offDelayMs: 100)
         buffer.pushPatternSwitch(patternIdx: 1)
-        buffer.pushNotesFired(trackIdx: 1, notes: [48, 52], offDelayMs: 200)
+        buffer.pushNotesFired(slot: 1, epoch: 0, notes: [48, 52], offDelayMs: 200)
         buffer.pushPatternSwitch(patternIdx: 3)
-        buffer.pushNotesFired(trackIdx: 2, notes: [],    offDelayMs: 50)
+        buffer.pushNotesFired(slot: 2, epoch: 0, notes: [],    offDelayMs: 50)
 
         var received: [EngineEvent] = []
         buffer.drain { received.append($0) }
@@ -215,7 +215,7 @@ struct EngineEventBufferMixedTests {
         #expect(received.count == 5)
 
         #expect(received[0].tag         == .notesFired)
-        #expect(received[0].trackIdx    == 0)
+        #expect(received[0].slot    == 0)
         #expect(received[0].notesArray() == [60])
         #expect(received[0].offDelayMs  == 100)
 
@@ -223,7 +223,7 @@ struct EngineEventBufferMixedTests {
         #expect(received[1].patternIdx  == 1)
 
         #expect(received[2].tag         == .notesFired)
-        #expect(received[2].trackIdx    == 1)
+        #expect(received[2].slot    == 1)
         #expect(received[2].notesArray() == [48, 52])
         #expect(received[2].offDelayMs  == 200)
 
@@ -231,7 +231,7 @@ struct EngineEventBufferMixedTests {
         #expect(received[3].patternIdx  == 3)
 
         #expect(received[4].tag         == .notesFired)
-        #expect(received[4].trackIdx    == 2)
+        #expect(received[4].slot    == 2)
         #expect(received[4].noteCount   == 0)
         #expect(received[4].offDelayMs  == 50)
     }
@@ -269,7 +269,7 @@ struct EngineEventBufferOverflowTests {
         let maxUsable = EngineEventBuffer.capacity
 
         for i in 0..<(EngineEventBuffer.capacity + 17) {
-            buffer.pushNotesFired(trackIdx: 0, notes: [i % 127 + 1], offDelayMs: UInt16(i))
+            buffer.pushNotesFired(slot: 0, epoch: 0, notes: [i % 127 + 1], offDelayMs: UInt16(i))
         }
 
         var received: [EngineEvent] = []
@@ -301,7 +301,7 @@ struct EngineEventBufferOverflowTests {
 
         // Buffer füllen (Überlauf erzeugen)
         for _ in 0..<(EngineEventBuffer.capacity + 17) {
-            buffer.pushNotesFired(trackIdx: 0, notes: [60], offDelayMs: 0)
+            buffer.pushNotesFired(slot: 0, epoch: 0, notes: [60], offDelayMs: 0)
         }
 
         var firstBatch: [EngineEvent] = []
@@ -309,7 +309,7 @@ struct EngineEventBufferOverflowTests {
         #expect(firstBatch.count == EngineEventBuffer.capacity)
 
         // Frisch befüllen
-        buffer.pushNotesFired(trackIdx: 3, notes: [48, 52], offDelayMs: 150)
+        buffer.pushNotesFired(slot: 3, epoch: 0, notes: [48, 52], offDelayMs: 150)
         buffer.pushPatternSwitch(patternIdx: 2)
 
         var secondBatch: [EngineEvent] = []
@@ -317,7 +317,7 @@ struct EngineEventBufferOverflowTests {
 
         #expect(secondBatch.count           == 2)
         #expect(secondBatch[0].tag          == .notesFired)
-        #expect(secondBatch[0].trackIdx     == 3)
+        #expect(secondBatch[0].slot     == 3)
         #expect(secondBatch[0].notesArray() == [48, 52])
         #expect(secondBatch[0].offDelayMs   == 150)
         #expect(secondBatch[1].tag          == .patternSwitch)
@@ -334,7 +334,7 @@ struct EngineEventBufferReuseTests {
         let buffer = EngineEventBuffer()
 
         // Zyklus 1
-        buffer.pushNotesFired(trackIdx: 0, notes: [60], offDelayMs: 100)
+        buffer.pushNotesFired(slot: 0, epoch: 0, notes: [60], offDelayMs: 100)
         buffer.pushPatternSwitch(patternIdx: 1)
 
         var cycle1: [EngineEvent] = []
@@ -346,13 +346,13 @@ struct EngineEventBufferReuseTests {
         #expect(cycle1[1].patternIdx  == 1)
 
         // Zyklus 2 — andere Werte
-        buffer.pushNotesFired(trackIdx: 2, notes: [36, 40, 43], offDelayMs: 300)
+        buffer.pushNotesFired(slot: 2, epoch: 0, notes: [36, 40, 43], offDelayMs: 300)
 
         var cycle2: [EngineEvent] = []
         buffer.drain { cycle2.append($0) }
 
         #expect(cycle2.count           == 1)
-        #expect(cycle2[0].trackIdx     == 2)
+        #expect(cycle2[0].slot     == 2)
         #expect(cycle2[0].notesArray() == [36, 40, 43])
         #expect(cycle2[0].offDelayMs   == 300)
 
@@ -368,7 +368,7 @@ struct EngineEventBufferReuseTests {
 
         for cycle in 0..<8 {
             // Pro Zyklus: 1 notesFired + 1 patternSwitch
-            buffer.pushNotesFired(trackIdx: UInt8(cycle), notes: [60 + cycle],
+            buffer.pushNotesFired(slot: UInt8(cycle), epoch: 0, notes: [60 + cycle],
                                   offDelayMs: UInt16(cycle * 10))
             buffer.pushPatternSwitch(patternIdx: UInt8(cycle % 4))
 
@@ -377,7 +377,7 @@ struct EngineEventBufferReuseTests {
 
             #expect(received.count          == 2,              "Zyklus \(cycle): falsche Anzahl")
             #expect(received[0].tag         == .notesFired,    "Zyklus \(cycle): erstes Event soll notesFired sein")
-            #expect(received[0].trackIdx    == UInt8(cycle),   "Zyklus \(cycle): trackIdx falsch")
+            #expect(received[0].slot    == UInt8(cycle),   "Zyklus \(cycle): trackIdx falsch")
             #expect(received[0].offDelayMs  == UInt16(cycle * 10), "Zyklus \(cycle): offDelayMs falsch")
             #expect(received[1].tag         == .patternSwitch, "Zyklus \(cycle): zweites Event soll patternSwitch sein")
             #expect(received[1].patternIdx  == UInt8(cycle % 4), "Zyklus \(cycle): patternIdx falsch")

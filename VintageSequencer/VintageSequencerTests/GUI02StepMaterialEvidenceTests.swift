@@ -35,7 +35,7 @@ struct GUI02StepMaterialEvidenceTests {
     private func environment<V: View>(_ v: V, _ engine: SequencerEngine) -> some View {
         v.environmentObject(engine)
             .environmentObject(engine.transportState)
-            .environmentObject(engine.midiLearnState)
+            .environmentObject(engine.midiLearnState).environmentObject(engine.stepSelection)
             .environmentObject(engine.playbackDisplay)
             .environmentObject(engine.scrollState)
             .environmentObject(engine.stepWidthState)
@@ -146,7 +146,7 @@ struct GUI02StepMaterialEvidenceTests {
             let host = NSHostingView(rootView: MainView()
                 .environmentObject(NotesStore())
                 .environmentObject(engine).environmentObject(engine.transportState)
-                .environmentObject(engine.presetEditorState).environmentObject(engine.midiLearnState)
+                .environmentObject(engine.presetEditorState).environmentObject(engine.midiLearnState).environmentObject(engine.stepSelection)
                 .environmentObject(engine.playbackDisplay).environmentObject(engine.scrollState)
                 .environmentObject(engine.stepWidthState).environmentObject(engine.viewportController)
                 .environmentObject(engine.interactionController).environmentObject(engine.clockDiagnostics)

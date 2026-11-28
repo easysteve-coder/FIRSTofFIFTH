@@ -19,17 +19,24 @@ func registerReversibleUndo<T: AnyObject>(
     um: UndoManager,
     target: T,
     actionName: String,
+    tag: TransportUndoTag? = nil,
     forward: @escaping (T) -> Void,
     backward: @escaping (T) -> Void
 ) {
+    // Ein Schritt mit Transportvertrag nur im Projektverlauf, der ihn vor dem Ausführen prüft (R20-02).
+    if tag != nil, !(um is DocumentUndoManager) { return }
     um.registerUndo(withTarget: target) { t in
         backward(t)
         registerReversibleUndo(um: um,
                                target: t,
                                actionName: actionName,
+                               tag: tag,
                                forward: backward,
                                backward: forward)
     }
+    // Transportvertrag der Gruppe (v1.20.65): `DocumentUndoManager` prüft vor Undo/Redo; das
+    // Kennzeichen gilt für die ganze offene Gruppe.
+    if tag != nil { (um as? DocumentUndoManager)?.noteNeedsQuiet() }
     um.setActionName(actionName)
 }
 
@@ -224,6 +231,18 @@ struct ModelWriter {
             td.timingOffset = new
             td.changed.send()
 
+        case let .setHumanize(trackID, old, new):
+            assert(td.id == trackID,
+                   "ModelWriter: trackID mismatch — command targets \(trackID), got \(td.id)")
+            let n = new.clamped
+            td.humanize = n
+            td.changed.send()
+            if let um = undoManager, old != n {
+                registerReversibleUndo(um: um, target: td, actionName: command.undoActionName,
+                                       forward:  { t in t.humanize = n; t.changed.send() },
+                                       backward: { t in t.humanize = old; t.changed.send() })
+            }
+
         case let .setScaleRoot(trackID, _, new):
             assert(td.id == trackID,
                    "ModelWriter: trackID mismatch — command targets \(trackID), got \(td.id)")
@@ -415,6 +434,26 @@ struct ModelWriter {
                     actionName: command.undoActionName,
                     forward:  { l in l.rndMode = new; l.changed.send() },
                     backward: { l in l.rndMode = old; l.changed.send() }
+                )
+            }
+
+        case let .setRegions(trackID, old, newRaw, _):
+            assert(td.id == trackID,
+                   "ModelWriter: trackID mismatch — command targets \(trackID), got \(td.id)")
+            // Wertgrenzen auch auf dem Schreibweg (R28-02); Überfüllung wird nicht geschrieben
+            // (R28b-03) — die Aufrufer prüfen vorher `fitsLimits` und zeigen einen Hinweis.
+            guard MIDIRegion.fitsLimits(newRaw) else { return }
+            let new = MIDIRegion.clamped(newRaw)
+            let old = MIDIRegion.clamped(old)
+            let lane = td.lane
+            lane.regions = new
+            lane.changed.send()
+            if let um = undoManager {
+                registerReversibleUndo(
+                    um: um, target: lane,
+                    actionName: command.undoActionName,
+                    forward:  { l in l.regions = new; l.changed.send() },
+                    backward: { l in l.regions = old; l.changed.send() }
                 )
             }
         }

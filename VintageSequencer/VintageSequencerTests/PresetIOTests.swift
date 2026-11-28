@@ -94,7 +94,7 @@ struct TrackDrumModeTests {
 
     @Test func drumModeChangeIsUndoable() {
         let track = TrackData(name: "T", stepCount: 4, midiChannel: 1)
-        let um = UndoManager()
+        let um = DocumentUndoManager()
         ModelWriter().apply(.setDrumMode(trackID: track.id, old: false, new: true), to: track, undoManager: um)
         #expect(track.isDrum == true)
         um.undo()

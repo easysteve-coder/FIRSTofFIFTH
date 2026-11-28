@@ -9,6 +9,7 @@ struct TransportView: View {
     @EnvironmentObject private var notesStore: NotesStore
     @State private var showSettings     = false
     @AppStorage("showMixer") private var showMixer: Bool = false
+    @AppStorage("showAssistant") private var showAssistant: Bool = false
     @State private var showQuickCapture = false
     @State private var showNotesReader  = false
 
@@ -182,6 +183,8 @@ struct TransportView: View {
                     isActive: mls.learnMode,
                     accent: Color(red: 1.0, green: 1.0, blue: 0.3)))
                 .fixedSize()
+                // Blinkt, solange Learn an ist (v1.20.37); Animation der Darstellung, kein Neuaufbau.
+                .modifier(LearnBlink(active: mls.learnMode))
                 .help(tip(mls.learnMode ? s.learnActiveTooltip : s.learnInactiveTooltip))
             }
             .padding(.horizontal, 6)
@@ -262,6 +265,20 @@ struct TransportView: View {
             .buttonStyle(.fullArea)
             .help(tip(s.rackTooltip))
 
+            // ── KI-Chat (v1.20.70): klappt neben den Kanalzügen auf ──────
+            Button {
+                // Der Chat sitzt im Mixer-Bereich: Aufklappen zeigt den Mixer mit, wenn er verborgen ist.
+                if showAssistant && showMixer { showAssistant = false }
+                else { showAssistant = true; showMixer = true }
+            } label: {
+                Image(systemName: "bubble.left.and.bubble.right")
+                    .font(.system(size: 14))
+                    .foregroundColor(showAssistant && showMixer ? VintageTheme.textAmber : VintageTheme.textSecondary)
+                    .frame(width: 32, height: 36)
+            }
+            .buttonStyle(.fullArea)
+            .help(tip(s.assistantTooltip))
+
             // ── Settings ──────────────────────────────────────────────────
             Button {
                 showSettings = true
@@ -309,4 +326,21 @@ struct TransportView: View {
 extension Notification.Name {
     /// App-Menü → Einstellungen öffnen.
     static let fofOpenSettings = Notification.Name("fofOpenSettings")
+}
+
+/// Langsames Blinken (1 Hz) als wiederholte Deckkraft-Animation — läuft in Core Animation,
+/// die Transportleiste baut dafür nicht neu (v1.20.37).
+private struct LearnBlink: ViewModifier {
+    let active: Bool
+    @State private var dim = false
+    func body(content: Content) -> some View {
+        content
+            .opacity(active && dim ? 0.35 : 1)
+            .onAppear { if active { start() } }
+            .onValueChange(of: active) { on in if on { start() } else { withAnimation(.default) { dim = false } } }
+    }
+    private func start() {
+        dim = false
+        withAnimation(.easeInOut(duration: 0.5).repeatForever(autoreverses: true)) { dim = true }
+    }
 }

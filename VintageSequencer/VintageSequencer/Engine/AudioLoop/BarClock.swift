@@ -23,6 +23,12 @@ final class BarClock {
     struct Anchor: Equatable {
         var bar:  Int
         var host: UInt64
+        /// Puls (96 je Ganze) seit Sitzungsbeginn am Taktbeginn und Pulse dieses Takts (v1.20.35,
+        /// feste Länge verkürzter Loops über Taktartwechsel). −1 = unbekannt (Tests ohne Tick).
+        var pulse: Int = -1
+        var barPulses: Int = 96
+        /// Host-Ticks je Puls zu Taktbeginn (Tempo, v1.20.38); 0 = unbekannt.
+        var pulseTicks: Int = 0
         static let none = Anchor(bar: -1, host: 0)
         var isValid: Bool { bar >= 0 }
     }
@@ -32,6 +38,10 @@ final class BarClock {
         var a0 = Anchor.none, a1 = Anchor.none, a2 = Anchor.none, a3 = Anchor.none
         /// Sitzungsende: ab hier keine Anker mehr (UInt64.max = läuft).
         var end: UInt64 = 0
+        /// Sitzungsnummer (v1.20.49, Codex R8-05): jede `beginSession` zählt weiter.
+        var session: UInt64 = 0
+        /// Kein konsistentes Fenster lesbar (Sitzungswechsel im Gange): kein Zustandswechsel.
+        var unstable = false
 
         /// Keine Sitzung bzw. zur Host-Zeit `h` beendet.
         @inline(__always)
@@ -54,9 +64,13 @@ final class BarClock {
 
     // Je Platz: Sequenznummer, Takt, Host-Zeit. Rohspeicher mit `UnsafeAtomic` — im Tick- und
     // Audio-Pfad kein ARC-Verkehr.
+    private let sessionA = ManagedAtomic<UInt64>(0)
     private let seqs  = UnsafeMutablePointer<UnsafeAtomic<UInt64>>.allocate(capacity: 4)
     private let bars  = UnsafeMutablePointer<UnsafeAtomic<Int>>.allocate(capacity: 4)
     private let hosts = UnsafeMutablePointer<UnsafeAtomic<UInt64>>.allocate(capacity: 4)
+    private let pulses = UnsafeMutablePointer<UnsafeAtomic<Int>>.allocate(capacity: 4)
+    private let barPulsesA = UnsafeMutablePointer<UnsafeAtomic<Int>>.allocate(capacity: 4)
+    private let pulseTicksA = UnsafeMutablePointer<UnsafeAtomic<Int>>.allocate(capacity: 4)
     private let endHost = UnsafeAtomic<UInt64>.create(0)
 
     /// Läuft eine Sitzung (Ende noch nicht gesetzt)?
@@ -67,29 +81,41 @@ final class BarClock {
             (seqs + i).initialize(to: .create(0))
             (bars + i).initialize(to: .create(-1))
             (hosts + i).initialize(to: .create(0))
+            (pulses + i).initialize(to: .create(-1))
+            (barPulsesA + i).initialize(to: .create(96))
+            (pulseTicksA + i).initialize(to: .create(0))
         }
     }
 
     deinit {
         for i in 0..<4 { seqs[i].destroy(); bars[i].destroy(); hosts[i].destroy() }
         seqs.deallocate(); bars.deallocate(); hosts.deallocate()
+        for i in 0..<4 { pulses[i].destroy(); barPulsesA[i].destroy(); pulseTicksA[i].destroy() }
+        pulses.deallocate(); barPulsesA.deallocate(); pulseTicksA.deallocate()
         endHost.destroy()
     }
 
     // MARK: Schreiber (Tick-Thread)
 
     /// Takt `bar` beginnt zur Host-Zeit `host`. RT-sicher: nur Atomics.
-    func publish(bar: Int, host: UInt64) {
+    func publish(bar: Int, host: UInt64, pulse: Int = -1, barPulses: Int = 96, pulseTicks: Int = 0) {
         let i = bar & 3
         seqs[i].wrappingIncrement(ordering: .acquiringAndReleasing)   // ungerade: Schreiben läuft
         bars[i].store(bar, ordering: .relaxed)
         hosts[i].store(host, ordering: .relaxed)
+        pulses[i].store(pulse, ordering: .relaxed)
+        barPulsesA[i].store(barPulses, ordering: .relaxed)
+        pulseTicksA[i].store(pulseTicks, ordering: .relaxed)
         seqs[i].wrappingIncrement(ordering: .releasing)               // gerade: fertig
     }
 
     /// Neue Sitzung (Tick-Thread, im Tick mit Puls 0, vor dessen `publish`): alte Anker
     /// verwerfen, Ende aufheben. RT-sicher.
     func beginSession() {
+        // Sitzung als Seqlock (v1.20.50, Codex R9-02): ungerade während des Umbaus; ein Fenster
+        // gilt nur, wenn die Nummer vor und nach dem Lesen der Anker gleich und gerade ist.
+        sessionA.wrappingIncrement(ordering: .acquiringAndReleasing)
+        defer { sessionA.wrappingIncrement(ordering: .releasing) }
         for i in 0..<4 {
             seqs[i].wrappingIncrement(ordering: .acquiringAndReleasing)
             bars[i].store(-1, ordering: .relaxed); hosts[i].store(0, ordering: .relaxed)
@@ -115,16 +141,32 @@ final class BarClock {
             let s1 = seqs[i].load(ordering: .acquiring)
             guard s1 & 1 == 0 else { continue }
             let bar = bars[i].load(ordering: .relaxed), host = hosts[i].load(ordering: .relaxed)
+            let pulse = pulses[i].load(ordering: .relaxed), bp = barPulsesA[i].load(ordering: .relaxed)
+            let pt = pulseTicksA[i].load(ordering: .relaxed)
             atomicMemoryFence(ordering: .acquiring)
-            if seqs[i].load(ordering: .relaxed) == s1 { return Anchor(bar: bar, host: host) }
+            if seqs[i].load(ordering: .relaxed) == s1 { return Anchor(bar: bar, host: host, pulse: pulse, barPulses: bp, pulseTicks: pt) }
         }
         return .none
     }
 
+    /// Sitzungsnummer (Seqlock-Zähler, ungerade = im Umbau). RT-sicher (Freeze, v1.20.116).
+    var sessionCounter: UInt64 { sessionA.load(ordering: .acquiring) }
+
+    /// Sitzungsende in Host-Zeit (`.max` = läuft, 0 = nie gestartet). RT-sicher (Freeze, v1.20.113).
+    var endHostTime: UInt64 { endHost.load(ordering: .acquiring) }
+
     /// Momentaufnahme aller Anker; leer, solange der Transport steht. RT-sicher.
     func window() -> Window {
-        let end = endHost.load(ordering: .acquiring)
-        guard end > 0 else { return Window() }
-        return Window(a0: read(0), a1: read(1), a2: read(2), a3: read(3), end: end)
+        for _ in 0..<4 {
+            let s1 = sessionA.load(ordering: .acquiring)
+            guard s1 & 1 == 0 else { continue }
+            let end = endHost.load(ordering: .acquiring)
+            guard end > 0 else { return Window() }
+            let w = Window(a0: read(0), a1: read(1), a2: read(2), a3: read(3), end: end, session: s1 / 2)
+            atomicMemoryFence(ordering: .acquiring)
+            if sessionA.load(ordering: .relaxed) == s1 { return w }
+        }
+        var w = Window(); w.unstable = true             // Sitzungswechsel im Gange: Block auslassen
+        return w
     }
 }

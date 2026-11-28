@@ -11,10 +11,15 @@ struct TrackHeaderView: View {
     var onClear:       (() -> Void)?
     var onDelete:      (() -> Void)?
 
-    @Environment(\.undoManager) private var undoManager
+    @Environment(\.documentUndo) private var undoManager
     /// Nur für die Ausgangsanzeige (Rack-Kanal der Spur). Die Engine publiziert nur bei
     /// Struktur-/Transport-Ereignissen — der Spurkopf wird dadurch nicht häufiger neu gebaut.
-    @EnvironmentObject private var engine: SequencerEngine
+    // Nur Aktionsziel, nicht beobachtet (EngineEnvironment.swift, v1.20.8).
+    @Environment(\.sequencerEngine) private var engineRef
+    private var engine: SequencerEngine {
+        guard let engineRef else { fatalError("\\.sequencerEngine fehlt in der Umgebung (MainView setzt sie)") }
+        return engineRef
+    }
     @State private var showScalePicker = false
     @State private var showFeelPopover = false
     @State private var showPadWidth    = false
@@ -65,7 +70,7 @@ struct TrackHeaderView: View {
 
                 if track.lane.isLongStep {
                     // Breite langer Steps dieser Spur (v1.13.19 Pads, v1.18.29 jede Spur).
-                    Button("↔\(track.lane.stepWidth == 0 ? "A" : "\(track.lane.stepWidth)")") { showPadWidth = true }
+                    Button("↔" + s.stepWidthShort(track.lane.widthMode)) { showPadWidth = true }
                         .buttonStyle(VintageSmallButtonStyle(isActive: false, accent: accentColor))
                         .popover(isPresented: $showPadWidth, arrowEdge: .bottom) {
                             PadWidthPopover(track: track, accentColor: accentColor)
@@ -113,13 +118,14 @@ struct TrackHeaderView: View {
             // ── Row 3: FEEL · SCL  ·  RND · CLR ──────────────────────────
             HStack(spacing: 4) {
                 let ms = Int(track.timingOffset * 1000)
+                let human = !track.data.humanize.isOff
                 Button {
                     showFeelPopover = true
                 } label: {
-                    Text(ms == 0 ? "FEEL" : (ms > 0 ? "+\(ms)ms" : "\(ms)ms"))
+                    Text((ms == 0 ? "FEEL" : (ms > 0 ? "+\(ms)ms" : "\(ms)ms")) + (human ? " ~" : ""))
                         .font(VintageTheme.monoSmall)
                 }
-                .buttonStyle(VintageSmallButtonStyle(isActive: ms != 0, accent: accentColor))
+                .buttonStyle(VintageSmallButtonStyle(isActive: ms != 0 || human, accent: accentColor))
                 .popover(isPresented: $showFeelPopover, arrowEdge: .bottom) {
                     FeelPopover(track: track, accentColor: accentColor)
                 }
@@ -197,8 +203,27 @@ fileprivate struct FeelPopover: View {
     @ObservedObject var track: TrackViewModel
     var accentColor: Color
     @AppStorage("appLanguage") private var lang: String = "en"
+    @Environment(\.documentUndo) private var undoManager
     private var s: Str { Str(lang) }
     private let writer = ModelWriter()
+    /// Drehen schreibt live ohne Undo, das Loslassen registriert einen Schritt.
+    private final class Gesture { var baseline: Humanize? }
+    @State private var gesture = Gesture()
+
+    private func setHumanize(_ change: (inout Humanize) -> Void) {
+        var h = track.data.humanize
+        change(&h)
+        writer.apply(.setHumanize(trackID: track.id, old: track.data.humanize, new: h), to: track.data,
+                     undoManager: gesture.baseline == nil ? undoManager : nil)
+    }
+
+    private func humanizeEditing(_ editing: Bool) {
+        if editing { gesture.baseline = track.data.humanize; return }
+        defer { gesture.baseline = nil }
+        guard let base = gesture.baseline, base != track.data.humanize else { return }
+        writer.apply(.setHumanize(trackID: track.id, old: base, new: track.data.humanize), to: track.data,
+                     undoManager: undoManager)
+    }
 
     var body: some View {
         VStack(spacing: 10) {
@@ -234,10 +259,28 @@ fileprivate struct FeelPopover: View {
                              to: track.data, undoManager: nil)
             }
             .buttonStyle(VintageSmallButtonStyle(isActive: false, accent: .gray))
+
+            // Humanize (v1.20.114): zufällige Abweichung je Anschlag.
+            Rectangle().fill(VintageTheme.panelBorder).frame(height: 1)
+            Text(s.humanizeHeader)
+                .font(VintageTheme.monoBold)
+                .foregroundColor(VintageTheme.textAmber)
+            HStack(spacing: 10) {
+                KnobView(label: "±ms",
+                         value: Binding(get: { track.data.humanize.time * 1000 },
+                                        set: { v in setHumanize { $0.time = (v / 1000 * 1000).rounded() / 1000 } }),
+                         range: 0...(Humanize.maxTime * 1000), size: 40, accentColor: accentColor)
+                KnobView(label: "±VEL",
+                         value: Binding(get: { Double(track.data.humanize.velocity) },
+                                        set: { v in setHumanize { $0.velocity = Int(v.rounded()) } }),
+                         range: 0...Double(Humanize.maxVelocity), size: 40, accentColor: accentColor)
+            }
+            .help(s.humanizeHelp)
         }
         .padding(14)
         .background(VintageTheme.panelDark)
-        .frame(width: 140)
+        .frame(width: 160)
+        .environment(\.knobEditingChanged, humanizeEditing)
         .preferredColorScheme(.dark)
     }
 }
@@ -308,14 +351,19 @@ struct TrackOutputItems: View {
     @ObservedObject var track: TrackViewModel
     @ObservedObject var directory: ChannelDirectory
     let s: Str
-    @EnvironmentObject private var engine: SequencerEngine
+    // Nur Aktionsziel, nicht beobachtet (EngineEnvironment.swift, v1.20.8).
+    @Environment(\.sequencerEngine) private var engineRef
+    private var engine: SequencerEngine {
+        guard let engineRef else { fatalError("\\.sequencerEngine fehlt in der Umgebung (MainView setzt sie)") }
+        return engineRef
+    }
     @AppStorage("showMixer") private var showMixer: Bool = false
 
     var body: some View {
         let current = directory.entries.first { $0.id == track.instrumentID }?.id
         // Audio-Loop-Spuren spielen nur Audio-Loop-Kanäle, alle anderen nur Instrumentenkanäle.
         let loop = track.data.isAudioLoop
-        let entries = directory.entries.filter { $0.isAudioLoop == loop }
+        let entries = directory.entries.filter { $0.isAudioLoop == loop && !$0.isAux }
         if !loop {
             // Externes MIDI ▸ Kanal 01 … 16 (v1.18.33): Ausgang und Kanal in einem Schritt.
             Menu {
@@ -332,6 +380,10 @@ struct TrackOutputItems: View {
         }
         if !entries.isEmpty && !loop { Divider() }
         ForEach(entries) { item($0.id, $0.name, current) }
+        // Slice-Spur (v1.20.32): Step-Spuren können Loop-Kanäle spielen.
+        let loops = loop ? [] : directory.entries.filter { $0.isAudioLoop && !$0.isAux }
+        if !loops.isEmpty { Divider() }
+        ForEach(loops) { item($0.id, s.trackOutputLoopSlices($0.name), current) }
         if !loop { Divider() }
         if !loop {
         // Legt einen Kanal an, weist ihn zu und zeigt den Mixer: dort wird das Instrument gewählt.
@@ -365,7 +417,12 @@ struct TrackOutputMenu: View {
     @ObservedObject var directory: ChannelDirectory
     let accent: Color
     let s: Str
-    @EnvironmentObject private var engine: SequencerEngine
+    // Nur Aktionsziel, nicht beobachtet (EngineEnvironment.swift, v1.20.8).
+    @Environment(\.sequencerEngine) private var engineRef
+    private var engine: SequencerEngine {
+        guard let engineRef else { fatalError("\\.sequencerEngine fehlt in der Umgebung (MainView setzt sie)") }
+        return engineRef
+    }
     @AppStorage("showMixer") private var showMixer: Bool = false
 
     var body: some View {
@@ -407,7 +464,7 @@ struct TrackOutputMenu: View {
     private func showMenu() {
         let current = directory.entries.first { $0.id == track.instrumentID }?.id
         let loop = track.data.isAudioLoop
-        let entries = directory.entries.filter { $0.isAudioLoop == loop }
+        let entries = directory.entries.filter { $0.isAudioLoop == loop && !$0.isAux }
         let td = track.data
         let menu = NSMenu()
         menu.autoenablesItems = false
@@ -429,6 +486,15 @@ struct TrackOutputMenu: View {
         for e in entries {
             let id = e.id
             menu.addItem(ClosureMenuItem(title: e.name, checked: current == id) {
+                engine.setOutput(of: td, to: id)
+            })
+        }
+        // Slice-Spur (v1.20.32): Loop-Kanäle als Ziel einer Step-Spur.
+        let loopEntries = loop ? [] : directory.entries.filter { $0.isAudioLoop && !$0.isAux }
+        if !loopEntries.isEmpty { menu.addItem(.separator()) }
+        for e in loopEntries {
+            let id = e.id
+            menu.addItem(ClosureMenuItem(title: s.trackOutputLoopSlices(e.name), checked: current == id) {
                 engine.setOutput(of: td, to: id)
             })
         }
@@ -496,7 +562,7 @@ enum PadChordMenu {
 fileprivate struct PadWidthPopover: View {
     @ObservedObject var track: TrackViewModel
     var accentColor: Color
-    @Environment(\.undoManager) private var undoManager
+    @Environment(\.documentUndo) private var undoManager
     @AppStorage("appLanguage") private var lang: String = "en"
     private var s: Str { Str(lang) }
     private let writer = ModelWriter()
@@ -514,10 +580,11 @@ fileprivate struct PadWidthPopover: View {
                 .font(VintageTheme.monoBold)
                 .foregroundColor(VintageTheme.textAmber)
             HStack(spacing: 4) {
-                ForEach(Array(LaneData.stepWidthRange), id: \.self) { w in
-                    Button(w == 0 ? s.stepWidthAuto : "\(w)") { set(w) }
-                        .buttonStyle(VintageSmallButtonStyle(isActive: track.lane.stepWidth == w,
+                ForEach(LaneData.stepWidthChoices, id: \.self) { w in
+                    Button(s.stepWidthChoice(w)) { set(w) }
+                        .buttonStyle(VintageSmallButtonStyle(isActive: track.lane.widthMode == w,
                                                              accent: accentColor))
+                        .disabled(w < 0 && track.lane.stepGroup)
                 }
             }
             Text(s.padWidthHelp)

@@ -144,6 +144,31 @@ private func onsets(_ x: [Float], threshold: Float = 0.25, dead: Int = 4800) -> 
         #expect(checked >= 11)
     }
 
+    /// Codex R3-01: Länge und Abspielart wechseln laufend (wie Main), während der Render dehnt —
+    /// kein Absturz, nur endliche Werte. Vorher lasen die Helfer eines Blocks die Länge getrennt
+    /// (Cursor alter Länge gegen neue Länge → negative Kopierstrecke).
+    @Test func trimAndModeChangesWhileStretchingNeverTrap() throws {
+        let rig = try Rig(bars: 2) { i in Float(0.5 * sin(2 * .pi * 480 * Double(i) / sr)) }
+        let stop = ManagedAtomicFlag()
+        let core = rig.core
+        let toggler = Thread {
+            var k = 0
+            while !stop.isSet {
+                var s = AudioLoopSettings(); s.bars = 2
+                s.trim = k % 3 == 0 ? nil : LoopTrim(units: [3, 20, 31][k % 3], perBar: 16)
+                s.play.mode = [.forward, .pingpong, .reverse, .glitch, .granular][k % 5]
+                core.configure(s, latencyFrames: 0, sampleRate: sr)
+                k += 1
+                usleep(300)
+            }
+        }
+        toggler.start()
+        let out = rig.play(seconds: 6, block: 256, bpm: { t in 100 + 10 * sin(t) })
+        stop.set()
+        #expect(out.allSatisfy { $0.isFinite && abs($0) < 4 })
+        #expect(rig.core.isStretching || rig.core.stretchSeeks > 0)
+    }
+
     // MARK: Vorberechnung (v1.18.15)
 
     /// Vorberechnung passt zum Tempo: samplegenauer Weg, kein Stretcher, Tonhöhe und Naht sauber.
@@ -366,6 +391,7 @@ private final class StubHost: AudioLoopHost {
     func loopConfigured(_ id: UUID, _ settings: AudioLoopSettings) {}
     func loopSettingsMeasured(_ settings: AudioLoopSettings, for id: UUID) {}
     func loopProjectChanged() {}
+    func loopTakeFinished(_ id: UUID, before: AudioLoopStorage?, after: AudioLoopStorage) {}
 }
 
 @MainActor @Suite(.serialized) struct AudioLoopPrerenderControlTests {
@@ -522,4 +548,11 @@ private final class StubHost: AudioLoopHost {
         AudioLoopStorage.release(bytes: 4096)
         #expect(AudioLoopStorage.liveBytes == before)
     }
+}
+
+/// Einfache Stopp-Marke für Testthreads.
+final class ManagedAtomicFlag: @unchecked Sendable {
+    private let lock = NSLock(); private var v = false
+    var isSet: Bool { lock.lock(); defer { lock.unlock() }; return v }
+    func set() { lock.lock(); v = true; lock.unlock() }
 }

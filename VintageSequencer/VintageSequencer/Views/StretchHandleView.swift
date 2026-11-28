@@ -21,11 +21,17 @@ struct StretchHandleView: View {
     @ObservedObject var track: TrackViewModel
     var accentColor:   Color
     var baseStepWidth: CGFloat
-    @EnvironmentObject private var engine:               SequencerEngine
+    // Nur Aktionsziel, nicht beobachtet (EngineEnvironment.swift, v1.20.8).
+    @Environment(\.sequencerEngine) private var engineRef
+    private var engine: SequencerEngine {
+        guard let engineRef else { fatalError("\\.sequencerEngine fehlt in der Umgebung (MainView setzt sie)") }
+        return engineRef
+    }
+    @Environment(\.projectMeter) private var projectMeter
     /// Nur Aufrufe, keine Darstellung → einfache Referenz statt Beobachtung.
     private var interactionController: InteractionController { engine.interactionController }
 
-    @Environment(\.undoManager) private var undoManager
+    @Environment(\.documentUndo) private var undoManager
     @AppStorage("appLanguage")  private var lang: String = "en"
     private var s: Str { Str(lang) }
 
@@ -43,7 +49,7 @@ struct StretchHandleView: View {
 
     private var currentRatioIndex: Int {
         // Nächstliegender Wert (v1.18.31: eigene Brüche stehen nicht in der Liste).
-        let options = track.lane.ratioOptions(engine.timeSignature)
+        let options = track.lane.ratioOptions(projectMeter)
         let v = track.lane.stepSixteenths
         return options.indices.min(by: {
             abs(Double(options[$0].num) / Double(options[$0].den) - v)
@@ -122,7 +128,7 @@ struct StretchHandleView: View {
                 // Immer als Zahl (1/1 gedämpft) — ein namenloser Griff verriet nicht,
                 // was hier einstellbar ist.
                 // Notenwert als Bruch der ganzen Note (v1.18.31; vorher Verhältnis zur 16tel).
-                Text(s.laneLength(track.lane, meter: engine.timeSignature))
+                Text(s.laneLength(track.lane, meter: projectMeter))
                     .font(.system(size: isRatioDragging ? 11 : 10, weight: .medium, design: .monospaced))
                     .foregroundColor(accentColor)
                     .opacity(isRatioDragging || isStretched || track.lane.isLongStep ? 1.0 : 0.6)
@@ -142,7 +148,7 @@ struct StretchHandleView: View {
                         if !isRatioDragging {
                             isRatioDragging = true
                             interactionController.beginStretchRatioDrag(track: track.data,
-                                                                        ratios: track.lane.ratioOptions(engine.timeSignature))
+                                                                        ratios: track.lane.ratioOptions(projectMeter))
                         }
                         interactionController.updateStretchRatioDrag(
                             totalY: value.translation.height,

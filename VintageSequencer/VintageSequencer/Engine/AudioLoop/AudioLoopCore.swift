@@ -65,6 +65,10 @@ final class AudioLoopStorage {
     let barFrames:   Int
     let sampleRate:  Double
     let recordedBPM: Double
+    /// Sechzehntel je Takt des Materials (v1.20.35, LR-06): 16 in 4/4, 12 in 6/8. Die
+    /// Vorberechnung übernimmt den Wert der Quelle (ihre Taktlänge ist gedehnt).
+    let sixteenthsPerBar: Int
+    var sixteenthFrames: Double { Double(barFrames) / Double(sixteenthsPerBar) }
     let frames:      Int
     let chunks:      Int
     let left, right, undoLeft, undoRight: PCMChannel
@@ -113,7 +117,7 @@ final class AudioLoopStorage {
 
     /// nil, wenn Werte ungültig sind oder die Länge die Obergrenze überschreitet. Prüft vor
     /// jeder Allokation (Presetdaten sind nicht vertrauenswürdig, Codex H9).
-    init?(bars: Int, sampleRate: Double, bpm: Double, barFrames given: Int? = nil) {
+    init?(bars: Int, sampleRate: Double, bpm: Double, barFrames given: Int? = nil, sixteenthsPerBar given16: Int? = nil) {
         guard Self.barRange.contains(bars), sampleRate.isFinite, bpm.isFinite,
               Self.sampleRateRange.contains(sampleRate), Self.bpmRange.contains(bpm) else { return nil }
         let bf = given ?? Self.barFrames(bpm: bpm, sampleRate: sampleRate)
@@ -125,6 +129,7 @@ final class AudioLoopStorage {
         // können das Projektbudget nicht gemeinsam überschreiten. `fits` bleibt Vorprüfung.
         guard Self.reserve(bytes: Self.bytes(frames: n)) else { return nil }
         self.bars = bars; self.barFrames = bf; self.sampleRate = sampleRate; self.recordedBPM = bpm
+        sixteenthsPerBar = given16 ?? max(1, Int((Double(bf) * bpm / (sampleRate * 15)).rounded()))
         frames = n
         chunks = (n + Self.chunkFrames - 1) / Self.chunkFrames
         left = .allocate(n); right = .allocate(n); undoLeft = .allocate(n); undoRight = .allocate(n)
@@ -233,7 +238,7 @@ final class AudioLoopCore {
     let barClock: BarClock
     /// Gate am Eingang (vor Mithören und Aufnahme).
     let inputGate = GateControl()
-    let ring = AudioSampleRing(capacityFrames: 16384, channelCount: 2, maxDepthFrames: 2048)
+    let ring = AudioSampleRing(capacityFrames: 16384, channelCount: 2, maxDepthFrames: AudioLoopCore.monitorMaxDepth)
 
     // MARK: Speicher-Veröffentlichung (Hazard-Pointer je Leser)
     private let storageRaw = UnsafeAtomic<UInt>.create(0)
@@ -272,6 +277,9 @@ final class AudioLoopCore {
     /// R15-04). Unabhängig davon, wer den Transport startet (INT über Main, EXT auf dem MIDI-Thread).
     private let writeBeginsA   = UnsafeAtomic<Int>.create(0)
     private let undoPassA      = UnsafeAtomic<UInt32>.create(0)
+    /// Abgeschlossene Aufnahmen, die geschrieben haben (v1.20.38, Codex R2-07): Main legt je
+    /// Anstieg genau einen Rückgängig-Schritt an.
+    private let takeSerialA    = UnsafeAtomic<Int>.create(0)
     private let undoAvailableA = UnsafeAtomic<Bool>.create(false)
     private let inputPeakBits  = UnsafeAtomic<UInt32>.create(0)
     private let rateMismatchA  = UnsafeAtomic<Bool>.create(false)
@@ -284,6 +292,27 @@ final class AudioLoopCore {
     private let probeOutHostA  = UnsafeAtomic<UInt64>.create(0)
     private let probeInHostA   = UnsafeAtomic<UInt64>.create(0)
     private let monitorSlipsA  = UnsafeAtomic<Int>.create(0)
+    // Mithör-Diagnose (v1.20.27): Korrektur der Leserate in ppm, Füllstand, Frames je Seite,
+    // Abtastrate des Eingangs (Bitmuster).
+    private let monitorCorrA   = UnsafeAtomic<Int>.create(0)
+    private let monitorFillA   = UnsafeAtomic<Int>.create(0)
+    private let inFramesA      = UnsafeAtomic<Int>.create(0)
+    private let outFramesA     = UnsafeAtomic<Int>.create(0)
+    private let inRateBitsA    = UnsafeAtomic<UInt64>.create(0)
+    private let inMaxBlockA    = UnsafeAtomic<Int>.create(0)
+    // Abspielart (v1.20.30, `LoopPlayMap`): Main schreibt, Ausgangs-Render liest.
+    private let playModeA      = UnsafeAtomic<Int>.create(0)
+    private let playSliceA     = UnsafeAtomic<Int>.create(2)
+    private let playAmountA    = UnsafeAtomic<UInt32>.create(Float(0.5).bitPattern)
+    /// Gespielter Anteil des Materials in Millionsteln (v1.20.34; nur Diagnose, die Wiedergabe
+    /// rechnet seit v1.20.38 in Sechzehnteln über `trimUnitsA`).
+    private let trimPPMA       = UnsafeAtomic<Int>.create(1_000_000)
+    /// Feste musikalische Länge der Verkürzung in Sechzehnteln (v1.20.35); 0 = keine.
+    private let trimUnitsA     = UnsafeAtomic<Int>.create(0)
+    /// Tempo so weit vom Aufnahmetempo, dass nicht mehr gedehnt wird (v1.20.35): Loop schweigt.
+    private let tempoOutOfRangeA = UnsafeAtomic<Bool>.create(false)
+    /// Unterscheidet den Zufall der Kanäle.
+    private let playSeed = UInt64.random(in: 1...UInt64.max)
 
     // MARK: Eingangs-Render (nur dieser Thread)
     private var rtState = State.idle
@@ -293,7 +322,12 @@ final class AudioLoopCore {
     private var passWrote = false
     private var seenOccupancyIn: UInt32 = 0
     private var gate = GateDSP()
-    private var inLock = LockedIndex()
+    /// Aufnahme (v1.20.41): Lage und Werte des vorigen Eingangsframes für die Umrechnung.
+    private var recPrevX: Double = -1
+    private var recPrevL: Float = 0
+    private var recPrevR: Float = 0
+    /// Ab dieser Lücke zwischen zwei Eingangsframes (Materialframes) wird neu angesetzt.
+    static let recordJumpFrames = 64
     private var inTicksPerFrame: Double = 0
     // Arbeitspuffer: genullt reserviert, real belegt erst mit `prefault` (Loop-Kanal angelegt).
     private let inL = ZeroedMemory.allocate(AudioLoopCore.maxFrames, of: Float.self)
@@ -301,15 +335,20 @@ final class AudioLoopCore {
     private let inMix = ZeroedMemory.allocate(2 * AudioLoopCore.maxFrames, of: Float.self)
     // MARK: Ausgangs-Render (nur dieser Thread)
     private var seenOccupancyOut: UInt32 = 0
-    private var outLock = LockedIndex()
+    private var outLock = ChaseIndex()
     private let outMix = ZeroedMemory.allocate(2 * (AudioLoopCore.maxFrames + 1), of: Float.self)
+    /// Mithören (v1.20.27): gelesene Eingangsframes vor der Interpolation, Platz für die
+    /// höchste Leserate plus Vorgängerframe.
+    static let monitorRawFrames = Int(Double(AudioLoopCore.maxFrames) * (1 + 2 * AudioLoopCore.monitorMaxCorrection)) + 4
+    private let monRaw = ZeroedMemory.allocate(2 * AudioLoopCore.monitorRawFrames, of: Float.self)
 
     // MARK: Zeitdehnung (v1.18.13) — nur Ausgangs-Render; Stretcher angelegt auf Main (`prefault`)
     /// Musikposition für die Zeitdehnung (nil: nur der samplegenaue Weg).
     let musical: HostSync?
     private var stretcher: OpaquePointer?
     static let stretchBlock = 5760, stretchInterval = 1440
-    static let stretchRatioRange = 0.25...4.0
+    /// Halbe bis doppelte Geschwindigkeit (v1.20.35; vorher ¼…4×, klang unten unbrauchbar).
+    static let stretchRatioRange = 0.5...2.0
     /// Eingangsframes je Aufruf: höchstens 4 × Blocklänge plus Neuaufsetzen (Latenzen).
     static let stretchInCapacity = 4 * maxFrames + 3 * stretchBlock
     private let stInL  = ZeroedMemory.allocate(AudioLoopCore.stretchInCapacity, of: Float.self)
@@ -336,6 +375,10 @@ final class AudioLoopCore {
     var lastPrerenderSwapHost: UInt64 { swapHostA.load(ordering: .relaxed) }
     /// Ausgangs-Render: zuletzt samplegenau gelesener Speicher (Wechsel → Index neu fassen).
     private var exactSource: UInt = 0
+    /// Ergebnis des letzten `stretchRatio`: Tempo außerhalb des Dehnbereichs.
+    private var stretchOutOfRange = false
+    /// Abspielzustand (Körner, Slice-Stimmen, Auslöser), nur Ausgangs-Render (v1.20.35).
+    let dsp = LoopPlaybackDSP()
     /// Überblendung Echtzeit → Vorberechnung: bereits vergangene Frames (−1 = keine). Läuft über
     /// Blockgrenzen weiter, bis beide Rampen 128 Frames erreicht haben (Codex R15-01).
     private var xfadeDone = -1
@@ -353,10 +396,12 @@ final class AudioLoopCore {
         guard !prefaulted else { return }
         prefaulted = true
         ring.prefault()
+        dsp.prefault()
         ZeroedMemory.prefault(inL, count: Self.maxFrames)
         ZeroedMemory.prefault(inR, count: Self.maxFrames)
         ZeroedMemory.prefault(inMix, count: 2 * Self.maxFrames)
         ZeroedMemory.prefault(outMix, count: 2 * (Self.maxFrames + 1))
+        ZeroedMemory.prefault(monRaw, count: 2 * Self.monitorRawFrames)
         if musical != nil {
             ZeroedMemory.prefault(stInL, count: Self.stretchInCapacity)
             ZeroedMemory.prefault(stInR, count: Self.stretchInCapacity)
@@ -371,12 +416,16 @@ final class AudioLoopCore {
         for a in [storageRaw, hazardIn, hazardOut] { a.destroy() }
         for a in [recordRequested, monitorFlag, stereoFlag, hasMaterialA, undoAvailableA, rateMismatchA] { a.destroy() }
         for a in [inputChannelA, latencyTicks, stateA, playFrameA, materialSerial, skippedFramesA] { a.destroy() }
-        occupancy.destroy(); undoPassA.destroy(); outputAdvance.destroy()
+        occupancy.destroy(); undoPassA.destroy(); outputAdvance.destroy(); takeSerialA.destroy()
         driftSlipsA.destroy(); monitorSlipsA.destroy()
+        monitorCorrA.destroy(); monitorFillA.destroy(); inFramesA.destroy(); outFramesA.destroy(); inRateBitsA.destroy(); inMaxBlockA.destroy()
+        playModeA.destroy(); playSliceA.destroy(); playAmountA.destroy(); trimPPMA.destroy()
+        trimUnitsA.destroy(); tempoOutOfRangeA.destroy()
         probeStateA.destroy(); probeOutHostA.destroy(); probeInHostA.destroy()
         activeSince.destroy(); activeUntil.destroy(); inputPeakBits.destroy()
         ZeroedMemory.free(inL, count: Self.maxFrames); ZeroedMemory.free(inR, count: Self.maxFrames)
         ZeroedMemory.free(inMix, count: 2 * Self.maxFrames); ZeroedMemory.free(outMix, count: 2 * (Self.maxFrames + 1))
+        ZeroedMemory.free(monRaw, count: 2 * Self.monitorRawFrames)
         if let stretcher { fof_stretch_destroy(stretcher) }
         ZeroedMemory.free(stInL, count: Self.stretchInCapacity); ZeroedMemory.free(stInR, count: Self.stretchInCapacity)
         ZeroedMemory.free(stOutL, count: Self.maxFrames); ZeroedMemory.free(stOutR, count: Self.maxFrames)
@@ -456,6 +505,11 @@ final class AudioLoopCore {
         let seconds = Double(latencyFrames) / sr + Double(s.latencyOffsetMs) / 1000
         latencyTicks.store(Int(seconds * Self.hostTicksPerSecond), ordering: .relaxed)
         inputGate.apply(s.gate, enabled: s.gate.position == .input)
+        playModeA.store(s.play.mode.index, ordering: .relaxed)
+        playSliceA.store(s.play.slice, ordering: .relaxed)
+        playAmountA.store(s.play.amount.bitPattern, ordering: .relaxed)
+        trimPPMA.store(Int((s.playedFraction * 1_000_000).rounded()), ordering: .relaxed)
+        trimUnitsA.store(s.trim?.units ?? 0, ordering: .relaxed)
     }
 
     /// Scharfschalten (true) bzw. Aufnahme beenden (false: läuft bis zum Ende des Durchlaufs).
@@ -468,14 +522,71 @@ final class AudioLoopCore {
     var hasMaterial: Bool { hasMaterialA.load(ordering: .relaxed) }
     /// Ändert sich, wenn neues Material geschrieben wurde (Anzeige der Wellenform).
     var materialVersion: Int { materialSerial.load(ordering: .relaxed) }
+    var takeSerial: Int { takeSerialA.load(ordering: .acquiring) }
     /// Zahl der Aufnahmeblöcke, die schreiben durften (s. `writeBeginsA`).
     var writeGeneration: Int { writeBeginsA.load(ordering: .acquiring) }
     /// Ruhezustand: kein Wunsch und kein Aufnahmezustand — dann schreibt kein Audio-Thread.
     var isQuiescent: Bool { state == .idle && !isRecordRequested }
     var canUndo: Bool { undoAvailableA.load(ordering: .acquiring) && isQuiescent }
+
+    /// Stand der UNDO-Taste (letzter Durchlauf) — gesichert beim Scharfschalten, wieder
+    /// eingesetzt, wenn die Aufnahme ohne Schreiben endet (v1.20.39, Codex R3-06). Main.
+    var passUndoState: (available: Bool, pass: UInt32) {
+        (undoAvailableA.load(ordering: .acquiring), undoPassA.load(ordering: .acquiring))
+    }
+    func restorePassUndo(_ s: (available: Bool, pass: UInt32)) {
+        undoPassA.store(s.pass, ordering: .relaxed)
+        undoAvailableA.store(s.available, ordering: .releasing)
+    }
     var rateMismatch: Bool { rateMismatchA.load(ordering: .relaxed) }
+    var tempoOutOfRange: Bool { tempoOutOfRangeA.load(ordering: .relaxed) }
+    /// Quellknoten, vor `renderOutput` im selben Renderaufruf: Ereignis der Warteschlange mit
+    /// Frame-Offset ab Beginn des Aufrufs (v1.20.35).
+    @inline(__always)
+    func pushTrigger(offset: Int, packed: UInt32) { dsp.pushTrigger(offset: offset, packed: packed) }
+    /// Überzählige Auslöser seit Start (Diagnose).
+    var triggerOverflows: Int { dsp.overflows }
     /// Frames, die die Aufnahme wegen des Kopierbudgets ausgelassen hat (Diagnose).
     var skippedFrames: Int { skippedFramesA.load(ordering: .relaxed) }
+    /// Neuansätze der Aufnahmeposition (Sprung > 2 Frames gegen den Taktanker, v1.20.39-Diagnose).
+    var recordResyncs: Int { recResyncsA.load(ordering: .relaxed) }
+    /// Sprünge des Mithörens (Stau abgebaut) und dabei verworfene Frames.
+    var monitorSkips: Int { monSkipsA.load(ordering: .relaxed) }
+    var monitorExtraFrames: Int { monExtraA.load(ordering: .relaxed) }
+    private let recResyncsA = ManagedAtomic<Int>(0)
+    /// Diagnose R5-03: übersprungene Eingangsframes (kein Anker / hinter dem Materialtakt) und
+    /// größte Abweichung eines Taktbeginns von der fortlaufenden Lage (Frames, beim Lesen geleert).
+    private let recGapFramesA = ManagedAtomic<Int>(0)
+    // Lesepunkt gehört zu dieser Länge und Abspielart (Ausgangs-Render).
+    private var chaseTotal = -1
+    private var chaseMode: LoopPlayMode = .forward
+    private let inClockResetsA = ManagedAtomic<Int>(0)
+    private let recHeldFramesA = ManagedAtomic<Int>(0)
+    // Take: Sitzung beim Beginn und ob er irgendwo geschrieben hat (Eingangs-Render).
+    private var recSession: UInt64 = 0
+    private var takeWrote = false
+    /// Aufnahmen, die wegen fehlender oder rückwärts springender Taktmarken endeten.
+    private let recAbortsA = ManagedAtomic<Int>(0)
+    var recordAborts: Int { recAbortsA.load(ordering: .relaxed) }
+    // Letzter veröffentlichter Anker, den die Aufnahme gesehen hat (Eingangs-Render).
+    private var recAnchorBar = -1
+    private var recAnchorHost: UInt64 = 0
+    /// Eingangsframes, die wegen eines verspäteten Ankers gehalten statt geschrieben wurden.
+    var recordHeldFrames: Int { recHeldFramesA.load(ordering: .relaxed) }
+    private let outClockResetsA = ManagedAtomic<Int>(0)
+    var inputClockResets: Int { inClockResetsA.load(ordering: .relaxed) }
+    var outputClockResets: Int { outClockResetsA.load(ordering: .relaxed) }
+    private let recBarJumpMaxA = ManagedAtomic<Int>(0)
+    var recordGapFrames: Int { recGapFramesA.load(ordering: .relaxed) }
+    func takeRecordBarJumpMax() -> Int { recBarJumpMaxA.exchange(0, ordering: .relaxed) }
+    #if DEBUG
+    var barJumpMaxForTest: Int { recBarJumpMaxA.load(ordering: .relaxed) }
+    #endif
+    private let monSkipsA = ManagedAtomic<Int>(0)
+    private let monExtraA = ManagedAtomic<Int>(0)
+    private let monUnderrunFramesA = ManagedAtomic<Int>(0)
+    /// Fehlende Mithörframes durch Leerlauf (Summe, Diagnose R5-06).
+    var monitorUnderrunFrames: Int { monUnderrunFramesA.load(ordering: .relaxed) }
     /// Höchster Eingangspegel seit der letzten Abfrage.
     // MARK: Latenzmessung (Main)
 
@@ -499,7 +610,16 @@ final class AudioLoopCore {
 
     /// Driftausgleich bisher (Diagnose): Indexsprünge und Mithörkorrekturen.
     var driftSlips: Int { driftSlipsA.load(ordering: .relaxed) }
+    /// Hörbare Brüche beim Mithören: Ring leer (Stille eingefügt) oder zu tief (Sprung).
     var monitorSlips: Int { monitorSlipsA.load(ordering: .relaxed) }
+    /// Aktuelle Korrektur der Mithör-Leserate in ppm (+ = schneller lesen).
+    var monitorCorrectionPPM: Int { monitorCorrA.load(ordering: .relaxed) }
+    /// Mittlerer Füllstand des Mithör-Rings in Frames.
+    var monitorFill: Int { monitorFillA.load(ordering: .relaxed) }
+    /// Gezählte Frames Eingang/Ausgang seit dem Anlegen (Diagnose: Verhältnis der Takte).
+    var inputFrames: Int { inFramesA.load(ordering: .relaxed) }
+    var outputFrames: Int { outFramesA.load(ordering: .relaxed) }
+    var inputSampleRate: Double { Double(bitPattern: inRateBitsA.load(ordering: .relaxed)) }
 
     func takeInputPeak() -> Float { Float(bitPattern: inputPeakBits.exchange(0, ordering: .relaxed)) }
 
@@ -581,11 +701,16 @@ final class AudioLoopCore {
     /// Loop. `host` = Host-Zeit des ersten Frames (0 = ungültig: nur Mithören);
     /// `rateScalar` = Verhältnis tatsächlicher zu nominaler Gerätetakt (Zeitstempel). RT-sicher.
     func renderOutput(host: UInt64, frames: Int, sampleRate: Double, rateScalar: Double = 1,
+                      discontinuity: Bool = false,
                       l: UnsafeMutablePointer<Float>, r: UnsafeMutablePointer<Float>) {
+        if discontinuity { outLock.reset(); outClockResetsA.wrappingIncrement(ordering: .relaxed) }
         let occ = occupancy.load(ordering: .acquiring)
         if occ != seenOccupancyOut {
             seenOccupancyOut = occ; ring.reset(); resetMonitorControl(); outLock.reset(); stCursor = -1; xfadeDone = -1
+            dsp.reset()
         }
+        outFramesA.wrappingIncrement(by: frames, ordering: .relaxed)
+        if frames > outMaxCall { outMaxCall = frames }
         let tpf = sampleRate > 0 ? Self.hostTicksPerSecond / sampleRate : 0
         let tpfActual = Self.ticksPerFrame(sampleRate, rateScalar: rateScalar)
         let base = host == 0 ? 0 : host &+ outputAdvance.load(ordering: .relaxed)
@@ -593,10 +718,11 @@ final class AudioLoopCore {
         while done < frames {
             let n = min(frames - done, Self.maxFrames)
             let h = base == 0 ? 0 : base &+ UInt64(Double(done) * tpfActual)
-            renderBlock(host: h, frames: n, tpf: tpf, tpfActual: tpfActual, sampleRate: sampleRate,
+            renderBlock(host: h, offset: done, frames: n, tpf: tpf, tpfActual: tpfActual, sampleRate: sampleRate,
                         l: l + done, r: r + done)
             done += n
         }
+        dsp.endCall()                               // Auslöser gelten nur für diesen Aufruf
         // Messklick auf Frame 0 dieses Blocks; Bezug ist der unveränderte Ausgangszeitstempel.
         if host != 0, frames >= 4, probeStateA.load(ordering: .acquiring) == 1 {
             for f in 0..<4 { l[f] += 0.7; r[f] += 0.7 }
@@ -605,54 +731,191 @@ final class AudioLoopCore {
         }
     }
 
-    // MARK: Mithören: Füllstandsregelung (Codex T5)
+    // MARK: Mithören: Taktbrücke (Codex T5, ab v1.20.27 mit veränderlicher Leserate)
     //
-    // Eingangs- und Ausgangsgerät laufen auf eigenen Quarzen. Der Ring zwischen beiden würde
-    // ohne Regelung langsam leer- oder volllaufen. Der Ausgang mittelt den Füllstand, merkt
-    // sich nach dem Einschwingen einen Sollwert und gleicht Abweichungen jenseits einer
-    // Hysterese um höchstens einen Frame je Block aus (einen verwerfen bzw. wiederholen).
-    // Keine Interpolation: Mithören ist Kontrolle, nicht Aufnahme.
+    // Eingangs- und Ausgangsseite laufen auf eigenen Takten (zwei Engines, ggf. zwei Geräte). Der
+    // Ring zwischen beiden würde ohne Regelung leer- oder volllaufen. Bis v1.20.26 verwarf bzw.
+    // wiederholte der Ausgang höchstens einen Frame je Block — das deckt nur 0,2 % ab; auf dem
+    // iMac (macOS 12, AudioBox iTwo) korrigierte er bei jedem Block und knarzte hörbar (Stephan,
+    // Audio-Diagnose: ~94 Korrekturen/s). Jetzt liest der Ausgang mit leicht veränderter Rate und
+    // interpoliert linear: Sollrate = Eingangsrate / Ausgangsrate, darauf eine PI-Regelung auf den
+    // gemittelten Füllstand (Sollwert nach dem Einschwingen), begrenzt auf ±1 %. Kein Sprung.
 
     private var monAverage: Double = -1
     private var monTarget: Double = -1
     private var monBlocks = 0
+    private var monIntegral: Double = 0
+    private var monFrac: Double = 0
+    private var monPrevL: Float = 0
+    private var monPrevR: Float = 0
+    /// Einblenden nach einem Überspringen (Frames verbleibend).
+    private var monFadeIn = 0
+    /// Letztes ausgegebenes Mithörsample (Überblendung nach einem Sprung, Codex R4-06).
+    private var monHadInput = false
+    private var monHoldL: Float = 0
+    private var monHoldR: Float = 0
+    /// Gelernter Zusatzvorrat (Frames): wächst bei jedem Leerlaufen um einen Schritt, bleibt über
+    /// Neustarts des Mithörens erhalten (Gerätepaar ändert sich selten). Render-Thread.
+    private var monExtra = AudioLoopCore.monitorExtraStart
+    /// Größter Ausgangsaufruf (Frames) — ein Aufruf kann intern in mehrere Blöcke zerfallen.
+    private var outMaxCall = 0
+    static let monitorExtraStart = 64
+    static let monitorExtraStep = 256
+    static let monitorExtraMax = 4096
+    static let monitorFadeFrames = 64
     static let monitorSettleBlocks = 200
-    static let monitorHysteresisFrames: Double = 48
+    /// Notgrenze der Mithörtiefe (v1.20.27: 8192 statt 2048 — Eingänge mit großen Blöcken
+    /// wurden sonst bei jedem Block gekappt). Die Regelung hält den Füllstand weit darunter.
+    static let monitorMaxDepth = 8192
+    static let monitorMaxCorrection = 0.01
+    /// Proportionalanteil je Frame Abweichung und Integralanteil je Block und Frame.
+    static let monitorKp = 1e-5
+    static let monitorKi = 1e-9
 
-    private func resetMonitorControl() { monAverage = -1; monTarget = -1; monBlocks = 0 }
+    /// Ring ist bis zur Reserve gefüllt; vorher (Start, nach Leerlauf) wird Stille ausgegeben
+    /// (v1.20.44, Codex R5-06: Startgatter statt Sollwert, der erst nach dem Füllen schützt).
+    private var monPrimed = false
+    /// Blöcke ohne Leerlauf seit dem letzten Lernschritt (Rücknahme des Zusatzes).
+    private var monCleanBlocks = 0
+    /// Nach so vielen sauberen Blöcken (≈ 60 s bei 512/48 kHz) geht der Zusatz einen Schritt zurück.
+    static let monitorRelaxBlocks = 6000
 
-    /// Liest `n` Mithörframes nach `outMix`; Rückgabe: −1 verworfen, +1 wiederholt, 0 nichts.
-    @inline(__always)
-    private func readMonitor(_ n: Int) -> Int {
-        let fill = Double(ring.fill / 2)
-        if monAverage < 0 { monAverage = fill } else { monAverage += (fill - monAverage) * 0.02 }
-        monBlocks += 1
-        if monBlocks == Self.monitorSettleBlocks { monTarget = monAverage }
-        var adjust = 0
-        if monTarget >= 0, n > 1 {
-            if monAverage > monTarget + Self.monitorHysteresisFrames { adjust = -1 }
-            else if monAverage < monTarget - Self.monitorHysteresisFrames, fill > Double(n) { adjust = 1 }
-        }
-        switch adjust {
-        case -1:                                   // Ring läuft voll: einen Frame verwerfen
-            ring.read(into: outMix, frameCount: n + 1)
-            outMix[2 * (n - 1)] = outMix[2 * n]; outMix[2 * (n - 1) + 1] = outMix[2 * n + 1]
-            monAverage -= 1
-        case 1:                                    // Ring läuft leer: letzten Frame wiederholen
-            ring.read(into: outMix, frameCount: n - 1)
-            outMix[2 * (n - 1)] = outMix[2 * (n - 2)]; outMix[2 * (n - 1) + 1] = outMix[2 * (n - 2) + 1]
-            monAverage += 1
-        default:
-            ring.read(into: outMix, frameCount: n)
-        }
-        if adjust != 0 { monitorSlipsA.wrappingIncrement(ordering: .relaxed) }
-        return adjust
+    private func resetMonitorControl() {
+        monAverage = -1; monTarget = -1; monBlocks = 0; monIntegral = 0
+        monFrac = 0; monPrevL = 0; monPrevR = 0; monFadeIn = 0; monHoldL = 0; monHoldR = 0; monHadInput = false
+        monPrimed = false; monCleanBlocks = 0; outMaxCall = 0
     }
 
-    private func renderBlock(host: UInt64, frames n: Int, tpf: Double, tpfActual: Double, sampleRate: Double,
+    /// Erzeugt `n` Mithörframes in `outMix`. `nominal` = Eingangsrate / Ausgangsrate.
+    @inline(__always)
+    private func readMonitor(_ n: Int, nominal: Double) {
+        // Sollwert = kleinste sichere Reserve: ein Eingangs- plus ein Ausgangsblock und ein
+        // Rand (gleiche Blockgrößen: Füllstand ≈ 1 Block). Bis v1.20.38 war der Sollwert
+        // max(gemittelter Füllstand, Reserve) — lief der Ring beim Start voll (Eingang vor dem
+        // Ausgang), blieb diese Verzögerung für immer (bis 170 ms; Stephan: „Latenz zu groß").
+        // Knackser (Stephan, v1.20.39): mit knapper Reserve lief der Ring bei manchen Geräten leer,
+        // und mit großen Eingangspaketen galt jeder Sägezahngipfel als „Stau" (Sprung je Paket).
+        // Jetzt: Reserve = größtes Eingangspaket + größter Ausgangsaufruf + gelernter Zusatz;
+        // Stau erst oberhalb Reserve + Eingangspaket + Spielraum.
+        let inMax = inMaxBlockA.load(ordering: .relaxed)
+        // Ausgangsaufruf in Eingangsframes (der Ring zählt Eingangsframes; R5-06: gemeinsame Einheit).
+        let outMax = Int((Double(max(n, outMaxCall)) * nominal).rounded(.up))
+        // Grundvorrat: das größere der beiden Pakete (v1.20.41; vorher die Summe — iMac-Diagnose:
+        // 39 ms im Ring). Reicht er nicht, lernt `monExtra` dazu.
+        let reserve = Double(max(inMax, outMax) + monExtra)
+        var fill = Double(ring.fill / 2)
+        // Startgatter: erst lesen, wenn die Reserve tatsächlich im Ring liegt.
+        if !monPrimed {
+            if fill > 0 { monHadInput = true }
+            guard fill >= reserve else {
+                for f in 0..<n {                                // vom letzten Wert auf Stille
+                    let g = f < Self.monitorFadeFrames ? 1 - Float(f + 1) / Float(Self.monitorFadeFrames) : 0
+                    outMix[2 * f] = monHoldL * g; outMix[2 * f + 1] = monHoldR * g
+                }
+                monHoldL = 0; monHoldR = 0
+                monitorFillA.store(Int(fill), ordering: .relaxed)
+                return
+            }
+            monPrimed = true
+            monPrevL = 0; monPrevR = 0; monFrac = 0
+            monFadeIn = Self.monitorFadeFrames
+        }
+        // Beim Start und bei grobem Überschuss (Aussetzer einer Seite): einmal auf die Reserve
+        // springen und kurz einblenden; feine Abweichungen regelt die Leserate ohne Sprung.
+        if monAverage < 0 || fill > reserve + Double(inMax) + max(Double(4 * outMax), 2048) {
+            if fill > reserve {
+                ring.skip(keepingFrames: Int(reserve))
+                if monAverage >= 0 { monSkipsA.wrappingIncrement(ordering: .relaxed) }
+                fill = Double(ring.fill / 2)
+                // Neuer Lesepunkt: Interpolation dort neu beginnen, vom letzten Ausgabewert überblenden.
+                monPrevL = monHoldL; monPrevR = monHoldR; monFrac = 0
+                monFadeIn = Self.monitorFadeFrames
+                monIntegral = 0
+            }
+            monAverage = fill
+        } else {
+            monAverage += (fill - monAverage) * 0.02
+        }
+        monBlocks += 1
+        if monBlocks >= Self.monitorSettleBlocks { monTarget = reserve }
+        var corr = 0.0
+        if monTarget >= 0 {
+            let err = monAverage - monTarget
+            let lim = Self.monitorMaxCorrection
+            monIntegral = min(lim, max(-lim, monIntegral + err * Self.monitorKi))
+            corr = min(lim, max(-lim, err * Self.monitorKp + monIntegral))
+        }
+        let step = nominal * (1 + corr)
+        let end = monFrac + Double(n) * step
+        let c = min(Int(end), Self.monitorRawFrames - 2)
+        monRaw[0] = monPrevL; monRaw[1] = monPrevR
+        let available = ring.fill / 2
+        ring.read(into: monRaw + 2, frameCount: c)
+        if monTarget >= 0, available < c || available > Self.monitorMaxDepth {
+            monitorSlipsA.wrappingIncrement(ordering: .relaxed)
+        }
+        // Leergelaufen, nachdem der Eingang schon geliefert hat: Vorrat einen Schritt höher lernen.
+        // Nicht vor dem ersten Eingang — der Ring ist dann leer, weil der Eingang noch anläuft
+        // (iMac-Diagnose: 832 Frames fälschlich gelernt, ≈ 17 ms).
+        if available > 0 { monHadInput = true }
+        let underrun = available < c
+        if monHadInput, underrun {
+            if monExtra < Self.monitorExtraMax {
+                monExtra = min(Self.monitorExtraMax, monExtra + Self.monitorExtraStep)
+                monExtraA.store(monExtra, ordering: .relaxed)
+            }
+            monUnderrunFramesA.wrappingIncrement(by: c - available, ordering: .relaxed)
+            monCleanBlocks = 0
+        } else if monExtra > Self.monitorExtraStart {
+            // Lange ohne Leerlauf: Zusatz schrittweise zurücknehmen (Störung war vorübergehend).
+            monCleanBlocks += 1
+            if monCleanBlocks >= Self.monitorRelaxBlocks {
+                monCleanBlocks = 0
+                monExtra = max(Self.monitorExtraStart, monExtra - Self.monitorExtraStep)
+                monExtraA.store(monExtra, ordering: .relaxed)
+            }
+        }
+        for f in 0..<n {
+            let pos = monFrac + Double(f) * step
+            let i = min(Int(pos), c)
+            let j = min(i + 1, c)
+            let t = Float(pos - Double(i))
+            outMix[2 * f]     = monRaw[2 * i] + (monRaw[2 * j] - monRaw[2 * i]) * t
+            outMix[2 * f + 1] = monRaw[2 * i + 1] + (monRaw[2 * j + 1] - monRaw[2 * i + 1]) * t
+        }
+        if monFadeIn > 0 {
+            for f in 0..<n where monFadeIn > 0 {
+                let g = 1 - Float(monFadeIn) / Float(Self.monitorFadeFrames)
+                outMix[2 * f] = monHoldL * (1 - g) + outMix[2 * f] * g
+                outMix[2 * f + 1] = monHoldR * (1 - g) + outMix[2 * f + 1] * g
+                monFadeIn -= 1
+            }
+        }
+        if underrun, monHadInput {
+            // Leergelaufen: die echten Frames enden bei `available`; danach vom letzten echten Wert
+            // auf Stille blenden statt hart auf null, und neu füllen (Startgatter).
+            let lastReal = max(0, Int(Double(available) / max(step, 1e-9)) - 1)
+            let hl = outMix[2 * min(lastReal, n - 1)], hr = outMix[2 * min(lastReal, n - 1) + 1]
+            for f in min(lastReal + 1, n)..<n {
+                let k = f - lastReal
+                let g = k < Self.monitorFadeFrames ? 1 - Float(k) / Float(Self.monitorFadeFrames) : 0
+                outMix[2 * f] = hl * g; outMix[2 * f + 1] = hr * g
+            }
+            monPrimed = false
+        }
+        if n > 0 { monHoldL = outMix[2 * (n - 1)]; monHoldR = outMix[2 * (n - 1) + 1] }
+        monFrac = max(0, end - Double(c))
+        if monFrac >= 1 { monFrac = 0 }
+        monPrevL = monRaw[2 * c]; monPrevR = monRaw[2 * c + 1]
+        monitorCorrA.store(Int(corr * 1e6), ordering: .relaxed)
+        monitorFillA.store(Int(monAverage), ordering: .relaxed)
+    }
+
+    private func renderBlock(host: UInt64, offset: Int, frames n: Int, tpf: Double, tpfActual: Double, sampleRate: Double,
                              l: UnsafeMutablePointer<Float>, r: UnsafeMutablePointer<Float>) {
         if monitorFlag.load(ordering: .relaxed) {
-            readMonitor(n)
+            let inRate = Double(bitPattern: inRateBitsA.load(ordering: .relaxed))
+            readMonitor(n, nominal: inRate > 0 && sampleRate > 0 ? inRate / sampleRate : 1)
             for f in 0..<n { l[f] = outMix[2 * f]; r[f] = outMix[2 * f + 1] }
         } else {
             if monAverage >= 0 { resetMonitorControl() }
@@ -671,9 +934,36 @@ final class AudioLoopCore {
             guard abs(st.sampleRate - sampleRate) < 1 else {
                 rateMismatchA.store(true, ordering: .relaxed); return -1
             }
+            bp = BlockParams(mode: LoopPlayMode.from(index: playModeA.load(ordering: .relaxed)),
+                             units: max(0, trimUnitsA.load(ordering: .relaxed)),
+                             slice: max(1, playSliceA.load(ordering: .relaxed)),
+                             amount: Float(bitPattern: playAmountA.load(ordering: .relaxed)))
+            // Slice-Spur: Stücke nur auf Auslöser der Step-Spuren, Originaltempo (v1.20.32).
+            let mode = bp.mode
+            // Material-, Art- oder Längenwechsel: Stimmen, Körner und Stretcher neu (Codex R2-06).
+            if dsp.enter(material: Self.raw(st), mode: mode, variant: bp.units) {
+                stCursor = -1
+            }
+            if mode == .steps {
+                // Stücklänge in Sechzehnteln des Materials (LR-06), Originaltempo.
+                let sf = Int(st.sixteenthFrames * Double(bp.slice))
+                return dsp.renderTriggered(st, base: offset, frames: n, sliceFrames: sf, l: l, r: r)
+            }
             // Taktlänge weicht ab (Tempo/Taktart): Vorberechnung, falls sie zu dieser Taktlänge
             // passt, sonst Zeitdehnung in Echtzeit.
-            guard let (ratio, barNow) = stretchRatio(st, host: host, sampleRate: sampleRate) else {
+            let stretch = stretchRatio(st, host: host, sampleRate: sampleRate)
+            if tempoOutOfRangeA.load(ordering: .relaxed) != stretchOutOfRange {
+                tempoOutOfRangeA.store(stretchOutOfRange, ordering: .relaxed)
+            }
+            // Zu weit vom Aufnahmetempo (v1.20.35, Stephan: „kackt bei extrem langsamer
+            // Abspielgeschwindigkeit ab“): schweigen statt falsch schnell.
+            if stretchOutOfRange { outLock.reset(); return -1 }
+            if mode == .granular, stretch != nil {
+                if stWasActive { stWasActive = false; stCursor = -1; stretchingA.store(false, ordering: .relaxed) }
+                return renderGranularTimeline(st, host: host, frames: n, tpfActual: tpfActual,
+                                              since: since, until: until, l: l, r: r)
+            }
+            guard let (ratio, barNow) = stretch else {
                 if prerenderedA.load(ordering: .relaxed) { prerenderedA.store(false, ordering: .relaxed) }
                 xfadeDone = -1
                 if stWasActive {
@@ -707,7 +997,31 @@ final class AudioLoopCore {
                              l: UnsafeMutablePointer<Float>, r: UnsafeMutablePointer<Float>) -> Int {
         let raw = Self.raw(st)
         if raw != exactSource { exactSource = raw; outLock.reset() }
-        let bars = st.bars, bf = st.barFrames, total = st.frames
+        let bars = st.bars, bf = st.barFrames
+        // Verkürzung (v1.20.34; feste musikalische Länge ab v1.20.38, Codex R2-03): Länge in
+        // Sechzehnteln des Materials, Ort aus Pulsen seit Sitzungsbeginn modulo dieser Länge.
+        let trimUnits = bp.units
+        let total = playLength(st, units: trimUnits)
+        let trimmed = total < st.frames
+        let mode = bp.mode
+        // Neue Länge oder Abspielart: Lesepunkt frisch ansetzen statt die alte Phase in die neue
+        // Länge zu übernehmen (v1.20.44, Codex R5-05).
+        if total != chaseTotal || mode != chaseMode { chaseTotal = total; chaseMode = mode; outLock.reset() }
+        // Stücklänge in Sechzehnteln des Materials (LR-06; 6/8 hat 12 je Takt).
+        let sliceFrames = max(1, Int(Double(bf) / Double(max(1, st.sixteenthsPerBar)) * Double(bp.slice)))
+        let amount = bp.amount
+        let granularOn = mode == .granular
+        let grainFrames = Int(LoopPlaySettings.grainMs(bp.slice) / 1000 * st.sampleRate)
+        // Verkürzt mit Host-Takt (Codex R3-08): Viertel am Blockanfang und -ende aus HostSync —
+        // stückweise nach den Tempoveröffentlichungen, auch bei Tempowechsel mitten im Takt.
+        // Dazwischen linear (ein Block ≤ maxFrames). Ohne HostSync: Pulsdauer des Taktankers.
+        var beatSpan: (b0: Double, db: Double)?
+        if trimmed, let m = musical {
+            let s0 = m.state(at: host), s1 = m.state(at: host &+ UInt64(Double(n) * tpfActual))
+            if s0.moving, s1.moving, s0.session == s1.session, s0.session != 0, s1.beat >= s0.beat {
+                beatSpan = (s0.beat, s1.beat - s0.beat)
+            }
+        }
         var last = -1
         for f in 0..<n {
             // Host-Zeit dieses Frames nach dem tatsächlichen Gerätetakt (T5).
@@ -716,17 +1030,78 @@ final class AudioLoopCore {
             let a = w.anchor(at: h)
             guard a.isValid else { outLock.reset(); continue }
             let eF = Double(h &- a.host) / tpf
-            guard eF < Double(bf) else { outLock.reset(); continue }
-            let pos = outLock.next(ideal: Double((a.bar % bars) * bf) + eF, total: total).pos
+            let ideal: Double, cycle: Int
+            if trimmed {
+                // Feste musikalische Länge (Stephan 2026-11-22): Pulse seit Sitzungsbeginn
+                // (Taktanker trägt Puls, Pulse je Takt und Pulsdauer seines Taktbeginns, auch über
+                // Taktartwechsel), modulo Länge in Pulsen (96 je Ganze → 6 je Sechzehntel). Der
+                // Abstand im Takt zählt in echten Pulsen, nicht in Materialframes.
+                let barP = max(1, a.barPulses)
+                let cum: Double
+                if let span = beatSpan {
+                    cum = max(0, (span.b0 + span.db * Double(f) / Double(n)) * 24)
+                } else {
+                    let fpp = a.pulseTicks > 0 ? Double(a.pulseTicks) / tpf : Double(bf) / Double(barP)
+                    guard eF < fpp * Double(barP) else { outLock.reset(); continue }
+                    cum = Double(a.pulse >= 0 ? a.pulse : a.bar * barP) + eF / fpp
+                }
+                let lp = Double(trimUnits * 6)
+                cycle = Int(cum / lp)
+                ideal = (cum - Double(cycle) * lp) / lp * Double(total)
+            } else {
+                // Verspäteter Anker: im nächsten Takt fortlaufend weiter (v1.20.44, R5-03).
+                var e = eF, b = a.bar
+                if e >= Double(bf) {
+                    let k = Int(e / Double(bf))
+                    guard k <= 1 else { outLock.reset(); continue }
+                    b &+= k; e -= Double(k * bf)
+                }
+                ideal = Double((b % bars) * bf) + e; cycle = b / max(1, bars)
+            }
+            let chase = outLock.next(ideal: ideal, total: total)
+            let tl = chase.pos
+            // Durchlauf zum Lesepunkt, nicht zur Idealposition: am Umlauf kann einer kurz vor
+            // dem anderen umschlagen (Pingpong, Zufall, R5-05).
+            var cyc = cycle
+            let q4 = Double(total) / 4
+            if ideal < q4, Double(tl) > 3 * q4 { cyc -= 1 } else if ideal > 3 * q4, Double(tl) < q4 { cyc += 1 }
+            // Abspielart: Zeitposition → Leseposition (v1.20.30). Durchlauf aus dem Taktzähler.
+            let m0 = mode == .forward ? (pos: tl, gain: Float(1))
+                : LoopPlayMap.map(pos: tl, total: total, cycle: cyc, mode: mode,
+                                  sliceFrames: sliceFrames, amount: amount, seed: playSeed)
+            // Verkürzt: Naht am Loop-Ende ein-/ausblenden (Material läuft dort meist weiter).
+            let m = trimmed ? (pos: m0.pos, gain: m0.gain * LoopPlayMap.envelope(tl, len: total)) : m0
+            let pos = granularOn ? tl : m.pos, mg = m.gain
+            var (sl, sr): (Float, Float) = granularOn
+                ? dsp.granular(st, tl: tl, total: total, grainFrames: grainFrames, spread: amount, seed: playSeed)
+                : (st.left[pos], st.right[pos])
+            // Bruchteil (Gangabweichung wird gelesen, nicht gesprungen; v1.20.41 vorwärts, v1.20.44
+            // alle Abspielarten, R5-05): Nachbar ist die Leseposition des nächsten Zeitframes. Nur
+            // wenn sie anschließt (±1, auch rückwärts); an Stückgrenzen wird ganzzahlig gelesen.
+            if !granularOn, chase.frac > 0 {
+                let q: Int
+                if mode == .forward {
+                    q = pos + 1 == total ? 0 : pos + 1
+                } else {
+                    let t1 = tl + 1 == total ? 0 : tl + 1
+                    let c1 = t1 == 0 ? cyc + 1 : cyc
+                    let n1 = LoopPlayMap.map(pos: t1, total: total, cycle: c1, mode: mode,
+                                             sliceFrames: sliceFrames, amount: amount, seed: playSeed).pos
+                    q = abs(n1 - pos) == 1 ? n1 : pos
+                }
+                if q != pos { sl += (st.left[q] - sl) * chase.frac; sr += (st.right[q] - sr) * chase.frac }
+            }
             if let x = xfade {                  // Einblenden gegen die ausblendende Echtzeitdehnung
                 guard f >= x.at else { continue }
-                let g = min(1, Float(x.done + f - x.at) / Float(Self.fadeFrames))
-                l[f] += st.left[pos] * g; r[f] += st.right[pos] * g
+                let g = min(1, Float(x.done + f - x.at) / Float(Self.fadeFrames)) * mg
+                l[f] += sl * g; r[f] += sr * g
             } else if exactFade > 0 {           // Übergang aus der Zeitdehnung
-                let g = Float(Self.fadeFrames - exactFade) / Float(Self.fadeFrames); exactFade -= 1
-                l[f] += st.left[pos] * g; r[f] += st.right[pos] * g
+                let g = Float(Self.fadeFrames - exactFade) / Float(Self.fadeFrames) * mg; exactFade -= 1
+                l[f] += sl * g; r[f] += sr * g
+            } else if mg < 1 {
+                l[f] += sl * mg; r[f] += sr * mg
             } else {
-                l[f] += st.left[pos]; r[f] += st.right[pos]
+                l[f] += sl; r[f] += sr
             }
             last = pos
         }
@@ -735,6 +1110,22 @@ final class AudioLoopCore {
         }
         return last
     }
+
+    /// Kürzeste verkürzte Länge (Frames), damit die Nahtblende Platz hat.
+    static let trimMinFrames = 256
+
+    /// Gespielte Länge in Frames dieses Speichers: verkürzt `units` Sechzehntel des Materials
+    /// (gedehnte Vorberechnung: ihre Sechzehntel), sonst alles.
+    @inline(__always)
+    private func playLength(_ st: AudioLoopStorage, units: Int) -> Int {
+        guard units > 0 else { return st.frames }
+        let n = Int((Double(units) * st.sixteenthFrames).rounded())
+        return n >= st.frames ? st.frames : max(Self.trimMinFrames, n)
+    }
+
+    #if DEBUG
+    var _liveGrains: Int { dsp._liveGrains }
+    #endif
 
     @inline(__always)
     private func realtimeStretch(_ st: AudioLoopStorage, ratio: Double, host: UInt64, frames n: Int,
@@ -795,13 +1186,18 @@ final class AudioLoopCore {
     /// Material; nil = samplegenauer Weg (gleiche Länge, Transport steht, kein Stretcher).
     @inline(__always)
     private func stretchRatio(_ st: AudioLoopStorage, host: UInt64, sampleRate: Double) -> (Double, Double)? {
+        stretchOutOfRange = false
         guard let m = musical, stretcher != nil else { return nil }
         let s = m.state(at: host)
         guard s.moving, s.tempo > 0 else { return nil }
-        let barNow = s.quartersPerBar * 60 / s.tempo * sampleRate     // Taktart des Abschnitts (v1.18.23)
+        // Taktart des Abschnitts (v1.18.23); verkürzt (feste Länge, v1.20.38): Taktart des
+        // Materials — gedehnt wird dann nur nach Tempo, nicht nach Taktart.
+        let q = bp.units > 0 ? Double(st.sixteenthsPerBar) / 4 : s.quartersPerBar
+        let barNow = q * 60 / s.tempo * sampleRate
         guard abs(barNow - Double(st.barFrames)) > 0.5 else { return nil }
         let ratio = Double(st.barFrames) / barNow
-        return Self.stretchRatioRange.contains(ratio) ? (ratio, barNow) : nil
+        guard Self.stretchRatioRange.contains(ratio) else { stretchOutOfRange = true; return nil }
+        return (ratio, barNow)
     }
 
     /// Taktlänge in Frames, die eine Vorberechnung für Tempo `bpm` und `quartersPerBar` hat;
@@ -829,7 +1225,7 @@ final class AudioLoopCore {
         defer { AudioLoopStorage.release(bytes: scratch) }
         guard AudioLoopStorage.fits(frames: outFrames),
               let out = AudioLoopStorage(bars: st.bars, sampleRate: st.sampleRate, bpm: st.recordedBPM,
-                                         barFrames: barFrames) else { return nil }
+                                         barFrames: barFrames, sixteenthsPerBar: st.sixteenthsPerBar) else { return nil }
         let inL = UnsafeMutablePointer<Float>.allocate(capacity: st.frames)
         let inR = UnsafeMutablePointer<Float>.allocate(capacity: st.frames)
         let oL = UnsafeMutablePointer<Float>.allocate(capacity: out.frames)
@@ -850,19 +1246,49 @@ final class AudioLoopCore {
     /// Absoluter Takt plus Phase im Takt des Abschnitts (v1.18.23, Codex KT-03) — nicht globale
     /// Viertel geteilt durch die jetzige Taktlänge, das liefe bei wechselnder Taktart falsch.
     @inline(__always)
-    private func materialPosition(_ st: AudioLoopStorage, _ m: HostSync, at h: UInt64) -> Double? {
+    private func materialPosition(_ st: AudioLoopStorage, _ m: HostSync, at h: UInt64) -> (pos: Double, cycle: Int)? {
         let s = m.state(at: h)
         guard s.moving else { return nil }
+        // Verkürzt (v1.20.38): Viertel seit Start → Pulse, modulo feste Länge in Pulsen. Durchlauf
+        // aus derselben Lage und Länge (Codex R3-07), wie in `renderExact`.
+        let units = bp.units
+        let len = playLength(st, units: units)
+        if len < st.frames {
+            let lp = Double(units * 6), pulses = max(0, s.beat * 24)
+            let c = (pulses / lp).rounded(.down)
+            let ph = pulses - c * lp
+            return (min(ph / lp * Double(len), Double(len) - 1e-6), Int(c))
+        }
         let phase = min(1, max(0, (s.beat - s.barStart) / s.quartersPerBar))
         let barIdx = ((s.bar % st.bars) + st.bars) % st.bars
         let p = (Double(barIdx) + phase) * Double(st.barFrames)
-        return min(p, Double(st.frames) - 1e-6)
+        return (min(p, Double(st.frames) - 1e-6), max(0, s.bar) / max(1, st.bars))
     }
 
     /// Kopiert `count` Materialframes ab `start` (mit Umlauf) in den Eingangspuffer.
     @inline(__always)
-    private func gather(_ st: AudioLoopStorage, from start: Int, count: Int) {
-        let total = st.frames
+    private func gather(_ st: AudioLoopStorage, from start0: Int, count: Int) {
+        let total = playLength(st, units: bp.units)
+        let mode = bp.mode
+        // Grenze am Kopierhelfer (zweite Sicherung; der Blockstand verhindert die Ursache).
+        guard total > 0, count > 0 else { return }
+        let start = start0 >= 0 && start0 < total ? start0 : ((start0 % total) + total) % total
+        if mode != .forward && mode != .granular && mode != .steps {
+            // Abspielart auch in der Echtzeitdehnung (v1.20.35, Stephan: Modi „funktionieren
+            // nicht mehr“ — der Loop lief gedehnt): Eingang des Stretchers über dieselbe Abbildung;
+            // Durchlauf aus dem Host-Takt, +1 hinter dem Umlauf.
+            let sf = max(1, Int(st.sixteenthFrames * Double(bp.slice)))
+            let amount = bp.amount
+            for i in 0..<count {
+                let raw = start + i
+                let t = raw % total
+                let c = stCycle + raw / total
+                let m = LoopPlayMap.map(pos: t, total: total, cycle: c, mode: mode, sliceFrames: sf,
+                                        amount: amount, seed: playSeed)
+                stInL[i] = st.left[m.pos] * m.gain; stInR[i] = st.right[m.pos] * m.gain
+            }
+            return
+        }
         var src = start, i = 0
         while i < count {
             let run = min(count - i, total - src)
@@ -871,20 +1297,60 @@ final class AudioLoopCore {
         }
     }
 
+    /// Durchlauf des Stretcher-Cursors (Abspielarten in der Echtzeitdehnung).
+    private var stCycle = 0
+
+    /// Abspielparameter eines Renderblocks (v1.20.39, Codex R3-01): einmal je Block aus den
+    /// Atomics gelesen; alle Helfer verwenden genau diesen Stand. Main kann zwischen zwei Loads
+    /// veröffentlichen — getrennte Loads ergaben sonst z. B. Cursor alter Länge gegen neue Länge.
+    private struct BlockParams {
+        var mode: LoopPlayMode = .forward
+        var units = 0
+        var slice = 1
+        var amount: Float = 0
+    }
+    private var bp = BlockParams()
+
+    /// Granular ohne Stretcher (v1.20.35): Körner lesen das Material im Originaltempo an der
+    /// Stelle, die der Host-Takt vorgibt — Granular dehnt von selbst.
+    private func renderGranularTimeline(_ st: AudioLoopStorage, host: UInt64, frames n: Int, tpfActual: Double,
+                                        since: UInt64, until: UInt64,
+                                        l: UnsafeMutablePointer<Float>, r: UnsafeMutablePointer<Float>) -> Int {
+        guard let m = musical else { return -1 }
+        let total = playLength(st, units: bp.units)
+        let end = host &+ UInt64(Double(n) * tpfActual)
+        guard total > 0, end > since, host < until,
+              let q0 = materialPosition(st, m, at: host), let q1 = materialPosition(st, m, at: end) else { return -1 }
+        let p0 = q0.pos
+        var d = q1.pos - p0
+        if d < 0 { d += Double(total) }
+        let amount = bp.amount
+        let gf = Int(LoopPlaySettings.grainMs(bp.slice) / 1000 * st.sampleRate)
+        for f in 0..<n {
+            let h = host &+ UInt64(Double(f) * tpfActual)
+            guard h >= since, h < until else { continue }
+            let tl = Int(p0 + d * Double(f) / Double(n)) % total
+            let (sl, sr) = dsp.granular(st, tl: tl, total: total, grainFrames: gf, spread: amount, seed: playSeed)
+            l[f] += sl; r[f] += sr
+        }
+        return Int(p0)
+    }
+
     /// Ein Block über den Stretcher. Rückgabe: Materialposition am Blockbeginn (Anzeige).
     private func renderStretched(_ st: AudioLoopStorage, ratio: Double, host: UInt64, frames n: Int,
                                  tpfActual: Double, since: UInt64, until: UInt64,
                                  fadeOutAt: Int = .max, fadeOutDone: Int = 0,
                                  l: UnsafeMutablePointer<Float>, r: UnsafeMutablePointer<Float>) -> Int {
         guard let m = musical, let s = stretcher else { return -1 }
-        let total = st.frames
+        let total = playLength(st, units: bp.units)
         let end = host &+ UInt64(Double(n) * tpfActual)
         // Spur stumm bzw. außerhalb ihres Fensters: still, beim Wiedereinsetzen neu aufsetzen.
         guard end > since, host < until, total > 0 else { stCursor = -1; stWasActive = false; return -1 }
-        guard let p0 = materialPosition(st, m, at: host),
-              let p1 = materialPosition(st, m, at: end) else {
+        guard let q0 = materialPosition(st, m, at: host),
+              let q1 = materialPosition(st, m, at: end) else {
             stCursor = -1; stWasActive = false; return -1
         }
+        let p0 = q0.pos, p1 = q1.pos
         // Ausgabe zur Zeit t zeigt das Material bei Cursor(t) − Latenz (gemessen, v1.18.13).
         let latency = Double(fof_stretch_input_latency(s)) + Double(fof_stretch_output_latency(s)) * ratio
         let totalD = Double(total)
@@ -904,8 +1370,10 @@ final class AudioLoopCore {
             // Neu aufsetzen (Start, Sprung, neues Material): die Ausgabe beginnt bei p0.
             let len = min(Int(fof_stretch_output_seek_length(s, ratio)), maxFeed)
             let start = min(total - 1, Int(p0))
+            stCycle = q0.cycle
             gather(st, from: start, count: len)
             fof_stretch_output_seek(s, stInPtrs, Int32(len))
+            stCycle += (start + len) / total        // Seek über die Loopgrenze (Codex R2-05)
             stCursor = (start + len) % total
             stretchSeeksA.wrappingIncrement(ordering: .relaxed)
             stFade = Self.fadeFrames
@@ -913,6 +1381,7 @@ final class AudioLoopCore {
         }
         gather(st, from: stCursor, count: k)
         fof_stretch_process(s, stInPtrs, Int32(k), stOutPtrs, Int32(n))
+        stCycle += (stCursor + k) / total
         stCursor = (stCursor + k) % total
         for f in 0..<n {
             let h = host &+ UInt64(Double(f) * tpfActual)
@@ -935,13 +1404,21 @@ final class AudioLoopCore {
     /// Nimmt einen Eingangsblock entgegen (`channels` = Kanalzeiger des Geräts, nicht
     /// verschachtelt, beliebige Länge). `host` = Host-Zeit des ersten Frames. RT-sicher.
     func consumeInput(host: UInt64, frames: Int, sampleRate: Double, rateScalar: Double = 1,
+                      discontinuity: Bool = false,
                       channels: UnsafeMutablePointer<UnsafeMutablePointer<Float>?>, channelCount: Int) {
+        // Geräteuhr setzt neu an (v1.20.44, R5-02): nicht über die Lücke interpolieren.
+        if discontinuity { recPrevX = -1; inClockResetsA.wrappingIncrement(ordering: .relaxed) }
         let occ = occupancy.load(ordering: .acquiring)
         if occ != seenOccupancyIn {
             seenOccupancyIn = occ
-            rtState = .idle; lastBar = -1; gate.reset(); inLock.reset()
+            rtState = .idle; lastBar = -1; gate.reset(); recPrevX = -1
         }
         inTicksPerFrame = Self.ticksPerFrame(max(sampleRate, 1), rateScalar: rateScalar)
+        inFramesA.wrappingIncrement(by: frames, ordering: .relaxed)
+        if frames > inMaxBlockA.load(ordering: .relaxed) { inMaxBlockA.store(frames, ordering: .relaxed) }
+        if inRateBitsA.load(ordering: .relaxed) != sampleRate.bitPattern {
+            inRateBitsA.store(sampleRate.bitPattern, ordering: .relaxed)
+        }
         let tpf = inTicksPerFrame
         if probeStateA.load(ordering: .acquiring) == 2 {
             detectProbe(host: host, frames: frames, tpf: tpf, channels: channels, channelCount: channelCount)
@@ -1027,93 +1504,195 @@ final class AudioLoopCore {
 
     private func record(_ st: AudioLoopStorage, host: UInt64, frames n: Int, sampleRate: Double) {
         guard abs(sampleRate - st.sampleRate) < 1 else {
-            rateMismatchA.store(true, ordering: .relaxed); rtState = .idle; return
+            // Abweichende Eingangsrate: ein laufender Take endet als Schritt (R9-02), sonst aus.
+            rateMismatchA.store(true, ordering: .relaxed)
+            if rtState == .recording || rtState == .finishing { finishRecording() } else { rtState = .idle }
+            return
         }
         let tpf = Self.hostTicksPerSecond / sampleRate        // Materialraster (nominal)
         let tpfActual = inTicksPerFrame > 0 ? inTicksPerFrame : tpf   // Gerätetakt (T5)
         let lat = latencyTicks.load(ordering: .relaxed)
         let w = barClock.window()
         let blockStart = UInt64(max(0, Int64(bitPattern: host) - Int64(lat)))
+        if w.unstable { recPrevX = -1; return }            // Sitzungswechsel im Gange (R9-02)
         if w.isStopped(at: blockStart) {
             // Transport steht (oder Sitzungsende erreicht): laufende Aufnahme endet hier.
             if rtState == .recording || rtState == .finishing { finishRecording() }
-            lastBar = -1; inLock.reset()
+            lastBar = -1; recPrevX = -1
             return
+        }
+        // Ein Take gehört zu seiner Transportsitzung (v1.20.49, Codex R8-05): neue Sitzung →
+        // der alte Take endet, bevor ein Frame der neuen geschrieben wird.
+        if rtState == .recording || rtState == .finishing, w.session != recSession {
+            finishRecording(); recAbortsA.wrappingIncrement(ordering: .relaxed)
         }
         let bars = st.bars, bf = st.barFrames, total = st.frames, cf = AudioLoopStorage.chunkFrames
         // Vor jedem möglichen Schreiben sichtbar machen (Vorberechnung liest nebenher, R15-04).
         writeBeginsA.wrappingIncrement(ordering: .sequentiallyConsistent)
         // Kopierbudget je Block: so viele Abschnitte, wie ein zusammenhängender Block berühren
         // kann, plus Reserve für einen Takt-/Loopsprung. Darüber wird ausgelassen, nicht kopiert.
-        var copyBudget = n / cf + 3
-        var wrote = false
-        for f in 0..<n {
+        // Kopier- und Schreibarbeit je Block begrenzt (Codex R5-07): im Regelfall ≈ eine Position
+        // je Frame. Als Wert durchgereicht statt von lokalen Funktionen eingefangen (keine Boxen).
+        var wb = RecordBudget(copy: n / cf + 3, write: 2 * n + Self.recordJumpFrames)
+        // Schreiben nach Loop-Positionen (v1.20.41/44, „wie Logic“): jede ganze Position zwischen
+        // der Lage des vorigen und dieses Eingangsframes bekommt genau einen Wert, linear aus den
+        // beiden Eingangssamples gerechnet. Gangabweichung des Geräts ist so eine minimale
+        // Umrechnung statt verdoppelter/ausgelassener Frames; ein echter Sprung (Aussetzer,
+        // Fenster, Neuaufsetzen der Geräteuhr) setzt neu an und blendet ein.
+        //
+        // Durchlaufgrenze (v1.20.44, Codex R5-01): Positionen vor dem Taktbeginn gehören noch zum
+        // alten Durchlauf (dessen Undo-Epoche und Ausblenden), erst danach wechselt der Zustand
+        // (neuer Durchlauf, Ende, Beginn) und die Positionen ab dem Taktbeginn folgen.
+        frames: for f in 0..<n {
             let hRaw = Int64(bitPattern: host &+ UInt64(Double(f) * tpfActual)) - Int64(lat)
             guard hRaw > 0 else { continue }
             let h = UInt64(hRaw)
             let a = w.anchor(at: h)
-            guard a.isValid else { inLock.reset(); continue }
-            let crossed = lastBar >= 0 && a.bar != lastBar
-            lastBar = a.bar
-            let eF = Double(h &- a.host) / tpf
-            guard eF < Double(bf) else { inLock.reset(); continue }
-            // Fortlaufender Index mit Hysterese (T5): Drift wird als einzelner Schritt
-            // ausgeglichen — ein wiederholter Index wird nicht doppelt addiert, ein
-            // übersprungener mit demselben Sample gefüllt.
-            let step = inLock.next(ideal: Double((a.bar % bars) * bf) + eF, total: total)
-            let pos = step.pos
+            guard a.isValid else { recPrevX = -1; recGapFramesA.wrappingIncrement(ordering: .relaxed); continue }
+            // Hinter dem Materialtakt, ohne dass der nächste Anker schon da ist (verspäteter Tick,
+            // abweichende Taktlänge): fortlaufend im nächsten Takt weiterrechnen statt auslassen
+            // (v1.20.44, Codex R5-03). Kommt der Anker, gleicht die Interpolation den Rest aus.
+            var eF = Double(h &- a.host) / tpf
+            var bar = a.bar
+            // Ankerabweichung aus echten Hostzeiten aufeinanderfolgender Anker (Diagnose R6-04).
+            if a.bar != recAnchorBar {
+                if recAnchorBar >= 0, a.bar == recAnchorBar &+ 1, a.host > recAnchorHost {
+                    let dev = Int(abs(Double(a.host - recAnchorHost) / tpf - Double(bf)).rounded())
+                    if dev > recBarJumpMaxA.load(ordering: .relaxed) { recBarJumpMaxA.store(dev, ordering: .relaxed) }
+                }
+                recAnchorBar = a.bar; recAnchorHost = a.host
+            }
+            if eF >= Double(bf) {
+                let k = Int(eF / Double(bf))
+                guard k <= 1 else {
+                    // Mehr als ein Takt ohne neuen Anker (Taktmarken fehlen): eine laufende
+                    // Aufnahme endet hier sauber, statt unbegrenzt zu warten (v1.20.47, R7-06).
+                    if rtState == .recording || rtState == .finishing {
+                        finishRecording(); recAbortsA.wrappingIncrement(ordering: .relaxed); break frames
+                    }
+                    recPrevX = -1; recGapFramesA.wrappingIncrement(ordering: .relaxed); continue
+                }
+                // Zustandswechsel (Beginn, Durchlauf, Ende) nur am veröffentlichten Anker
+                // (v1.20.46, Codex R6-04): liegt die Fortrechnung schon im nächsten Takt und wäre
+                // dort ein Wechsel fällig, warten — nichts schreiben, Bezug behalten.
+                if rtState == .armed || (bar &+ k) % bars == 0 {
+                    recHeldFramesA.wrappingIncrement(ordering: .relaxed); continue
+                }
+                bar &+= k; eF -= Double(k * bf)
+            }
+            let prevBar = lastBar
+            let crossed = lastBar >= 0 && bar != lastBar
+            // Rücksprung des Takts (neue Sitzung, Neuverankerung): laufende Aufnahme endet.
+            if crossed, bar < prevBar, rtState == .recording || rtState == .finishing {
+                finishRecording(); recAbortsA.wrappingIncrement(ordering: .relaxed); break frames
+            }
+            // Loopgrenze auch dann, wenn ein Anker übersprungen wurde (Takt 3 → 5 bei 4 Takten).
+            let passCrossed = crossed && bar / bars != prevBar / bars
+            lastBar = bar
+            // Absolute Lage in Materialframes (Takt im Loop × Taktlänge + Abstand).
+            let x = Double((bar % bars) * bf) + eF
+            let cl = inL[f], cr = inR[f]
+            if rtState == .idle { break frames }
+            // Lage relativ zum vorigen Frame, über das Loopende hinweg fortlaufend.
+            var d = recPrevX < 0 ? -1 : x - recPrevX
+            if d < -Double(total) / 2 { d += Double(total) }
+            let valid = recPrevX >= 0 && d > 0 && d < Double(Self.recordJumpFrames)
+            let x0 = recPrevX, xu = recPrevX + d
+            let first = valid ? Int(x0.rounded(.down)) + 1 : 0
+            let last = valid ? Int(xu.rounded(.down)) : -1
+            // Taktbeginn in derselben fortlaufenden Lage (nur bei Taktwechsel).
+            let barStart = crossed ? Int((xu - eF).rounded(.up)) : Int.max
+            // 1. Rest des laufenden Durchlaufs (vor dem Taktbeginn).
+            if valid, rtState == .recording || rtState == .finishing {
+                recSpan(st, first, min(last, barStart - 1), x0, d, recPrevL, recPrevR, cl, cr, &wb)
+            }
+            // 2. Zustandswechsel am Taktbeginn.
+            var startsHere = false
             switch rtState {
             case .idle:
-                return
+                break frames
             case .armed:
-                guard crossed else { continue }                // Beginn auf der nächsten Taktgrenze
-                rtState = .recording; fadeCount = 0
-                undoAvailableA.store(false, ordering: .releasing)   // die Undo-Kopie wird jetzt überschrieben
-                beginPass()
+                if crossed {                                        // Beginn auf der Taktgrenze
+                    rtState = .recording; fadeCount = 0
+                    undoAvailableA.store(false, ordering: .releasing)   // die Undo-Kopie wird jetzt überschrieben
+                    recSession = w.session; takeWrote = false
+                    beginPass()
+                    startsHere = true
+                }
             case .recording, .finishing:
-                if crossed, a.bar % bars == 0 {                 // Loop beginnt von vorn
-                    if rtState == .finishing { finishRecording(); return }
+                if passCrossed {                                    // Loop beginnt von vorn
+                    if rtState == .finishing { finishRecording(); break frames }
                     beginPass()
                 }
             }
-            // Undo-Kopie: Abschnitt vor dem ersten Schreiben in diesem Durchlauf sichern.
-            let chunk = pos / cf
-            if st.chunkPass(chunk) != passEpoch {
-                guard copyBudget > 0 else {
-                    skippedFramesA.wrappingIncrement(ordering: .relaxed); continue
-                }
-                copyBudget -= 1
-                let a0 = chunk * cf
-                let range = a0..<min(total, a0 + cf)
-                st.undoLeft.copy(from: st.left, range: range)
-                st.undoRight.copy(from: st.right, range: range)
-                st.setChunkPass(chunk, passEpoch)
-            }
-            if step.kind == .repeated { continue }             // Index schon beschrieben
-            var g: Float = 1
-            if fadeCount < Self.fadeFrames { g = Float(fadeCount) / Float(Self.fadeFrames); fadeCount += 1 }
-            if rtState == .finishing {
-                let toEnd = total - pos
-                if toEnd < Self.fadeFrames { g *= Float(toEnd) / Float(Self.fadeFrames) }
-            }
-            st.left[pos] += inL[f] * g
-            st.right[pos] += inR[f] * g
-            if step.kind == .skipped {
-                let gap = pos == 0 ? total - 1 : pos - 1
-                if st.chunkPass(gap / cf) == passEpoch {          // nur gesicherte Abschnitte
-                    st.left[gap] += inL[f] * g
-                    st.right[gap] += inR[f] * g
+            // 3. Ab dem Taktbeginn (bzw. ohne Taktwechsel nichts mehr) im neuen Zustand.
+            if rtState == .recording || rtState == .finishing {
+                if valid {
+                    if crossed { recSpan(st, max(first, barStart), last, x0, d, recPrevL, recPrevR, cl, cr, &wb) }
+                } else if recPrevX >= 0 && d > -Double(Self.recordJumpFrames) && d <= 0 {
+                    // Rückschritt (Zittern < 1 Frame, oder ein Taktanker kam einige Frames später
+                    // als die fortlaufende Lage): nichts schreiben, Lage halten, bis der Eingang sie
+                    // wieder überholt — kein Doppeln, keine Lücke, kein Einblenden (v1.20.44, R5-03).
+                    if d <= -1 { recHeldFramesA.wrappingIncrement(ordering: .relaxed) }
+                } else {
+                    // Neu ansetzen (Beginn ohne Vorgänger, Sprung): diese Position, einblenden.
+                    if recPrevX >= 0, !startsHere { recResyncsA.wrappingIncrement(ordering: .relaxed); fadeCount = 0 }
+                    recPut(st, Int(x.rounded(.down)), cl, cr, &wb)
                 }
             }
-            wrote = true
+            // Lage und Sample nur gemeinsam fortschreiben: beim Halten bleibt das Paar des
+            // letzten geschriebenen Frames stehen (Codex R6-04).
+            if valid || recPrevX < 0 || d <= -Double(Self.recordJumpFrames) || d >= Double(Self.recordJumpFrames) {
+                recPrevX = x; recPrevL = cl; recPrevR = cr
+            }
         }
-        if inLock.slips != 0 {
-            driftSlipsA.wrappingIncrement(by: inLock.slips, ordering: .relaxed); inLock.slips = 0
-        }
-        if wrote {
-            passWrote = true
+        if wb.wrote {
             if !hasMaterialA.load(ordering: .relaxed) { hasMaterialA.store(true, ordering: .relaxed) }
             materialSerial.wrappingIncrement(ordering: .relaxed)
+        }
+    }
+
+    struct RecordBudget { var copy: Int; var write: Int; var wrote = false }
+
+    /// Eine Loop-Position schreiben: Undo-Abschnitt sichern (Epoche des laufenden Durchlaufs),
+    /// Ein-/Ausblenden, addieren. Eingangs-Render.
+    @inline(__always)
+    private func recPut(_ st: AudioLoopStorage, _ p: Int, _ vl: Float, _ vr: Float, _ b: inout RecordBudget) {
+        guard b.write > 0 else { skippedFramesA.wrappingIncrement(ordering: .relaxed); return }
+        b.write -= 1
+        let total = st.frames, cf = AudioLoopStorage.chunkFrames
+        let pos = ((p % total) + total) % total
+        let chunk = pos / cf
+        if st.chunkPass(chunk) != passEpoch {
+            guard b.copy > 0 else { skippedFramesA.wrappingIncrement(ordering: .relaxed); return }
+            b.copy -= 1
+            let a0 = chunk * cf
+            let range = a0..<min(total, a0 + cf)
+            st.undoLeft.copy(from: st.left, range: range)
+            st.undoRight.copy(from: st.right, range: range)
+            st.setChunkPass(chunk, passEpoch)
+        }
+        var g: Float = 1
+        if fadeCount < Self.fadeFrames { g = Float(fadeCount) / Float(Self.fadeFrames); fadeCount += 1 }
+        if rtState == .finishing {
+            let toEnd = total - pos
+            if toEnd < Self.fadeFrames { g *= Float(toEnd) / Float(Self.fadeFrames) }
+        }
+        st.left[pos] += vl * g
+        st.right[pos] += vr * g
+        passWrote = true; takeWrote = true; b.wrote = true
+    }
+
+    /// Ganze Positionen a…b, linear zwischen (x0; l0,r0) und (x0+dx; l1,r1).
+    @inline(__always)
+    private func recSpan(_ st: AudioLoopStorage, _ a: Int, _ b: Int, _ x0: Double, _ dx: Double,
+                         _ l0: Float, _ r0: Float, _ l1: Float, _ r1: Float, _ w: inout RecordBudget) {
+        guard a <= b else { return }
+        var p = a
+        while p <= b {
+            let t = Float((Double(p) - x0) / dx)
+            recPut(st, p, l0 + (l1 - l0) * t, r0 + (r1 - r0) * t, &w)
+            p += 1
         }
     }
 
@@ -1126,11 +1705,14 @@ final class AudioLoopCore {
     private func finishRecording() {
         undoPassA.store(passEpoch, ordering: .relaxed)
         undoAvailableA.store(passWrote, ordering: .releasing)
+        // Take-Beleg nach dem ganzen Take, nicht nur dem letzten Durchlauf (Codex R8-05).
+        if takeWrote { takeSerialA.wrappingIncrement(ordering: .releasing) }
+        takeWrote = false
         // Wunsch zurücksetzen: sonst würde der nächste Block sofort wieder scharf schalten.
         recordRequested.store(false, ordering: .releasing)
         rtState = .idle
         lastBar = -1
-        inLock.reset()
+        recPrevX = -1
     }
 
     #if DEBUG
@@ -1147,41 +1729,44 @@ final class AudioLoopCore {
     #endif
 }
 
-// MARK: - LockedIndex (v1.15.2, Codex T5)
+// MARK: - ChaseIndex (v1.20.41, „wie Logic“)
 
-/// Fortlaufender Materialindex, der der Host-Zeit mit Hysterese folgt. Normal: +1 je Frame.
-/// Weicht die aus der Host-Zeit gerechnete Idealposition um mindestens einen Frame ab
-/// (Gerätequarz ≠ Hostuhr), macht der Index genau einen Ausgleichsschritt: einen Frame
-/// überspringen oder wiederholen. Größere Sprünge (neuer Anker, Lücke) setzen neu auf.
-/// Das Totband von ±1 Frame verhindert Hin-und-her-Springen durch Zeitstempel-Jitter.
-struct LockedIndex {
-    enum Kind { case normal, skipped, repeated, resync }
-    private(set) var pos = -1
-    /// Ausgleichsschritte seit dem letzten Abholen.
+/// Wiedergabeposition, die der Idealposition aus der Hostzeit weich folgt. Liegt die Abweichung
+/// innerhalb eines Frames, läuft sie ganzzahlig (+1 je Frame, samplegenau). Darüber hinaus
+/// gleicht sie mit leicht veränderter Lesegeschwindigkeit aus (höchstens 0,1 %, Bruchteil wird
+/// interpoliert) statt einen Frame zu springen oder zu wiederholen. Nur echte Sprünge (neuer
+/// Anker, Fenster) setzen neu an.
+struct ChaseIndex {
+    private var p: Double = -1
+    /// Neuansätze seit dem letzten Abholen (Diagnose).
     var slips = 0
+    static let timeConstant: Double = 1000
+    /// Höchstens 0,1 % schneller/langsamer (≈ 1,7 Cent) beim Aufholen; im Betrieb nur die
+    /// tatsächliche Gangabweichung des Geräts (typisch 0,002–0,01 %).
+    static let maxStep: Double = 0.001
+    static let jumpFrames = 192
 
-    mutating func reset() { pos = -1 }
+    mutating func reset() { p = -1 }
 
     @inline(__always)
-    mutating func next(ideal: Double, total: Int) -> (pos: Int, kind: Kind) {
-        guard total > 0 else { return (0, .resync) }
-        let floorIdeal = Int(ideal) % total
-        guard pos >= 0 else { pos = floorIdeal; return (pos, .resync) }
-        let candidate = pos + 1 == total ? 0 : pos + 1
-        var d = ideal - Double(candidate)
-        let half = Double(total) / 2
-        if d >= half { d -= Double(total) } else if d < -half { d += Double(total) }
-        if d >= 1 && d < 2 {
-            pos = candidate + 1 == total ? 0 : candidate + 1
+    mutating func next(ideal: Double, total: Int) -> (pos: Int, frac: Float) {
+        guard total > 0 else { return (0, 0) }
+        let t = Double(total)
+        func wrap(_ x: Double) -> Double { let m = x.truncatingRemainder(dividingBy: t); return m < 0 ? m + t : m }
+        guard p >= 0 else { p = wrap(ideal.rounded(.down)); return (Int(p), 0) }
+        var c = p + 1
+        if c >= t { c -= t }
+        var d = ideal - c
+        if d >= t / 2 { d -= t } else if d < -t / 2 { d += t }
+        let limit = Double(min(Self.jumpFrames, max(2, total / 4)))
+        if abs(d) >= limit {
             slips += 1
-            return (pos, .skipped)
+            p = wrap(ideal.rounded(.down)); return (Int(p), 0)
         }
-        if d < -1 && d >= -2 {
-            slips += 1
-            return (pos, .repeated)                    // Index bleibt
-        }
-        if d >= 2 || d < -2 { pos = floorIdeal; return (pos, .resync) }
-        pos = candidate
-        return (pos, .normal)
+        if d >= 1 { c += min(Self.maxStep, (d - 1) / Self.timeConstant + 1e-6) }
+        else if d < 0 { c -= min(Self.maxStep, -d / Self.timeConstant + 1e-6) }
+        p = wrap(c)
+        let i = min(total - 1, Int(p))
+        return (i, Float(p - Double(i)))
     }
 }

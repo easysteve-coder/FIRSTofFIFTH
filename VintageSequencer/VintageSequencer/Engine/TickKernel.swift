@@ -10,8 +10,8 @@ import Atomics
 // `SequencerEngine`; Verhalten unverändert.
 //
 // Eigentum: alles mit `rt`-Präfix und der PRNG gehört dem Inhaber des Tick-Zutritts
-// (`enterTick`/`exitTick`). Main liest nur die Atomics und schreibt nur die Transport-
-// Spiegel (`isPlayingRT`, `clockIsInternal`, `midiStartPending`). Die Abhängigkeiten sind
+// (`enterTick`/`exitTick`). Main liest nur die Atomics; den Transport besitzt der gepackte
+// Wert `transport` (v1.20.0, `TransportCore`), dazu `midiStartPending`. Die Abhängigkeiten sind
 // unveränderliche Referenzen, in `init` (Main) übergeben; `displaySignal` setzt Main einmal,
 // bevor der erste Tick laufen kann. Keine Allokation, kein Lock nach init.
 
@@ -22,6 +22,8 @@ struct TickOutputs {
     /// Warteschlangen der Effekte (v1.17.1), erreicht über `ParameterTarget.queue`.
     let effectQueues: UnsafeMutablePointer<Unmanaged<AUEventQueue>>
     let loopCores: UnsafeMutablePointer<Unmanaged<AudioLoopCore>>
+    /// Freeze-Kerne je Kanal-Slot (v1.20.113): Schleifenbeginn eingefrorener Kanäle.
+    let freezeCores: UnsafeMutablePointer<Unmanaged<FreezeCore>>
     let barClock: BarClock
     /// Host-Takt der Plug-ins (v1.17.2): Anker je Puls.
     let hostSync: HostSync
@@ -62,10 +64,43 @@ final class TickKernel {
     /// Ticks, gleich ob er vom internen Clock-Thread oder vom MIDI-Read-Thread kommt.
     /// stop() wartet auf false, bevor es Snapshot-Box oder Notenbuch anfasst.
     let activeTick       = ManagedAtomic<Bool>(false)
-    /// Spiegel von isPlaying (Dekker-Partner von `activeTick`).
-    let isPlayingRT      = ManagedAtomic<Bool>(false)
-    /// Spiegel von (clockMode == .internal).
-    let clockIsInternal  = ManagedAtomic<Bool>(true)
+    /// Transportbesitz (v1.20.0, `TransportCore`/`TransportWord`): Phase, Quelle, Folgestart,
+    /// Aktivierung, Sitzung in einem Wert. Jeder Transportbefehl ist ein CAS darauf (MIDI-Thread
+    /// und Main); der Tick-Zutritt liest ihn nach `activeTick` (Dekker-Partner, seq_cst).
+    let transport        = ManagedAtomic<UInt64>(TransportWord().packed)
+    @inline(__always) func word() -> TransportWord {
+        TransportWord(packed: transport.load(ordering: .sequentiallyConsistent))
+    }
+    /// Größte Zahl verlorener CAS eines einzelnen Befehls (Diagnose, Codex TP5-04).
+    let maxTransportRetries = ManagedAtomic<Int>(0)
+    /// Laden → entscheiden → CAS; bei Verlust mit dem gelesenen Wert neu entscheiden. nil aus
+    /// `decide` = keine Wirkung (linearisiert am Laden). Liefert (vorher, nachher) des eigenen
+    /// erfolgreichen Übergangs. RT-sicher: keine Allokation, kein Warten auf eine Phase.
+    @inline(__always)
+    func transition(_ decide: (TransportWord) -> TransportWord?) -> (TransportWord, TransportWord)? {
+        var raw = transport.load(ordering: .sequentiallyConsistent)
+        var retries = 0
+        while true {
+            let w = TransportWord(packed: raw)
+            guard let n = decide(w) else { noteRetries(retries); return nil }
+            let r = transport.compareExchange(expected: raw, desired: n.packed, ordering: .sequentiallyConsistent)
+            if r.exchanged { noteRetries(retries); return (w, n) }
+            raw = r.original; retries += 1
+        }
+    }
+    /// Atomares Maximum (Codex TI-03): der Wert sinkt nie; die Schleife läuft nur, solange ein
+    /// anderer gleichzeitig einen kleineren Wert gesetzt hat.
+    @inline(__always) private func noteRetries(_ n: Int) {
+        var cur = maxTransportRetries.load(ordering: .relaxed)
+        while n > cur {
+            let r = maxTransportRetries.compareExchange(expected: cur, desired: n, ordering: .relaxed)
+            if r.exchanged { return }
+            cur = r.original
+        }
+    }
+    #if DEBUG
+    func _noteRetries(_ n: Int) { noteRetries(n) }
+    #endif
     /// 0xFA mit dem ersten 0xF8 senden (Arch-Slice-16b): Main setzt, `clockTick` konsumiert.
     let midiStartPending = ManagedAtomic<Bool>(false)
 
@@ -124,7 +159,22 @@ final class TickKernel {
     let rtSongEndHost = ManagedAtomic<UInt64>(0)
     /// Geclampte Note/CC-Timestamps bzw. verschobene 0xF8 — kumulativ, diagnostisch.
     let clampCountNotes = ManagedAtomic<Int>(0)
+    /// Gesamtbudget je Tick (R29-10): Noten aller MIDI-Spuren auf einem Puls, darüber verworfen
+    /// (kumulativ gezählt, Main meldet). Hält Tickdauer und Zustellung je Puls fest begrenzt.
+    static let maxMIDINotesPerTick = 1024
+    let tickBudgetDropped = ManagedAtomic<Int>(0)
+    /// MIDI-Aufnahme (v1.20.93): Runtime-Slot der aufnehmenden MIDI-Spur (Main schreibt, −1 =
+    /// keine) und Hostzeit, zu der ihre Schleife (rechnerisch) begonnen hat — vom Tick bei jedem
+    /// Puls dieser Spur aus dem geplanten Klangzeitpunkt zurückgerechnet. Main ordnet damit
+    /// gespielte Noten in die Schleife ein (`MIDIRecorder`).
+    /// Aufnehmende MIDI-Spur: Bindung und Abschnitt von Main, Anker vom Tick (`MIDIRecordLink`).
+    let midiRecordLink = MIDIRecordLink()
+    /// Laufende Nummer jedes versuchten Pulseintrags (auch verworfener): Lücken sind sichtbar.
+    private var rtRecordSeq: UInt64 = 0
     let clampCountClock = ManagedAtomic<Int>(0)
+    /// Beleg einer vom Tick tatsächlich ausgegebenen eigenen 0xFA (INT): Bit 32 gesetzt + Sitzung.
+    /// Main verbraucht ihn im Abschluss nach bewiesener Quieszenz (Codex TIR4-01).
+    let rtOwnStart = ManagedAtomic<UInt64>(0)
     /// Zeitpunkt des letzten externen Ticks (Off-Wächter).
     let lastExtTickHost = ManagedAtomic<UInt64>(0)
 
@@ -151,21 +201,33 @@ final class TickKernel {
     //     Reader-Annahme des Hazard-Protokolls durch (S02) — auch wenn sich ein verspäteter
     //     Clock-Thread-Tick und ein externer Puls überlappen sollten. Der Verlierer verwirft
     //     seinen Tick (gezählt), er wartet nie.
-    //   - Danach `isPlayingRT` prüfen. Mit stop() bildet das ein Dekker-Paar
-    //     (Tick: store activeTick → load isPlayingRT; stop: store isPlayingRT → load
-    //     activeTick; alle vier seq_cst): entweder sieht der Tick das Stop und kehrt um,
-    //     oder stop() sieht den laufenden Tick und wartet. Ein Tick, der „zwischen Guard
-    //     und Eintritt" hängen bleibt (Befund B2), kann nicht mehr entstehen.
+    //   - Danach den Transportwert prüfen (v1.20.0): Phase `running`, passende Quelle und das
+    //     bei der Erfassung gültige Aktivierungstoken (INT: von ClockSource durchgereicht, EXT:
+    //     beim Empfang gelesen). Mit dem Stopp-CAS bildet das ein Dekker-Paar (Tick: CAS
+    //     activeTick → load transport; Main: CAS transport → load activeTick; alle seq_cst):
+    //     entweder sieht der Tick den Stopp und kehrt um, oder Main sieht den laufenden Tick
+    //     und wartet. Ein vor einem Neustart oder Quellenwechsel erfasster Puls trägt ein altes
+    //     Token und wird abgewiesen, auch nach Rückkehr zur gleichen Quelle.
     let rejectedTicks = ManagedAtomic<Int>(0)
 
+    enum Entry { case int(UInt32), ext(UInt32), watchdog }
+
     @inline(__always)
-    func enterTick() -> Bool {
+    func enterTick(_ entry: Entry) -> Bool {
         guard activeTick.compareExchange(expected: false, desired: true,
                                          ordering: .sequentiallyConsistent).exchanged else {
             rejectedTicks.store(rejectedTicks.load(ordering: .relaxed) &+ 1, ordering: .relaxed)
             return false
         }
-        guard isPlayingRT.load(ordering: .sequentiallyConsistent) else {
+        let w = word()
+        let ok: Bool
+        switch entry {
+        case .int(let t): ok = TransportCore.tickAllowed(w, source: .int, activation: t)
+        case .ext(let t): ok = TransportCore.tickAllowed(w, source: .ext, activation: t)
+        // Off-Wächter: spielt keine Steps, nur fällige Offs der laufenden EXT-Wiedergabe.
+        case .watchdog:   ok = w.phase == .running && w.source == .ext
+        }
+        guard ok else {
             activeTick.store(false, ordering: .sequentiallyConsistent)
             return false
         }
@@ -177,9 +239,22 @@ final class TickKernel {
         activeTick.store(false, ordering: .sequentiallyConsistent)
     }
 
-    /// Externer Clock-Puls (MIDI-Read-Thread). Im EXT-Modus erzeugen wir keine ausgehende Clock.
-    func tick(scheduledAt: MIDITimeStamp) {
-        guard enterTick() else { return }
+    #if DEBUG
+    /// Tests: ein Puls unter der aktuellen Quelle und Aktivierung (wie ein fristgerechter Tick
+    /// des gerade gültigen Taktgebers), ohne 0xF8-Ausgabe.
+    func _tickUnderCurrentSource(scheduledAt: MIDITimeStamp) {
+        let w = word()
+        guard enterTick(w.source == .ext ? .ext(w.activation) : .int(w.activation)) else { return }
+        defer { exitTick() }
+        if w.source == .ext { lastExtTickHost.store(mach_absolute_time(), ordering: .relaxed) }
+        advanceSteps(tickTime: scheduledAt)
+    }
+    #endif
+
+    /// Externer Clock-Puls (MIDI-Read-Thread) mit dem beim Empfang gelesenen Token. Im EXT-Modus
+    /// erzeugen wir keine ausgehende Clock.
+    func tick(scheduledAt: MIDITimeStamp, token: UInt32) {
+        guard enterTick(.ext(token)) else { return }
         defer { exitTick() }
         lastExtTickHost.store(mach_absolute_time(), ordering: .relaxed)
         advanceSteps(tickTime: scheduledAt)
@@ -230,6 +305,46 @@ final class TickKernel {
         return runtime.currentStep
     }
 
+    /// Lage einer Schleife (MIDI-Spur, Freeze) im Abschnitt: Pulse seit Abschnittsbeginn modulo
+    /// Schleifenlänge (R28-09). Ohne Allokation.
+    @inline(__always)
+    static func loopPosition(pulse: Int, origin: Int, loopPulses: Int) -> Int {
+        let l = max(1, loopPulses), e = pulse &- origin
+        return e <= 0 ? 0 : e % l
+    }
+
+    /// Synchroner Einstieg (v1.20.2): Runtime-Zustand nach Puls `e` (relativ zum
+    /// Abschnittsbeginn), als hätte die Spur ab Puls 0 gespielt. Step k beginnt am ersten Puls
+    /// t ≥ S_k (S_k = Summe der Längen davor) — dieselbe Regel wie der Akkumulator im Tick.
+    /// Ein Durchlauf ist periodisch; gerechnet wird im Rest `e mod Durchlauf`, höchstens
+    /// 2·64 Schritte, ohne Allokation. Zufall: Raster wie vorwärts (nächster Step zufällig).
+    static func join(_ rt: inout TrackRuntime, lane: LaneSnapshot, lastPulse e: Int) {
+        let n = lane.stepCount
+        let pingPong = lane.direction == .pingPong && n > 1
+        let len = pingPong ? 2 * n - 2 : n
+        @inline(__always) func step(_ j: Int) -> Int {
+            switch lane.direction {
+            case .reverse:  return n - 1 - j
+            case .pingPong: return j < n ? j : 2 * n - 2 - j
+            default:        return j
+            }
+        }
+        var cycle = 0.0
+        for j in 0..<len { cycle += lane.pulses(ofStep: step(j)) }
+        guard cycle > 0 else { return }
+        var r = Double(e).truncatingRemainder(dividingBy: cycle)
+        var j = 0
+        while j < len - 1 {
+            let p = lane.pulses(ofStep: step(j))
+            if r + 1e-9 < p { break }          // Rundung: Grenze gilt als erreicht
+            r -= p; j += 1
+        }
+        rt.armed = false
+        rt.currentStep = step(j)
+        rt.pulseAccumulator = max(0, r)
+        rt.pingPongForward = !(pingPong && j >= n)
+    }
+
     /// Neuer Abschnitt beim Patternwechsel auf Puls `pulse` (Tick-Thread).
     ///
     /// Mit dem Wechsel beginnt ein neuer Abschnitt in der Taktart des neuen Patterns und ein
@@ -251,8 +366,13 @@ final class TickKernel {
     /// Rechnet auf Kopien von Runtime und PRNG — verändert nichts. Der spätere echte
     /// Advance liefert denselben Wert (gleicher Ausgangszustand, deterministisch).
     @inline(__always)
-    private func track0WillWrap(in snap: PatternSnapshot) -> Bool {
+    private func track0WillWrap(in snap: PatternSnapshot, pulse: Int) -> Bool {
         guard let t0 = snap.tracks.first, t0.slot >= 0 else { return false }
+        // MIDI-Spur (R29-09): dieselbe Lage wie Wiedergabe und Aufnahme — Wechsel, wo die Schleife
+        // in der Abschnittszeit von vorn beginnt, auch nach einer Längenänderung im Lauf.
+        if case let .midi(_, loop) = t0.lane.payload {
+            return pulse &- rtOrigin > 0 && Self.loopPosition(pulse: pulse, origin: rtOrigin, loopPulses: loop) == 0
+        }
         var rt = rtRuntimes[t0.slot]
         // Frische Runtime (prevStep == -1): erster Step, kein Wrap (B2).
         guard rt.epoch == t0.epoch, !rt.armed, rt.currentStep >= 0 else { return false }
@@ -302,6 +422,11 @@ final class TickKernel {
         defer {
             publisher.release()
         }
+        // Fortschritt für die MIDI-Aufnahme (v1.20.104, R28i-01/02): Beginn vor jedem Lesen des
+        // Aufnahmeschlüssels, Ende nach allen Pulseinträgen dieses Ticks.
+        let recTick = midiRecordLink.tickStarted.load(ordering: .relaxed) &+ 1
+        midiRecordLink.tickStarted.store(recTick, ordering: .sequentiallyConsistent)
+        defer { midiRecordLink.tickDone.store(recTick, ordering: .releasing) }
         #if DEBUG
         _rt3LastTickBoxRaw = raw   // Test-Fenster: welche Box dieser Tick dereferenziert
         #endif
@@ -391,7 +516,7 @@ final class TickKernel {
                 ? pulse >= at && (pulse &- at) % ppb == 0
                 : nextK == 1 && (bundle.switchOnBar
                     ? (pulse &- rtOrigin) % ppb == 0          // nächster Taktstrich (E3)
-                    : track0WillWrap(in: snap))
+                    : track0WillWrap(in: snap, pulse: pulse))
             if atBoundary {
                 rtActiveSerial = bundle.serial &+ nextK
                 rtSwitchStamp.store(Self.switchStamp(session: rtSession, plan: rtPlanID,
@@ -414,7 +539,9 @@ final class TickKernel {
         // Ursprung des Abschnitts.
         let rel = pulse &- rtOrigin
         if rel >= 0, rel % rtPulsesPerBar == 0 {
-            out.barClock.publish(bar: rtBar0 &+ rel / rtPulsesPerBar, host: outTime)
+            out.barClock.publish(bar: rtBar0 &+ rel / rtPulsesPerBar, host: outTime,
+                                 pulse: pulse, barPulses: rtPulsesPerBar,
+                                 pulseTicks: bundle.bpm > 0 ? Int(AudioLoopCore.hostTicksPerSecond * 2.5 / bundle.bpm) : 0)
         }
         // Host-Takt der Plug-ins (v1.17.2): Puls, Zeitpunkt, Tempo und Abschnitt — auf demselben
         // Zeitpunkt. Ab dem Endpuls kein Anker mehr: das Ende setzt der Tick selbst (unten);
@@ -454,6 +581,12 @@ final class TickKernel {
                 #endif
                 rtSongEndHost.store(outTime, ordering: .relaxed)
                 rtSongEnded.store(true, ordering: .releasing)
+                if let rec = midiRecordLink.key() {     // Aufnahme endet auf T
+                    rtRecordSeq &+= 1
+                    midiRecordLink.records.push(MIDIPulseRecord(
+                        seq: rtRecordSeq, key: rec.key, session: rtSession, activation: UInt32(truncatingIfNeeded: rtActivation),
+                        host: outTime, heard: outTime, pulseMach: 0, pos: -1, loopPulses: 0, kind: .end))
+                }
             }
             displaySignal?.or(data: 1)
             noteOut.flushDueNoteOffs(upTo: tickTime)
@@ -480,15 +613,129 @@ final class TickKernel {
         for i in 0..<InstrumentRack.maxChannels where loopMarked & (1 << UInt64(i)) == 0 {
             out.loopCores[i]._withUnsafeGuaranteedRef { $0.closeWindow(at: outTime) }
         }
+        // MIDI-Aufnahme: je Puls genau ein Eintrag für die aufnehmende Spur (spielt / spielt nicht).
+        let recKey = midiRecordLink.key()
+        var recWritten = false
+        var midiNotesThisTick = 0
+        let recPulseMach = recKey == nil ? 0 : HostTime.nanosToMachTime(UInt64(pulseDuration * 1_000_000_000))
         for trackIdx in snap.tracks.indices {
             let trackSnap = snap.tracks[trackIdx]
             if trackSnap.isAudioLoop { continue }   // keine Steps; Fenster oben gemeldet
             guard trackSnap.slot >= 0 else { continue }       // kein Runtime-Slot → stumm
             let runtime = rtRuntimes + trackSnap.slot
 
-            // Slot wurde (neu) an diesen Track gebunden → frische Runtime.
+            // Slot wurde (neu) an diesen Track gebunden → frische Runtime. Mitten im Abschnitt
+            // (neue Spur während der Wiedergabe, v1.20.2) steigt sie synchron ein: Zustand, als
+            // liefe sie seit dem Abschnittsbeginn mit; dieser Tick zählt dann wie bei allen.
+            var joined = false
             if runtime.pointee.epoch != trackSnap.epoch {
                 runtime.pointee = TrackRuntime(epoch: trackSnap.epoch)
+                let elapsed = pulse &- rtOrigin
+                if elapsed > 0 { Self.join(&runtime.pointee, lane: trackSnap.lane, lastPulse: elapsed - 1); joined = true }
+            }
+            // Eingefrorener Kanal (v1.20.113): wie eine MIDI-Spur eine Schleife in Pulsen; gemeldet
+            // wird nur ihr Beginn (mit Vorlauf), ein Einstieg mitten darin (neue Spur, Ende von
+            // Stumm/Solo) mit Lage, und „aus“ beim Verstummen. `pingPongForward` = war hörbar.
+            if case let .frozen(loopPulses, pat, preroll) = trackSnap.lane.payload {
+                let pos = Self.loopPosition(pulse: pulse, origin: rtOrigin, loopPulses: loopPulses)
+                runtime.pointee.armed = false
+                runtime.pointee.currentStep = 0
+                runtime.pointee.pulseAccumulator = Double(pos)
+                guard trackSnap.route >= 0, trackSnap.route < InstrumentRack.maxChannels else { continue }
+                let muted = trackSnap.isMuted || (snap.hasSolo && !trackSnap.isSolo)
+                let wasAudible = runtime.pointee.pingPongForward
+                // Abgelehnte Meldung (voller Ring, R29n-01): Zustand bleibt „nicht hörbar“ bzw. „hörbar“,
+                // damit der nächste Puls mit Lage einsteigt bzw. den Schnitt wiederholt.
+                let accepted: Bool = out.freezeCores[trackSnap.route]._withUnsafeGuaranteedRef { core in
+                    if muted {
+                        guard runtime.pointee.pingPongForward else { return true }
+                        return core.pushCut(at: outTime, epoch: trackSnap.routeEpoch)
+                    }
+                    if pos == 0 {
+                        var at = HostTime.shifted(outTime, bySeconds: -preroll)
+                        if at < nowSafe { at = nowSafe }
+                        return core.pushStart(pattern: pat, value: -1, at: at, epoch: trackSnap.routeEpoch)
+                    } else if joined || !wasAudible {
+                        return core.pushStart(pattern: pat, value: Float(runtime.pointee.pulseAccumulator),
+                                              at: outTime, epoch: trackSnap.routeEpoch)
+                    }
+                    return true
+                }
+                runtime.pointee.pingPongForward = muted ? !accepted : accepted
+                continue
+            }
+            // MIDI-Spur (v1.20.93): ein Step = die Schleife; der Akkumulator ist die Lage in Pulsen.
+            // Jeder Puls spielt die Noten, die auf ihm beginnen (binäre Suche, keine Allokation).
+            if case let .midi(events, loopPulses) = trackSnap.lane.payload {
+                // Lage = Abschnittszeit modulo Schleife (R28-09): dieselbe Regel für Start, Einstieg
+                // einer neuen Spur und eine Längenänderung während der Wiedergabe.
+                let pos = Self.loopPosition(pulse: pulse, origin: rtOrigin, loopPulses: loopPulses)
+                runtime.pointee.armed = false
+                runtime.pointee.currentStep = 0
+                runtime.pointee.pulseAccumulator = Double(pos)
+                if let rec = recKey, !recWritten, trackSnap.recordHi == rec.hi, trackSnap.recordLo == rec.lo {
+                    // Aufnahme (v1.20.102): Puls der aufnehmenden Spur mit Lage, Klangzeit und Dauer.
+                    recWritten = true
+                    rtRecordSeq &+= 1
+                    midiRecordLink.records.push(MIDIPulseRecord(
+                        seq: rtRecordSeq, key: rec.key, session: rtSession, activation: UInt32(truncatingIfNeeded: rtActivation),
+                        host: outTime, heard: HostTime.shifted(outTime, bySeconds: trackSnap.timingOffset),
+                        pulseMach: recPulseMach, pos: Int32(pos), loopPulses: Int32(loopPulses), kind: .pulse))
+                }
+                // Anzeige: Viertel in der Schleife (höchstens 255), nur auf Viertelgrenzen.
+                if pos % MIDITime.pulsesPerQuarter == 0, trackSnap.slot <= 255 {
+                    displayBuffer.push(slot: UInt8(trackSnap.slot), stepIdx: UInt8(min(255, pos / MIDITime.pulsesPerQuarter)),
+                                       epoch: trackSnap.epoch, hostTime: tickTime)
+                    displaySignal?.or(data: 1)
+                }
+                let muted = trackSnap.isMuted || (snap.hasSolo && !trackSnap.isSolo)
+                guard !muted, !events.isEmpty else { continue }
+                var i = MIDIEventSnapshot.firstIndex(events, atOrAfter: pos)
+                // Anzeige: Töne dieses Pulses gesammelt, je acht ein Eintrag (R28-05).
+                var fired = FiredNotes()
+                var firedOff: UInt16 = 0
+                var firedBatches = 0
+                let firedTag = UInt8(truncatingIfNeeded: pulse % 127 + 1)
+                while i < events.count, events[i].pulse == pos {
+                    let e = events[i]
+                    i += 1
+                    guard midiNotesThisTick < Self.maxMIDINotesPerTick else {
+                        // Rest dieses Pulses einmal zählen, nicht je Ereignis (R29b-09).
+                        let rest = MIDIEventSnapshot.firstIndex(events, atOrAfter: pos &+ 1) - (i - 1)
+                        tickBudgetDropped.wrappingIncrement(by: max(1, rest), ordering: .relaxed)
+                        break
+                    }
+                    midiNotesThisTick += 1
+                    let onRaw = HostTime.shifted(outTime, bySeconds: trackSnap.timingOffset + e.fraction * pulseDuration)
+                    let onTime: MIDITimeStamp
+                    if onRaw < nowSafe {
+                        onTime = nowSafe
+                        clampCountNotes.store(clampCountNotes.load(ordering: .relaxed) &+ 1, ordering: .relaxed)
+                    } else {
+                        onTime = onRaw
+                    }
+                    let seconds = max(0.005, e.durationPulses * pulseDuration)
+                    let offTime = onTime + HostTime.nanosToMachTime(UInt64(seconds * 1_000_000_000))
+                    noteOut.sendNote(route: trackSnap.route, epoch: trackSnap.routeEpoch,
+                                     channel: trackSnap.midiChannel, note: e.pitch,
+                                     velocity: e.velocity, on: onTime, off: offTime, tie: false)
+                    if trackSnap.slot <= 255 {
+                        fired.add(e.pitch)
+                        firedOff = max(firedOff, HostTime.displayDelayMs(from: outTime, to: offTime))
+                        if fired.isFull {
+                            if engineEventBuffer.pushNotesFired(slot: UInt8(trackSnap.slot), epoch: trackSnap.epoch,
+                                                                batch: fired, offDelayMs: firedOff, continued: firedBatches > 0,
+                                                                pulseTag: firedTag) { firedBatches += 1 }
+                            fired = FiredNotes(); firedOff = 0
+                        }
+                    }
+                }
+                if trackSnap.slot <= 255, fired.count > 0 {
+                    _ = engineEventBuffer.pushNotesFired(slot: UInt8(trackSnap.slot), epoch: trackSnap.epoch,
+                                                         batch: fired, offDelayMs: firedOff, continued: firedBatches > 0,
+                                                         pulseTag: firedTag)
+                }
+                continue
             }
             if runtime.pointee.armed {
                 // Erster Tick einer frischen Runtime: Step sofort auslösen (Akkumulator 0).
@@ -528,9 +775,9 @@ final class TickKernel {
             // tickTime liegt auf dem additiven Raster der Clock-Quelle — mathematisch uniform.
             // Der Drain plant asyncAfter(deadline: tickTime) → Step-Cursor wechselt exakt
             // zum musikalischen Zeitpunkt statt zur nächsten Callback-Grenze.
-            if trackIdx <= 255, stepIdx <= 255 {
-                displayBuffer.push(trackIdx: UInt8(trackIdx), stepIdx: UInt8(stepIdx),
-                                   hostTime: tickTime)
+            if trackSnap.slot <= 255, stepIdx <= 255 {
+                displayBuffer.push(slot: UInt8(trackSnap.slot), stepIdx: UInt8(stepIdx),
+                                   epoch: trackSnap.epoch, hostTime: tickTime)
                 displaySignal?.or(data: 1)  // Event-basierter Trigger → Main-Thread drain
             }
 
@@ -591,6 +838,8 @@ final class TickKernel {
 
             case .step:
                 break   // Step-Pfad nachstehend
+            case .midi, .frozen:
+                continue   // oben behandelt
             }
 
             // Step-Payload auspacken für den nachstehenden, strukturell unveränderten
@@ -635,8 +884,20 @@ final class TickKernel {
             let capturedCh    = trackSnap.midiChannel
             let capturedGate  = step.gate
 
+            // Human Feel (v1.20.114): Nudge je Step, Humanize je Anschlag (Tick-eigener PRNG, nur wenn
+            // eingeschaltet — sonst bleibt die Zufallsfolge unverändert). Früher als der Spurversatz-
+            // Vorlauf (`maxTimingOffset`) vor dem Step geht nicht.
+            let nudgeDelay = step.nudge * stepDuration
             for r in 0..<ratchets {
-                let onDelay  = swingDelay + offset + Double(r) * rInterval   // vorzeichenbehaftet (T8)
+                var human = 0.0
+                if trackSnap.humanTime > 0 { human = (rtRandom.nextUnitDouble() * 2 - 1) * trackSnap.humanTime }
+                var capturedVel = capturedVel
+                if trackSnap.humanVelocity > 0 {
+                    let dv = Int(((rtRandom.nextUnitDouble() * 2 - 1) * Double(trackSnap.humanVelocity)).rounded())
+                    capturedVel = max(1, min(127, capturedVel + dv))
+                }
+                let feel = max(-TrackData.maxTimingOffset, offset + nudgeDelay + human)
+                let onDelay  = swingDelay + feel + Double(r) * rInterval   // vorzeichenbehaftet (T8)
                 let isChord  = capturedNotes.count > 1
                 let effectiveGate = ratchets > 1 ? min(capturedGate, 1.0) :
                                     isChord      ? max(capturedGate, 0.5)  : capturedGate
@@ -646,7 +907,6 @@ final class TickKernel {
                 let heldSeconds = holdSteps > 0
                     ? heldPulses * pulseDuration + rInterval * min(effectiveGate, 1.0)
                     : rInterval * effectiveGate
-                let offDelay = onDelay + (isDrone ? cycleSeconds : max(0.010, heldSeconds))
 
                 let onTimeRaw = HostTime.shifted(exactStepTime, bySeconds: onDelay)
                 let onTime: MIDITimeStamp
@@ -677,16 +937,28 @@ final class TickKernel {
 
                 if r == ratchets - 1 {
                     // A2: RT-sicher über EngineEventBuffer statt DispatchQueue.main.async.
-                    // offDelay in ms klemmen auf UInt16 (max ~65 s, deutlich über jeder Gate-Dauer).
-                    let offDelayMs = UInt16(min(offDelay * 1000, Double(UInt16.max)))
-                    engineEventBuffer.pushNotesFired(
-                        trackIdx:   UInt8(clamping: trackIdx),
-                        notes:      capturedNotes,
-                        offDelayMs: offDelayMs)
+                    // Anzeigeverzögerung aus dem tatsächlichen Off-Zeitpunkt, beidseitig begrenzt
+                    // (Codex R28-01: kurzes Gate + negativer Spurversatz ergab einen negativen Wert).
+                    let offDelayMs = HostTime.displayDelayMs(from: exactStepTime, to: offTime)
+                    // Slot + Epoche statt Index (Codex AR-01): Main ordnet die Noten der
+                    // Spur-Identität zu, auch wenn sich die Spurliste inzwischen verschoben hat.
+                    if trackSnap.slot <= 255 {
+                        engineEventBuffer.pushNotesFired(
+                            slot:       UInt8(trackSnap.slot),
+                            epoch:      trackSnap.epoch,
+                            notes:      capturedNotes,
+                            offDelayMs: offDelayMs)
+                    }
                 }
             }
         }
 
+        if let rec = recKey, !recWritten {
+            rtRecordSeq &+= 1
+            midiRecordLink.records.push(MIDIPulseRecord(
+                seq: rtRecordSeq, key: rec.key, session: rtSession, activation: UInt32(truncatingIfNeeded: rtActivation),
+                host: outTime, heard: outTime, pulseMach: recPulseMach, pos: -1, loopPulses: 0, kind: .pulse))
+        }
         // Nach allen Ons dieses Ticks: Offs ausgeben, die bis zum Tick-Zeitpunkt fällig sind.
         noteOut.flushDueNoteOffs(upTo: tickTime)
         return true
@@ -698,19 +970,13 @@ final class TickKernel {
     ///   — keine Heap-Allokationen
     ///   — kein blockierender Lock
     ///   — kein DispatchQueue.main.async
-    func clockTick(at timestamp: MIDITimeStamp) {
-        // RT-1a: INT-Guard VOR advanceSteps (Befund H1). Ein verspäteter Tick
-        // nach INT→EXT (audioClock.stop() wartet nicht auf den Clock-Thread) darf
-        // weder den internen Step fortschreiben NOCH 0xF8 senden — sonst
-        // entkoppeln interner Step-Zähler und ausgehende Clock: Der Sequencer
-        // liefe einen Puls weiter, den das externe Gerät nie erhält.
-        // clockIsInternal wird im Setter vor dem ClockSource-Start publiziert,
-        // der erste Tick sieht also bereits den konsistenten Modus.
-        //    RT-1: atomarer Read statt @Published (Tick-Thread).
-        guard clockIsInternal.load(ordering: .acquiring) else { return }
+    func clockTick(token: UInt32, at timestamp: MIDITimeStamp) {
+        // RT-1a/v1.20.0: Ein verspäteter Tick nach INT→EXT (audioClock.stop() wartet nicht auf
+        // den Clock-Thread) darf weder den internen Step fortschreiben NOCH 0xF8 senden. Der
+        // Zutritt prüft Quelle INT und das Token dieses ClockSource-Laufs.
         // Tick-Zutritt umschließt Step-Advance UND die Clock-/Start-Sends dieses Ticks:
-        // stop() kann nicht zwischen beidem durchgreifen.
-        guard enterTick() else { return }
+        // ein Stopp kann nicht zwischen beidem durchgreifen.
+        guard enterTick(.int(token)) else { return }
         defer { exitTick() }
         // 1. Step-Advance. S01: ohne erwerbbaren Snapshot ist der Gesamttick
         //    abgebrochen — dann auch KEIN 0xF8/0xFA (kein alleiniger Clock-Send,
@@ -748,6 +1014,7 @@ final class TickKernel {
             _s01StartSendCount &+= 1
             #endif
             midi.sendStartRT(at: startTS)
+            rtOwnStart.store(1 << 32 | UInt64(rtSession), ordering: .releasing)
         }
         #if DEBUG
         _s01ClockSendCount &+= 1

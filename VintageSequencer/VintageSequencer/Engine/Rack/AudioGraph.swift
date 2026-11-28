@@ -55,8 +55,21 @@ final class AudioGraph {
         wireMaster()
         configObserver = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange, object: e, queue: nil
-        ) { [weak self] _ in DispatchQueue.main.async { self?.onConfigurationChange?(e) } }   // nie warten lassen (v1.18.20)
+        ) { [weak self] _ in
+            DispatchQueue.main.async { self?.shownRate = nil; self?.onConfigurationChange?(e) }   // nie warten lassen (v1.18.20)
+        }
         return e
+    }
+
+    /// Abtastrate des Ausgangs für die Anzeige (v1.20.13): die Gerätefrage kostet; Mixer und EQ
+    /// lesen sie bei jedem Faderbild. Gemerkt bis zum nächsten Gerätewechsel. Verdrahtung nutzt
+    /// weiter `mixFormat` (immer frisch).
+    private var shownRate: Double?
+    var displaySampleRate: Double? {
+        if let r = shownRate { return r }
+        let r = mixFormat?.sampleRate
+        shownRate = r
+        return r
     }
 
     /// Stereo in der Abtastrate des Ausgangs; nil, solange kein Ausgabegerät bekannt ist.
@@ -88,14 +101,19 @@ final class AudioGraph {
         masterVolume = v
         guard let e = engineIfCreated else { return }
         if masterGainWired {
-            masterGain.globalGain = InstrumentRack.decibels(v)
-            e.mainMixerNode.outputVolume = v > 0 ? 1 : 0
+            // Wie am Kanal (v1.20.79): feste Reserve, gleitende Lautstärke der Mischstufe.
+            if masterGain.globalGain != InstrumentRack.maxGainDecibels { masterGain.globalGain = InstrumentRack.maxGainDecibels }
+            e.mainMixerNode.outputVolume = InstrumentRack.mixerVolume(v)
         } else {
             e.mainMixerNode.outputVolume = min(1, v)
         }
     }
 
-    var masterGainDB: Float { masterGain.globalGain }
+    /// Wirksamer Gain der Summe in dB (Reserve + Mischstufe).
+    var masterGainDB: Float {
+        guard masterGainWired, let e = engineIfCreated else { return InstrumentRack.decibels(masterVolume) }
+        return masterGain.globalGain + InstrumentRack.decibels(e.mainMixerNode.outputVolume)
+    }
 
     func installMasterTap() {
         guard faulted == nil, !masterTapInstalled, let e = engineIfCreated, mixFormat != nil else { return }
@@ -173,13 +191,39 @@ final class AudioGraph {
         return FoFEngineConnect(e, a, b, format)
     }
 
+    /// Busgenau verbinden (v1.19.0): Ausgangsbus `fromBus` von `a` auf Eingangsbus `toBus` von
+    /// `b`; die übrigen Abgänge von `a` bleiben. nil = verbunden, sonst die Ausnahme.
+    func connect(_ a: AVAudioNode, fromBus: Int, to b: AVAudioNode, toBus: Int, format: AVAudioFormat?) -> String? {
+        guard faulted == nil, let e = engineIfCreated else { return faulted ?? "no engine" }
+        return FoFEngineConnectBus(e, a, UInt(fromBus), b, UInt(toBus), format)
+    }
+
+    /// Trennt nur Eingangsbus `bus` von `node` — die Quelle behält ihre übrigen Abgänge. Ein
+    /// Knoten, der nicht (mehr) an dieser Engine hängt, hat keine Verbindung: true.
+    /// false: gescheitert, Graph außer Betrieb.
+    @discardableResult
+    func disconnectInput(_ node: AVAudioNode, bus: Int) -> Bool {
+        guard faulted == nil, let e = engineIfCreated else { return false }
+        guard node.engine === e else { return true }
+        if let f = FoFEngineDisconnectInputBus(e, node, UInt(bus)) { enterFault("disconnect: \(f)"); return false }
+        return true
+    }
+
     /// Trennt die Ausgänge von `chain` und den Eingang von `sink`. false: Aufräumen gescheitert,
     /// Graph außer Betrieb.
+    /// `keepHeadOutputs` (v1.19.0, Multi-Out): der Kopf (Instrument mit Aux-Abgängen) behält seine
+    /// Ausgänge; getrennt wird stattdessen der Eingang seines bisherigen Ziels `headTarget` und der
+    /// des neuen Folgeknotens.
     @discardableResult
-    func disconnect(_ chain: [AVAudioNode], from sink: AVAudioNode) -> Bool {
+    func disconnect(_ chain: [AVAudioNode], from sink: AVAudioNode,
+                    keepHeadOutputs: Bool = false, headTarget: AVAudioNode? = nil) -> Bool {
         guard faulted == nil, let e = engineIfCreated else { return false }
-        for n in chain {
+        for n in keepHeadOutputs ? Array(chain.dropFirst()) : chain {
             if let f = FoFEngineDisconnectOutput(e, n) { enterFault("disconnect: \(f)"); return false }
+        }
+        if keepHeadOutputs {
+            if let t = headTarget, !disconnectInput(t, bus: 0) { return false }
+            if chain.count > 1, !disconnectInput(chain[1], bus: 0) { return false }
         }
         if let f = FoFEngineDisconnectInput(e, sink) { enterFault("disconnect: \(f)"); return false }
         return true
@@ -191,21 +235,27 @@ final class AudioGraph {
     /// Umrechnungsstufe), sonst das Mischformat.
     /// - Returns: nil = verbunden; sonst die Ausnahme. Die Kette ist dann wieder ganz getrennt,
     ///   oder (Aufräumen gescheitert) der Graph ist außer Betrieb (`faulted`).
+    /// `keepHeadOutputs`/`headTarget`: siehe `disconnect`; der Kopf wird dann busgenau über Bus 0
+    /// verbunden, seine übrigen Ausgangsbusse (Aux) bleiben verbunden.
     @discardableResult
-    func connectChain(_ chain: [AVAudioNode], into sink: AVAudioNode, headFormat: AVAudioFormat? = nil) -> String? {
+    func connectChain(_ chain: [AVAudioNode], into sink: AVAudioNode, headFormat: AVAudioFormat? = nil,
+                      keepHeadOutputs: Bool = false, headTarget: AVAudioNode? = nil) -> String? {
         guard faulted == nil, engineIfCreated != nil else { return faulted }
-        guard disconnect(chain, from: sink) else { return faulted }
+        guard disconnect(chain, from: sink, keepHeadOutputs: keepHeadOutputs, headTarget: headTarget) else { return faulted }
         guard var upstream = chain.first else { return nil }
         let format = mixFormat
+        func link(_ a: AVAudioNode, _ b: AVAudioNode, _ f: AVAudioFormat?, head: Bool) -> String? {
+            head && keepHeadOutputs ? connect(a, fromBus: 0, to: b, toBus: 0, format: f) : connect(a, to: b, format: f)
+        }
         for (i, node) in chain.dropFirst().enumerated() {
-            if let f = connect(upstream, to: node, format: i == 0 ? (headFormat ?? format) : format) {
-                disconnect(chain, from: sink)
+            if let f = link(upstream, node, i == 0 ? (headFormat ?? format) : format, head: i == 0) {
+                disconnect(chain, from: sink, keepHeadOutputs: keepHeadOutputs)
                 return f
             }
             upstream = node
         }
-        if let f = connect(upstream, to: sink, format: format) {
-            disconnect(chain, from: sink)
+        if let f = link(upstream, sink, format, head: chain.count == 1) {   // Format wie bisher
+            disconnect(chain, from: sink, keepHeadOutputs: keepHeadOutputs)
             return f
         }
         return nil
@@ -239,6 +289,7 @@ final class AudioGraph {
     func start() {
         guard faulted == nil, let e = engineIfCreated else { return }
         if !e.isRunning { onWillStart?() }
+        applyIOBuffer()
         starts += 1
         // `prepare` reicht Formate an alle Knoten weiter; eine tote Einheit, deren Meldung noch
         // aussteht, kann dort werfen. Dann steht die Engine mit Fehlertext; die Meldung des
@@ -251,6 +302,12 @@ final class AudioGraph {
             startError = error?.localizedDescription
         }
         onStarted?()
+    }
+
+    /// Gewählte Puffergröße auf das Ausgabegerät anwenden (v1.20.41). Main.
+    func applyIOBuffer() {
+        guard let e = engineIfCreated, let dev = AudioDevices.current(of: e.outputNode.audioUnit) else { return }
+        AudioDevices.applyIOBuffer(AudioDevices.preferredIOBuffer, to: dev)
     }
 
     func stop() {

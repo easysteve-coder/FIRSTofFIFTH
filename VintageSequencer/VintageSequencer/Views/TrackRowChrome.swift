@@ -14,7 +14,8 @@ struct TrackNameField: View {
     var accentColor: Color
     let placeholder: String
 
-    @Environment(\.undoManager) private var undoManager
+    @Environment(\.documentUndo) private var undoManager
+    @Environment(\.sequencerEngine) private var engineRef
     @FocusState private var focused: Bool
     @State private var edit = ""
     private let writer = ModelWriter()
@@ -35,8 +36,9 @@ struct TrackNameField: View {
                 } else {
                     let old = track.name
                     guard edit != old else { return }
-                    writer.apply(.setName(trackID: track.id, old: old, new: edit),
-                                 to: track.data, undoManager: undoManager)
+                    // Name der ganzen Zeile (v1.20.85).
+                    if let engineRef { engineRef.renameRow(of: track.data, to: edit) }
+                    else { writer.apply(.setName(trackID: track.id, old: old, new: edit), to: track.data, undoManager: undoManager) }
                 }
             }
             .onValueChange(of: track.name) { external in
@@ -57,7 +59,12 @@ struct TrackRowEdge: View {
     var accentColor: Color
     let s: Str
     let tip: (String) -> String
-    @EnvironmentObject private var engine: SequencerEngine
+    // Nur Aktionsziel, nicht beobachtet (EngineEnvironment.swift, v1.20.8).
+    @Environment(\.sequencerEngine) private var engineRef
+    private var engine: SequencerEngine {
+        guard let engineRef else { fatalError("\\.sequencerEngine fehlt in der Umgebung (MainView setzt sie)") }
+        return engineRef
+    }
     @EnvironmentObject private var drag: TrackDragState
 
     private var toggle: some View {
@@ -122,12 +129,15 @@ struct CollapsedTrackRow<Menu: View>: View {
     @ViewBuilder var contextMenu: () -> Menu
     @AppStorage("appLanguage")  private var lang: String = "en"
     @AppStorage("showTooltips") private var showTooltips: Bool = true
+    // Nur Aktionsziel/Rack-Zugang, nicht beobachtet (EngineEnvironment.swift, v1.20.8).
+    @Environment(\.sequencerEngine) private var engineRef
     private var s: Str { Str(lang) }
     private func tip(_ t: String) -> String { showTooltips ? t : "" }
 
     private var badge: String? {
         if track.data.isAudioLoop { return s.loopBadge }
         if track.lane.kind == .cc { return "CC" }
+        if track.lane.kind == .midi { return "MIDI" }
         return nil
     }
 
@@ -156,7 +166,10 @@ struct CollapsedTrackRow<Menu: View>: View {
                 .fill(Color(red: 0.55, green: 0.42, blue: 0.20).opacity(0.55))
                 .frame(width: 1)
             Group {
-                if track.data.isAudioLoop { Color.clear }
+                if track.data.isAudioLoop, let engine = engineRef {
+                    CollapsedLoopWave(track: track, directory: engine.rack.directory, rack: engine.rack,
+                                      accentColor: accentColor)
+                }
                 else {
                     // Overlay: die Leiste ist so breit wie die Lane und darf die Zeile nicht verbreitern.
                     Color.clear.overlay(alignment: .leading) {
@@ -175,6 +188,9 @@ struct CollapsedTrackRow<Menu: View>: View {
         .background(MetalSurface(tone: .darkMetal))
         .clipShape(RoundedRectangle(cornerRadius: 7))
         .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Color.black.opacity(0.65), lineWidth: 1))
+        // Auch eingeklappt markiert ein Klick die Spur (v1.20.36).
+        .simultaneousGesture(TapGesture().onEnded { engineRef?.stepSelection.laneFocus.set(track.id) })
+        .overlay { if let e = engineRef { LaneFocusRing(focus: e.stepSelection.laneFocus, trackID: track.id) } }
     }
 }
 
@@ -195,7 +211,14 @@ final class TrackDragState: ObservableObject {
     /// Versatz der übrigen Zeilen (öffnet die Lücke).
     @Published private(set) var shifts: [UUID: CGFloat] = [:]
     /// Zeilenlage im Raum `space` (aus der Preference der Zeilen; nicht veröffentlicht).
-    var frames: [UUID: CGRect] = [:]
+    /// Die Spurliste ist faul (v1.20.10): nur gerade gebaute Zeilen melden sich.
+    var frames: [UUID: CGRect] = [:] {
+        didSet { for (id, f) in frames { knownHeights[id] = f.height } }
+    }
+    /// Zuletzt gemessene Höhe jeder Zeile, die schon einmal gebaut war (Codex LH-03).
+    private var knownHeights: [UUID: CGFloat] = [:]
+    /// Schätzung für nie gebaute Zeilen (MainView: eingeklappt oder voll).
+    var estimatedHeight: (UUID) -> CGFloat = { _ in 0 }
     private var order: [UUID] = []
     private var from = 0
     private var to = 0
@@ -211,13 +234,15 @@ final class TrackDragState: ObservableObject {
             order = current; from = f; to = f; draggedID = id
         }
         translation = t
-        // Zielzeile = Zahl der übrigen Zeilen, deren Mitte über dem Zeiger liegt.
+        // Zielzeile = Zahl der übrigen Zeilen, deren Mitte über dem Zeiger liegt. Die Spurliste
+        // baut nur sichtbare Zeilen (v1.20.10): eine Zeile ohne gemeldete Lage liegt vor der
+        // ersten sichtbaren (oben) oder hinter der letzten (unten).
         let target = order.enumerated().filter { i, rid in
-            i != from && (frames[rid]?.midY ?? .infinity) < y
+            i != from && midY(at: i) < y
         }.count
         guard target != to || shifts.isEmpty else { return }
         to = target
-        let h = (frames[id]?.height ?? 0) + Self.rowSpacing
+        let h = height(of: id) + Self.rowSpacing
         var next: [UUID: CGFloat] = [:]
         for (i, rid) in order.enumerated() where i != from {
             if to > from, i > from, i <= to { next[rid] = -h }
@@ -226,11 +251,24 @@ final class TrackDragState: ObservableObject {
         withAnimation(.easeOut(duration: 0.18)) { shifts = next }
     }
 
+    /// Mitte einer Zeile; ohne gemeldete Lage liegt sie vor der ersten gebauten (oben) oder
+    /// hinter der letzten (unten) — die faule Liste baut einen zusammenhängenden Bereich.
+    private func midY(at i: Int) -> CGFloat {
+        if let f = frames[order[i]] { return f.midY }
+        let firstKnown = order.firstIndex { frames[$0] != nil } ?? order.count
+        return i < firstKnown ? -.infinity : .infinity
+    }
+
+    /// Höhe einer Zeile: gemeldet, sonst zuletzt gemessen, sonst geschätzt.
+    func height(of id: UUID) -> CGFloat {
+        frames[id]?.height ?? knownHeights[id] ?? estimatedHeight(id)
+    }
+
     /// Versatz, bei dem die gezogene Zeile genau in der Lücke liegt.
     private func restingOffset() -> CGFloat {
         guard to != from else { return 0 }
         let range = to > from ? (from + 1)...to : to...(from - 1)
-        let span = range.reduce(CGFloat(0)) { $0 + (frames[order[$1]]?.height ?? 0) + Self.rowSpacing }
+        let span = range.reduce(CGFloat(0)) { $0 + height(of: order[$1]) + Self.rowSpacing }
         return to > from ? span : -span
     }
 
@@ -311,9 +349,23 @@ struct CollapsedLaneStrip: View {
                                           den: lane.displayDenominator, stepWidthSize: stepWidthState.size)
         let isCC = lane.kind == .cc
         let steps = lane.steps, cc = lane.ccValues
+        let midi = lane.kind == .midi ? lane.regions : nil
+        let loop = lane.midiLoopTicks
         ZStack(alignment: .topLeading) {
             Canvas { ctx, size in
                 let h = size.height - 8
+                // MIDI-Spur (v1.20.93): Regionen statt Steps.
+                if let midi, layout.count > 0 {
+                    let x0 = layout.x(0), w = layout.width(0)
+                    for r in midi {
+                        let a = x0 + w * CGFloat(r.start) / CGFloat(max(1, loop))
+                        let b = x0 + w * CGFloat(min(r.end, loop)) / CGFloat(max(1, loop))
+                        guard r.start < loop, b > a + 1 else { continue }       // hinter dem Schleifenende: nicht (R28-09)
+                        ctx.fill(Path(roundedRect: CGRect(x: a, y: 4, width: b - a - 1, height: h), cornerRadius: 2),
+                                 with: .color(accentColor.opacity(r.isMuted ? 0.2 : 0.6)))
+                    }
+                    return
+                }
                 for i in 0..<layout.count {
                     let x = layout.x(i), w = layout.width(i)
                     let cell = CGRect(x: x, y: 4, width: w, height: h)
@@ -345,7 +397,7 @@ struct CollapsedLaneStrip: View {
                     }
                 }
             }
-            CollapsedPlayhead(trackIndex: trackIndex, layout: layout)
+            CollapsedPlayhead(trackID: track.id, layout: layout)
         }
         .frame(width: layout.extent, height: collapsedTrackRowHeight, alignment: .topLeading)
         .laneScrollShift()
@@ -378,14 +430,23 @@ struct CollapsedStripLayout: Equatable {
 /// LED des gerade gespielten Steps (hell mit Schein, wie im Raster) — einziger Beobachter
 /// des Playheads in der Leiste.
 private struct CollapsedPlayhead: View {
-    let trackIndex: Int
+    let trackID: UUID
     let layout: CollapsedStripLayout
     @EnvironmentObject private var playbackDisplay: PlaybackDisplayState
 
     var body: some View {
-        let steps = playbackDisplay.steps
-        if trackIndex >= 0, trackIndex < steps.count, steps[trackIndex] >= 0, steps[trackIndex] < layout.count {
-            let c = layout.ledCenter(steps[trackIndex])
+        CollapsedPlayheadLED(head: playbackDisplay.playhead(for: trackID), layout: layout)
+    }
+}
+
+private struct CollapsedPlayheadLED: View {
+    @ObservedObject var head: TrackPlayhead
+    let layout: CollapsedStripLayout
+
+    var body: some View {
+        let step = head.step
+        if step >= 0, step < layout.count {
+            let c = layout.ledCenter(step)
             Circle()
                 .fill(VintageTheme.amberBright)
                 .frame(width: 7, height: 7)

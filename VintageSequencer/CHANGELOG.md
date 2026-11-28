@@ -5,6 +5,1605 @@ Format: [Semantische Versionierung](https://semver.org/lang/de/)
 
 ---
 
+## [1.20.138] — 2026-11-28
+
+Nachprüfung 29v durch Codex — Not-Aus in einem Schritt, Empfänger fest gebunden:
+- **Not-Aus und Entwerten in einem Schritt:** Stopp und Abschalten legen den Not-Aus-Auftrag ab, bevor die neue Generation gilt. Eine Note, die danach geplant wird, kommt deshalb immer erst nach dem Not-Aus und wird von ihm nicht abgeschnitten; ältere Noten kommen nur davor (R29v-01).
+- **Jedes Instrument hört nur auf seine eigene Belegung:** Der Empfänger im Render-Durchlauf ist fest an die Belegung gebunden, für die er eingerichtet wurde. Ein alter Empfänger holt nichts mehr ab und hakt keinen Not-Aus ab; beim Neuladen gilt die neue Belegung, bevor der neue Empfänger hängt — ein alter Not-Aus erreicht das neue Instrument nicht (R29v-02).
+- Tests prüfen den genauen Block der Zustellung (R29v-03).
+
+---
+
+## [1.20.137] — 2026-11-28
+
+Nachprüfung 29u durch Codex — Not-Aus und Gültigkeit an einer Grenze:
+- **Kein alter Ton nach dem Not-Aus:** Jeder Audioblock liest zuerst den Not-Aus-Auftrag und danach den abschließenden Stand von Generation und Belegung; beides gilt gemeinsam für den Not-Aus und alle übrigen Meldungen. Ein vor dem Not-Aus geplanter Anschlag erklingt nicht mehr hinter ihm (R29u-01).
+- **Not-Aus eines eben geladenen Instruments geht nicht verloren:** Ein Auftrag für eine Belegung, die der Block noch nicht übernommen hat, bleibt offen; nur ein Auftrag einer abgelösten Belegung verfällt (R29u-02).
+- Mehrere Aufträge derselben Belegung vor dem nächsten Block fallen zu einem zusammen. Der alte Not-Aus-Weg über die Warteschlange ist entfernt; Tests prüfen die Reihenfolge Not-Aus → neue Note im selben Block (R29u-03).
+
+---
+
+## [1.20.136] — 2026-11-28
+
+Nachprüfung 29t durch Codex — Not-Aus der Instrumente auf einem Weg:
+- Stopp und Abschalten schicken „All Notes Off“ nur noch über den Aufräumauftrag ohne Warteschlangenplatz — keine halb eingereihten Meldungen, keine doppelten (R29t-02).
+- Der Auftrag gehört zum geladenen Instrument, nicht zum Ein-/Ausschalten: Aus und sofort wieder Ein behält ihn, ein neu geladenes Instrument bekommt ihn nicht. Er kommt genau einmal, am Blockanfang vor neuen Noten (R29t-01).
+- Die Spitzenzahl der Zustellungen je Block zählt den Not-Aus mit (R29t-03).
+- Tests in `AUHostTests`.
+
+---
+
+## [1.20.135] — 2026-11-28
+
+Nachprüfung 29s durch Codex:
+- **Not-Aus geht nicht verloren:** Ist die Warteschlange eines Instruments nach einem Stau voll, legen Stopp und Abschalten zusätzlich einen Aufräumauftrag ab, der keinen Platz in der Warteschlange braucht; der nächste Audioblock schickt „All Notes Off“ auf allen 16 Kanälen genau einmal (R29s-03). Abgewiesene Not-Aus-Meldungen werden gezählt.
+- **Zustellgrenze festgelegt:** Im selben Block kommt an, was bis zum letzten Abholdurchgang eingereiht war und in Platz und Budget passt; der letzte Zählerstand entscheidet nur noch, was gültig ist. Später Eingereihtes folgt im nächsten Block (R29s-01).
+- **Tests geschärft:** Wechsel und Panik erst mitten im Block, gemeinsames Budget über beide Durchgänge, Budget genau ausgeschöpft, voller Ring (R29s-02, R29s-04).
+
+---
+
+## [1.20.134] — 2026-11-28
+
+Nachprüfung 29r durch Codex — Warteschlange der Instrumente:
+- **Panik auf allen Kanälen in einem Block:** Maßgeblich für das Aufräumen ist jetzt der Stand nach dem ersten Leeren, auch wenn ihn eine eben entnommene Meldung vorgezogen hat. Die 16 „All Notes Off“ eines Abbruchs kommen auch bei fast voller alter Warteliste im selben Block an — soweit das gemeinsame Entnahmebudget reicht; der Rest folgt im nächsten Block (R29r-01).
+- **Zweiter Wechsel im Block:** Nach dem zweiten Leeren gilt ein abschließender Zählerstand für die Ausgabe; eine dabei schon abgelöste Meldung wird nicht mehr gespielt (R29r-02).
+- **Diagnose:** Entnahmezahl nach beiden Durchgängen, Rückstau höchstens einmal je Block (R29r-03).
+- Tests in `AUHostTests`.
+
+---
+
+## [1.20.133] — 2026-11-28
+
+Nachprüfung 29q durch Codex:
+- **Messung korrigiert:** Im Lasttest aus 1.20.132 fiel der rückwärts sortierte Teil vor der Sortierung weg. Jetzt kommen die verbleibenden 64 Meldungen in umgekehrter Zeitfolge an (teure Sortierung), Füllstand und genau 64 Verdrängungen je Kanal und Zyklus werden außerhalb der Zeitmessung geprüft. Optimiert: Median 0,08 ms, Maximum 0,10 ms; ohne Überlauf Maximum 0,11 ms bei 1,33 ms Blockzeit (R29q-01).
+- **Panik im selben Block:** Wechselt die Belegung eines Instruments mitten im Audioblock, während die Warteliste mit alten, zukünftigen Einträgen voll ist, fallen diese sofort, und ein zweites Leeren holt die eben eingereihte Panik (All Notes Off) noch in diesen Block (R29q-02).
+- Doppelte Prüfungen bei der Zulassung entfernt (R29q-03).
+- Tests in `FreezeReview5Tests`, `AUHostTests`.
+
+---
+
+## [1.20.132] — 2026-11-28
+
+Nachprüfung 29p durch Codex:
+- **Eine Prüfung für alle Meldungen:** Neu abgeholte Freeze-Meldungen kommen zuerst hinter den Vorrat; dann prüft FoF alte und neue Meldungen mit demselben Stand von Abspieldurchgang, Stoppzeit und eingefrorenem Audio und behält erst danach höchstens 64. Ein Stopp zwischen zwei Prüfungen oder eine schon gespeicherte, inzwischen unzulässige Meldung verdrängt keinen gültigen Start mehr (R29p-01).
+- **Warteschlange der Instrumente:** Veraltete Einträge werden bei jedem Wechsel von Belegung oder Generation entfernt, nicht erst bei voller Liste (R29p-02).
+- **Messung (Sortierlast nicht erreicht, siehe 1.20.133):** kombinierte Last (acht Kanäle, voller Vorrat in umgekehrter Zeitfolge plus 64 Neuankünfte über den Block verteilt, laufende Ausklänge, 50 Zyklen) im optimierten Lauf: Median 0,07 ms, Maximum 0,09 ms bei 1,33 ms Blockzeit — der umgekehrte Teil fiel vor der Sortierung weg. Der optimierte Lauf ist im Test beschrieben (R29p-03). Die Messung auf dem iMac mit dem ganzen Audiograph steht aus.
+- Tests in `FreezeReview5Tests`.
+
+---
+
+## [1.20.131] — 2026-11-28
+
+Nachprüfung 29o durch Codex:
+- **Messung korrigiert und Last begrenzt:** Die Messung aus 1.20.130 erfasste nur 64 statt 256 Meldungen. Richtig gemessen (acht Kanäle mit vollem Vorrat im selben Audiozyklus) war die Arbeit zu groß: 0,78 ms, mit Überlauf 1,34 ms bei 1,33 ms Blockzeit (optimierter Code). Der Vorrat fasst jetzt 64 Meldungen — so viel, wie die Warteschlange je Block liefert —, und bei vollem Vorrat wird nur einmal je Block aufgeräumt. Neu gemessen: 0,10 ms, mit Überlauf 0,09 ms (R29o-01). Bei sehr langen Unterbrechungen ohne Ausgabe weichen die ältesten Meldungen.
+- **Unzulässige Meldung verdrängt nichts:** Bei vollem Vorrat wird eine neue Meldung, die ohnehin verworfen würde (alter Durchgang, abgelöstes Audio, ab dem Stopp), aussortiert, bevor sie einen Platz beansprucht (R29o-02).
+- **Volle Warteliste der alten Belegung:** Die Warteschlange der Instrumente entfernt bei voller Warteliste zuerst veraltete Einträge; zukünftig datierte alte Meldungen halten den ersten Start nach dem Einfrieren nicht mehr auf (R29o-03).
+- Tests in `FreezeReview5Tests`.
+
+---
+
+## [1.20.130] — 2026-11-28
+
+Nachprüfung 29n durch Codex:
+- **Voller Vorrat:** Veraltete Freeze-Meldungen (abgelöstes Audio, beendeter Durchgang) werden vor dem Abholen entfernt, auch in Blöcken ohne Ausgabe; ist der Vorrat nur mit gültigen Meldungen voll, weicht die älteste, nicht der neue Einstieg (R29n-01).
+- **Abgelehnte Meldung:** Nimmt die Warteschlange einen Start oder Schnitt nicht an (z. B. ganz ohne Audioblöcke), wiederholt der Takt-Thread ihn beim nächsten Puls — ein Start dann mit der aktuellen Lage in der Schleife.
+- **Gemessen (fehlbefüllt, siehe 1.20.131):** Der erste Audioblock nach vollem Rückstand (angegeben 256 Meldungen, tatsächlich nur 64 im gemessenen Aufruf; 64 Frames, acht Kanäle nacheinander) brauchte im Debug-Build höchstens 0,34 ms bei 1,33 ms Blockzeit (R29n-02).
+- Tests in `FreezeReview5Tests`.
+
+---
+
+## [1.20.129] — 2026-11-28
+
+Nachprüfung 29m durch Codex — Freeze-Starts warten in einem eigenen Vorrat:
+- Jeder Audioblock holt die Freeze-Meldungen ab und legt sie in einen Vorrat; die Warteschlange davor läuft auch bei langen Unterbrechungen nicht voll, ein neuer Start geht nicht verloren (R29m-03).
+- Stimmen verteilt nur ein Block, der das passende eingefrorene Audio hält — und nur mit Meldungen genau dieses Audios. Meldungen für ein eben neu eingefrorenes Audio warten im Vorrat, bis es da ist (R29m-01).
+- Nachgeholte Meldungen liegen auf demselben Sample-Raster wie pünktliche; mehrere Nachholschritte verschieben nichts, Starts im selben Sample gelten als gleichzeitig (R29m-02).
+- Tests in `FreezeReview5Tests`.
+
+---
+
+## [1.20.128] — 2026-11-28
+
+Nachprüfung 29l durch Codex:
+- **Ende genau am nächsten Start:** Eine Stimme, die genau dort endet, wo der nächste Start liegt, macht ihren Platz frei (R29l-01).
+- **Starts auf halben Frames:** einmal gerastert, überall gleich (halbe Frames runden nach oben) — kein übersprungenes erstes Sample, auch an Blockgrenzen (R29l-02).
+- **Gleichzeitige Starts:** Wird eine noch stumme Stimme am eigenen Beginn verdrängt, erklingt sie nicht (R29l-03).
+- **Blöcke ohne Ausgabe** (anderes Audiogerät, noch kein Take) holen keine Starts mehr ab; der nächste ausgebende Block führt die Stimmen bis zu jedem verspäteten Start nach und entscheidet dann über Plätze — gleich wie ohne den stillen Block (R29l-04).
+- Tests in `FreezeReview4Tests`/`FreezeReview5Tests`.
+
+---
+
+## [1.20.127] — 2026-11-28
+
+Nachprüfung 29k durch Codex — Freeze spielt jeden Audioblock abschnittsweise:
+- Der Block wird bis zum jeweils nächsten Start oder Schnitt gespielt; erst dort entscheidet FoF über Plätze und Verdrängung — mit den Stimmen, die zu diesem Zeitpunkt noch klingen. Eine Stimme, die kurz davor natürlich endet, macht ihren Platz frei; auch wenn alle Reserveplätze belegt sind, bleibt alles bis zum auslösenden Start hörbar (R29k-01, R29k-02).
+- Tests in `FreezeReview5Tests` (neun Starts, natürliches Ende vor einem Start, jeweils mit verschiedener Blockaufteilung).
+
+---
+
+## [1.20.126] — 2026-11-28
+
+Nachprüfung 29j durch Codex:
+- **Start nach dem Stopp:** Ein Freeze-Start am oder nach dem bekannten Stopp wird verworfen, bevor er eine klingende Stimme verdrängt oder schneidet (R29j-01).
+- **Verdrängung zur richtigen Zeit:** Sind alle vier Stimmen belegt, blendet die früheste erst ab dem Zeitpunkt des neuen Starts aus — nicht schon ab Beginn des Audioblocks. Dafür gibt es doppelt so viele Plätze wie Stimmen; das Ergebnis hängt nicht mehr von der Blockaufteilung ab (R29j-02).
+- Tests in `FreezeReview5Tests`.
+
+---
+
+## [1.20.125] — 2026-11-28
+
+Nachprüfung 29i durch Codex — Freeze: erst sammeln, dann zulassen, dann in Zeitordnung anwenden:
+- **Sitzung und Stoppzeit als Paar:** FoF liest Abspieldurchgang und dessen Ende gemeinsam. Ein alter Start hinter seinem Stopp erklingt auch dann nicht, wenn der Neustart mitten in den Audioblock fällt (R29i-01).
+- **Alte Meldungen wirken nicht auf neue Stimmen:** Schnitte und Starts eines beendeten Durchgangs werden verworfen, bevor sie eine Stimme berühren oder einen Platz belegen (R29i-02).
+- **„Schon erklungen“ heißt jetzt wirklich erklungen:** Nur eine Stimme, die mindestens ein Sample ausgegeben hat, wird an der Sitzungsgrenze ausgeblendet; eine noch stumme endet (R29i-03).
+- **Mehr als vier Starts:** Platzvergabe nach Zeit, nicht nach Ankunft (R29i-04).
+- Tests in `FreezeReview5Tests`; `stopReleasesThePublishedSongPlan` prüft jetzt auch, dass kein Bundle mehr veröffentlicht ist.
+
+---
+
+## [1.20.124] — 2026-11-28
+
+Nachprüfung 29h durch Codex:
+- **Stopp und Neustart im selben Audioblock:** Ob ein Freeze-Start zur alten oder neuen Sitzung gehört, entscheidet FoF erst nach dem Abholen. Der erste Start der neuen Sitzung geht nicht verloren; ein wartender Start der alten bleibt stumm (R29h-01).
+- **Reihenfolge von Schnitt und Start:** Schnitte wirken nach ihrer Zeit, nicht nach der Reihenfolge, in der sie ankommen (R29h-02).
+- **Schnitt am Inhaltsende:** Ob ein Schnitt den Ausklang trifft, rechnet FoF ab der tatsächlichen Abspielstelle — schwankende Gerätezeit verschiebt die Entscheidung nicht mehr (R29h-03).
+- **Speicher beim Stopp:** Nachgewiesen, dass ein Stopp ohne Folgestart den abgespielten Songplan bereits freigibt (R29h-04, Test).
+- Tests in `FreezeReview5Tests`.
+
+---
+
+## [1.20.123] — 2026-11-28
+
+Nachprüfung 29g durch Codex — Freeze: Startzeit, Sitzung und Ausblenden als eine Zeitachse:
+- **Block ohne Zeitangabe:** gibt Stille aus und verändert nichts; der nächste Block mit Zeit spielt an der richtigen Stelle weiter (R29g-01).
+- **Stopp und sofortiger Neustart:** Jeder Freeze-Start trägt seine Transportsitzung. Ein noch wartender Start der alten Sitzung erklingt in der neuen nie; ein Start hinter dem Stopp- oder Songende beginnt nicht (R29g-02).
+- **Ausblenden über Lücken:** Eine begonnene Ausblendung läuft in der Zeit weiter, auch wenn Audioblöcke ausbleiben — ein ausgeklungener Kanal kehrt nicht zurück (R29g-03).
+- **Startzeit:** Die Lage eines Starts richtet sich nach seiner geplanten Zeit, nicht danach, welcher Audioblock ihn zuerst abholt (R29g-04).
+- **Speicher beim Stopp:** Nach dem Stopp hält nur noch das aktuelle Pattern seine MIDI-Zwischenspeicher (R29g-05).
+- Tests in `FreezeReview5Tests` (Suite `FreezeTests`).
+
+---
+
+## [1.20.122] — 2026-11-28
+
+Nachprüfung 29f durch Codex — Freeze-Stimmen in Systemzeit:
+- **Kein Start geht beim Quellwechsel verloren:** Eine Freeze-Stimme ist an die Systemzeit ihres Starts gebunden, nicht an die Audioblöcke einer Quelle. Ein Block, der nicht ausgeben kann (anderer Take, andere Abtastrate, alte Quelle), ändert keine Stimme; der nächste passende Block spielt sie an der richtigen Stelle. Beim Quellwechsel enden keine Stimmen mehr (R29f-01).
+- **Ausklang:** Ob ein Folgestart den vorigen noch im Inhalt trifft (ausblenden) oder schon im Ausklang (weiterklingen), entscheidet die Lage zum Zeitpunkt des Folgestarts — auch wenn beide Starts gewartet haben (R29f-02).
+- **Zwischenspeicher:** gilt nur für die gerade gespielten Patterns; die übrigen geben ihn beim nächsten Abspielstand frei. Freeze prüft MIDI-Spuren über einen Änderungszähler, ohne Noten aufzubauen. Längenänderungen leeren ihn sofort (R29f-04).
+- Tests `FreezeReview5Tests` (Suite `FreezeTests`).
+
+---
+
+## [1.20.121] — 2026-11-28
+
+Nachprüfung 29e durch Codex:
+- **Freeze nach Gerätewechsel:** Nur die zuletzt angelegte Abspielquelle eines eingefrorenen Kanals darf Starts entnehmen und Stimmen weiterspielen; eine auslaufende alte Quelle (andere Abtastrate) gibt Stille aus und berührt nichts. Beim Quellwechsel enden die Stimmen der alten (R29e-01).
+- **Ausklang:** Liegen zwei Starts im selben Audioblock, klingt der erste im Ausklang weiter — wie bei zwei Blöcken (R29e-02).
+- **MIDI-Spuren:** Noten hinter dem Ende einer Region oder der Schleife zählen nicht zur Lesegrenze und verdrängen keine hörbare Note. Gemessen: gut eine Million verdeckte Noten und eine hörbare: 95 ms Aufbau im Debug-Build, einmal je Änderung (R29e-03).
+- **Speicher:** Der Zwischenspeicher der MIDI-Spuren gilt nur für die Wiedergabe (teilt sich das Array mit dem Abspielstand); der Export füllt ihn nicht, eine Änderung leert ihn (R29e-04).
+- Tests `FreezeReview4Tests` erweitert (u. a. A-Start nach dem Annehmen, dann Bind B).
+
+---
+
+## [1.20.120] — 2026-11-28
+
+Nachprüfung 29d durch Codex — Freeze-Wiedergabe neu geordnet:
+- **Jeder Start gehört zu seinem Take:** Ein Start trägt die Kennung des Takes, für den er gemeldet wurde. Lage (Vorlauf, Einstieg mitten in der Schleife) und Audio bestimmt erst dieser Take. Ein alter Start kann keinen neuen Take starten; ein neuer Start wird weder gegen den alten Take geprüft noch verworfen, auch wenn gerade kein Take gehalten wird (R29d-01, R29d-02).
+- **Spurplätze im ersten Abspielstand:** Plätze, die keine Spur mehr braucht (z. B. die Freeze-Spur eines eben aufgetauten Kanals), werden vor dem Bau freigegeben; wieder gebrauchte Spuren bekommen sofort ihren Platz (R29d-03).
+- **Gezieltes Auftauen:** Wird die Spurgrenze überschritten, taut nur der Kanal auf, der im betroffenen Pattern Plätze spart (R29d-04).
+- **MIDI-Bau:** Das Ergebnis je Spur wird bis zur nächsten Änderung zwischengespeichert. Erreicht FoF die Lesegrenze (rund eine Million Noten), meldet die Statusleiste das eigens, nicht als ausgelassene Noten (R29d-05).
+- **Anzeige:** Ein Paket gilt nur als Fortsetzung, wenn das vorige Paket desselben Pulses angekommen ist (R29d-06).
+- Tests `FreezeReview4Tests` (Suite `FreezeTests`).
+
+---
+
+## [1.20.119] — 2026-11-28
+
+Nachprüfung 29c durch Codex:
+- **Freeze beim Wechsel des Takes:** Kommt der Start des neuen Takes, während ein Audioblock noch den alten hält, klingt er nicht aus dem alten und geht nicht verloren; er beginnt still und klingt ab dem nächsten Block aus dem neuen (R29c-01).
+- **Spurgrenze auf jedem Weg:** Würde ein Pattern durch Verschieben, Rückgängig, Wiederholen oder Einfügen mehr Plätze im Takt-Thread brauchen als erlaubt, taut vor dem nächsten Abspielstand ein eingefrorener Kanal auf; die Bearbeitung bleibt (R29c-02).
+- **Speicher nach dem Löschen:** Der Take eines gelöschten eingefrorenen Kanals wird freigegeben, sobald ihn die Audioausgabe losgelassen hat, auch ohne neuen Kanal auf diesem Platz (R29c-03).
+- **Meldung „Noten nicht gespielt“:** zählt nur Noten, die sonst klingen würden; Noten hinter dem Schleifenende zählen nicht. Beim Bau sieht FoF höchstens rund eine Million Noten je Spur an (R29c-04).
+- **Anzeige:** Ein Folgepaket gespielter Töne schließt nur an das Paket desselben Pulses an (R29c-05).
+- Tests `FreezeReview3Tests` (Suite `FreezeTests`).
+
+---
+
+## [1.20.118] — 2026-11-28
+
+Nachprüfung 29b durch Codex:
+- **Learn:** Nach vielen Reglerbewegungen auf einmal (voller Puffer) lernt Learn wieder weiter. Jede Learn-Sitzung hat ihren eigenen Puffer; eine späte Meldung einer alten Sitzung kann nichts Falsches zuweisen (R29b-01, R29b-08).
+- **Freeze-Speicher:** Die Grenze von 1,5 GB zählt, was wirklich belegt ist: ein abgebrochenes Einfrieren, bis seine Berechnung zurück ist, und ein alter Take, bis er freigegeben ist (R29b-03).
+- **Spurplätze:** Nach dem Einfrieren lässt FoF nur so viele neue Spuren zu, wie Plätze im Takt-Thread frei sind; die Prüfung läuft vor dem Umschalten (R29b-04).
+- **Abspielen:** Jede Freeze-Quelle hat ihre eigene Uhr; eine alte Quelle desselben Kanals stört die neue nicht. Neue Auslöser treffen nur den neuen Take (R29b-02).
+- **Klangkatalog:** Ändert ein Katalogklang das Instrument erst kurz nach dem SysEx-Paket, gilt diese Änderung als Klangänderung (Freeze bricht ab oder taut auf) (R29b-05).
+- **Notenregeln:** Freeze setzt die Mindestdauer (MIDI 5 ms, Steps 10 ms wie der Takt-Thread) vor dem Notenbuch, ein Neuanschlag kürzt also endgültig. Export: Controller hinter dem Songende fallen weg (R29b-06, R29b-07).
+- **Grenzen:** Ist das Gesamtbudget eines Pulses erschöpft, zählt der Takt-Thread den Rest auf einmal. Beim Bau hört FoF nach 131 072 Noten je Spur auf zu lesen; die Meldung nennt beide Grenzen (R29b-09).
+- **Anzeige:** Mehr als acht Töne eines Pulses: die Anzeige hält bis zum spätesten Ende (R29b-10).
+- Tests `FreezeReview2Tests` (Suite `FreezeTests`), `Review29bTests`.
+
+---
+
+## [1.20.117] — 2026-11-28
+
+Übrige Punkte der Codex-Prüfung 29:
+- **Export für Logic:** Loop-Dateien mit gleichem Kanalnamen überschreiben sich nicht mehr (`Drums.caf`, `Drums 2.caf`); die Übersicht nennt die Datei (R29-06).
+- **Gleiche Notenregeln überall** (R29-07): Export und Freeze spielen überlappende gleiche Töne wie die Wiedergabe (Neuanschlag, der spätere Schluss bleibt). Drones werden im Export nicht neu angeschlagen. Noten enden spätestens am Songende. Kürzeste Note 5 ms wie im Takt-Thread.
+- **Taktart** (R29-09): Auch sehr kurze MIDI-Schleifen (z. B. ein Takt 1/8) folgen beim Wechsel der Taktart. Ist Spur 1 eine MIDI-Spur, wechselt das Pattern „am Ende von Spur 1“ dort, wo ihre Schleife von vorn beginnt, auch wenn du sie im Lauf verkürzt.
+- **Freeze und Spur 1:** Ist der Kanal von Spur 1 eingefroren, behält Spur 1 ihren Platz, damit der Patternwechsel am Ende von Spur 1 weiter stimmt. Freeze wird abgelehnt, wenn sonst die Spurgrenze überschritten würde.
+- **Gesamtgrenze** (R29-10): Höchstens 1024 MIDI-Noten je Zeitpunkt über alle Spuren; die Statusleiste meldet Ausgelassenes. Gemessen mit 20 Spuren × 64 Noten: 0,9 ms im Takt-Thread. Mehr als acht Töne eines Pulses gehen bei Stopp alle aus. Beim Bau sammelt FoF höchstens 131 072 Noten je Spur.
+- **Learn** (R29-12): Die Plug-ins melden in einen festen Puffer (auch aus dem Audio-Thread sicher). Tauscht du währenddessen ein Plug-in oder den Ausgang, bricht Learn ab; nach einem Projektwechsel wird nichts mehr zugewiesen.
+- Tests `Review29Tests`, `MeterLoopTests` (zwei neue).
+
+---
+
+## [1.20.116] — 2026-11-28
+
+Nachbesserung Freeze nach Codex-Prüfung 29:
+- **Klang:** Vor dem Einfrieren schließen sich die Plug-in-Fenster des Kanals. Öffnest du während des Einfrierens oder danach einen Editor oder setzt die KI einen Klang, bricht das Einfrieren ab bzw. der Kanal taut auf (R29-02).
+- **Projektwechsel:** Laden oder Neu bricht laufendes Einfrieren ab; nichts landet im neuen Projekt (R29-02).
+- **Solo:** Ist eine von mehreren Spuren desselben Instruments solo, rechnet Freeze nur diese, wie beim Hören. Ein anderes Solo taut auf (R29-03).
+- **Gerätewechsel:** Nach einem Wechsel der Abtastrate wird die Freeze-Quelle neu angelegt; erneutes Einfrieren klingt wieder. Kanäle mit eigener Abtastrate lassen sich nicht einfrieren (R29-04).
+- **Speicher:** Höchstens 1,5 GB für alle eingefrorenen Kanäle zusammen, vorher geprüft, mit Meldung. Das Audio wird ohne zweite Kopie übernommen. Eine ungültige Latenzangabe eines Plug-ins bricht nicht mehr ab (R29-05).
+- **Abspielen:** Fester Rechenaufwand je Audioblock, Stille statt Warten, wenn der Take gerade wechselt. Ein zweiter gleichzeitiger Leser spielt Stille. Stopp und sofortiger Neustart: der Ausklang der alten Wiedergabe blendet aus (R29-01, R29-08).
+- **Spurplätze:** Spuren eines eingefrorenen Kanals belegen keinen Platz im Takt-Thread; eine Freeze-Spur gibt es nur in Patterns mit Audio. Freeze kann die Grenze von 256 Spuren so nicht mehr reißen (R29-08).
+- **Aux und CC:** Ein neuer Aux-Ausgang taut den Kanal auf. Eine CC-Spur hält ihr Instrument wach, damit seine Regler ankommen (R29-13).
+- Human Feel plant den Vorlauf nach der tatsächlichen Länge jedes Steps (lange Gruppen) und Freeze nach dem frühesten Nudge (R29-11, Teil von R29-07).
+- Die Offline-Berechnung startet sich einmal neu, wenn die Audio-Engine sie unterbricht.
+- Tests `FreezeReviewTests` (in der Suite `FreezeTests`).
+
+---
+
+## [1.20.115] — 2026-11-28
+
+- **Budget je Puls für MIDI-Spuren** (Codex R28-05):
+  - Höchstens 64 Noten je Spur auf einem Zeitpunkt (Puls).
+  - Gleiche Töne zur selben Zeit (überlappende Regionen, „Schleife füllen“, Overdub) werden zusammengelegt; der längere bleibt.
+  - Was darüber liegt, wird nicht gespielt, und die Statusleiste sagt es mit Spur und Anzahl.
+- **Gemessen** (ungünstigster Fall): 16 Spuren mit je 64 Noten auf demselben Puls, also 1024 Anschläge. Der Takt-Thread braucht dafür 1,2 ms (Debug-Build, MacBook), ein Puls dauert bei 120 BPM 20,8 ms. Jedes Anschlagen bekommt sein Loslassen.
+- Technisch:
+  - Flacher Ereignissatz mit skalarem Ton (`MIDIEventSnapshot.pitch` statt Liste je Note).
+  - Die Anzeige sammelt die Töne eines Pulses zu Einträgen mit je acht Tönen (`FiredNotes`).
+  - Grenzen `MIDITime.maxNotesPerPulse`/`maxEventsPerLane`, `LaneData.midiEventsBudgeted`.
+  - Tests `PulseBudgetTests`.
+
+---
+
+## [1.20.114] — 2026-11-28
+
+- **Human Feel:**
+  - **Nudge je Step:** neuer Regler NUDGE% im Step-Fenster und im Mehrfacheditor. Er setzt den Step früher oder später, um bis zu einen halben Step. Früher als 50 ms vor dem Step geht nicht (so weit plant der Takt voraus — wie beim Spurversatz).
+  - **Humanize je Spur:** im FEEL-Fenster zwei Regler, ±ms (bis 30 ms) und ±VEL (bis 40). Jeder Anschlag weicht zufällig in beide Richtungen ab. Die Taste zeigt „~“, wenn Humanize an ist. Mit Undo.
+  - Gilt für Step-Spuren; MIDI-Aufnahmen bleiben, wie gespielt.
+  - Export für Logic und Freeze übernehmen Nudge und Humanize (einmal ausgewürfelt).
+- Projektformat: optionale Schlüssel `nudge` (Step) und `humanize` (Spur), nur geschrieben, wenn gesetzt; ältere Versionen ignorieren sie.
+- Technisch: `StepSnapshot.nudge`, `TrackSnapshot.humanTime/humanVelocity`, Tick-PRNG nur bei eingeschaltetem Humanize (Zufallsfolge sonst unverändert), Clock-Vorlauf aus `earliestFeel()` (Versatz, negativer Nudge, Humanize). Tests `HumanFeelTests`.
+
+---
+
+## [1.20.113] — 2026-11-28
+
+- **Freeze wie in Logic** (Stephan: „freeze in fof integrieren? also freeze wie in logic“): im Kanalzug im Menü des Instruments **Einfrieren**. FoF lädt eine Kopie von Instrument und eingeschalteten Effekten mit demselben Klang und berechnet je Pattern die Noten aller Spuren dieses Kanals schneller als in Echtzeit — die laufende Wiedergabe merkt davon nichts. Danach spielt der Kanal das berechnete Audio, das Plug-in rechnet nicht mehr. Fader, EQ, Panorama, Stumm/Solo des Kanals bleiben live.
+  - Je Pattern eine Schleife, so lang, bis alle Spuren des Kanals wieder gemeinsam am Anfang stehen (16 gegen 15 Steps: 15 Takte; höchstens 64 Takte). Ausklänge (Hall, Release) laufen unter der nächsten Schleife weiter wie beim Plug-in.
+  - **Auftauen** von Hand im selben Menü — und automatisch, sobald sich etwas am Klang des Kanals ändert (Noten, Steps, Spuren, Stumm, Tempo, Swing, Taktart, Effektkette, Überbrücken, Audiogerät) oder das Plug-in gebraucht wird (Editor öffnen, Vorhören, MIDI-Aufnahme, KI-Klang, Klangsuche). Eine Meldung sagt es.
+  - Eingefrorene Kanäle spielen nicht vom Keyboard. Wahrscheinlichkeit und Zufall sind einmal ausgewürfelt (wie in Logic).
+  - Das Projekt merkt sich den Zustand (optionaler Schlüssel `frozen` am Kanal); nach dem Laden friert FoF den Kanal wieder ein, sobald das Instrument bereit ist.
+  - Nicht einfrierbar: Kanäle mit Aux-Ausgängen und Aux-Kanäle.
+- **MIDI-Spur beim Taktartwechsel** (Codex R28-09, Stephans Entscheidung): die Schleife behält die Zahl der Takte (vier Takte 4/4 → vier Takte 3/4). Was danach hinter dem Ende liegt, bleibt erhalten, wird abgedunkelt gezeichnet (Regionsspur, Piano Roll) und klingt nicht; zurück auf die alte Taktart klingt es wieder. Die Lage der Schleife folgt immer der Zeit seit Patternbeginn — auch, wenn man die Länge während der Wiedergabe ändert (vorher lief die alte Lage weiter, und eine danach eingefügte Spur stand anders).
+- Behoben (Export für Logic, 1.20.112): der Export belegte Wiedergabeplätze für die Spuren aller Patterns; bei sehr vielen Spuren konnten danach Spuren stumm bleiben.
+- Technisch: `FreezeRenderer` (Offline-AVAudioEngine, eigene Host-Blöcke, Latenz vorn abgeschnitten), `FreezeTake`/`FreezeCore` je Kanal-Slot (Stimmen, Hazard, Warteschlange), Lane-Payload `.frozen`, Fingerabdruck je Pattern (`validateFreezes` vor jedem Snapshot). Tests `FreezeTests`.
+
+---
+
+## [1.20.112] — 2026-11-27
+
+- **Für Logic exportieren…** (Ablage-Menü, Stephan): legt einen Ordner an mit
+  - einer **MIDI-Datei**: je FoF-Spur eine benannte Spur, Tempo, Taktart je Abschnitt, Patternnamen als Marker; Reihenfolge wie der Song (ohne Song jedes Pattern mit Inhalt, bis alle Spuren einmal durch sind, höchstens 16 Takte). Die Noten folgen den Regeln der Wiedergabe: Steplängen und Gruppen, Richtung, Swing, Spurversatz, Ratchets, Gate, Halten, Drone, Akkorde, MIDI-Regionen, Stumm/Solo; Zufall und Wahrscheinlichkeit einmal ausgewürfelt. CC-Spuren als Controller-Daten;
+  - je Plug-in dem Klang als **`.aupreset`** (in Logic im Plug-in-Kopf „Laden…“);
+  - den **Audio-Loops** als CAF;
+  - einer **Übersicht**: Kanäle, Instrument, Effekte, Fader, Panorama, Spuren, und für CC-Spuren auf Plug-in-Reglern, welche CC-Nummer in Logic welchem Regler zuzuweisen ist (eine MIDI-Datei kann keine Plug-in-Automation tragen).
+- Technisch: `LogicExport` (reine Berechnung aus `PatternSnapshot`, Standard-MIDI-Datei Typ 1, 960 Ticks/Viertel), `SequencerEngine.exportForLogic(into:name:)`, `buildPatternSnapshot` intern. Tests `LogicExportTests`.
+
+---
+
+## [1.20.111] — 2026-11-27
+
+- **Messung Plug-in-Hosting** (Leistungspaket, Teil 3): Hilfsprozess gegenüber eigenem Prozess, Surge XT ohne Noten, 256 Frames @ 48 kHz, MacBook: 1 Instanz 24 gegen 17 µs je Block, 4 Instanzen 87 gegen 67 µs, 8 Instanzen 183 gegen 127 µs (Blockzeit 5333 µs). Der Prozessaustausch kostet rund 7 µs je Plug-in und Block.
+- **Entscheidung:** keine Verteilung des Mixers auf mehrere Kerne. Sie senkt die Gesamtlast nicht, die schweren Plug-ins (Emulatoren) rechnen schon mehrfädig, und sie würde den Kern der Audioausgabe und das Timing berühren. Wirksam sind ruhende Instrumente (1.20.109) und wahlweise der eigene Prozess (1.20.110).
+- Technisch: `PluginHostingCostBenchmark` (nur mit `TEST_RUNNER_FOF_BENCH=1`), Ergebnis `fof-plugin-hosting-cost.txt`.
+
+---
+
+## [1.20.110] — 2026-11-27
+
+- **Plug-ins im eigenen Prozess (je Plug-in, je Rechner):** Im Auswahlmenü eines Instrument- oder Effektplatzes „Im eigenen Prozess laden“. Dann läuft das Plug-in direkt in FoF statt im Hilfsprozess von macOS — ohne Austausch zwischen zwei Prozessen bei jedem Audioblock, auf älteren Macs spürbar leichter. Preis: stürzt das Plug-in ab, schließt sich FoF. Instrumente laden beim Umschalten sofort neu (Klang bleibt), Effekte ab dem nächsten Laden (CC-Ziele bleiben gültig). Standard bleibt der Hilfsprozess.
+- Signatur: `com.apple.security.cs.disable-library-validation` (fremd signierte Plug-ins), `allow-jit` und `allow-unsigned-executable-memory` (Emulatoren wie Osirus, Xenia, JE8086 übersetzen zur Laufzeit).
+- Technisch: `PluginLifecycle.runsInProcess/setRunsInProcess` (UserDefaults `pluginsInProcess`, `componentKey`), `instantiate` ohne `.loadOutOfProcess`, `InstrumentRack.setRunsInProcess`. Tests `InProcessPluginTests` (AUReverb2, Surge XT falls installiert).
+
+---
+
+## [1.20.109] — 2026-11-27
+
+- **Ruhende Instrumente (wie Logic):** Ein Instrument, das keine Spur im laufenden oder vorgemerkten Pattern oder im Song spielt, rechnet nach 3 s Stille nicht mehr. Im Kanalzug steht dann „ruht“. Es wacht sofort auf, sobald es gebraucht wird: Patternwahl, Song, Stummschaltung aufheben, Keyboard-Fokus, Vorhören, Editor öffnen. Spart vor allem bei Emulatoren (Osirus, Xenia, JE8086) viel Rechenleistung. Abschaltbar in den Einstellungen („Unbenutzte Instrumente ruhen lassen“).
+- Hinweis: „Instrument ausschalten“ im Kanalzug sperrt nur die Noten, das Plug-in rechnet weiter; ruhen lässt es FoF, wenn keine Spur es braucht.
+- Technisch: `Live.sleeping`, `rewire` trennt Instrument und Kette vom Gain, `InstrumentRack.updateSleep(wakeOnly:)` im Wächter (4 Hz) und vor jedem Snapshot, `wake` beim Vorhören/Editor, `SequencerEngine.instrumentChannelsInUse` (Spuren mit Inhalt, nicht stumm; aktuelles, vorgemerktes Pattern, Song; Keyboard-Fokus). Kanäle mit Aux-Abgängen ruhen nicht. Tests `InstrumentSleepTests`.
+
+---
+
+## [1.20.108] — 2026-11-27
+
+- **Learn für CC-Spuren** (Stephan): Taste „Learn“ im Kopf einer CC-Spur auf einem Instrumentenkanal. Danach einfach den gewünschten Regler im Plug-in bewegen — er wird das Ziel der Spur, ein Undo-Schritt. Ist kein Editor des Kanals offen, öffnet sich das Instrument. Regler, die sich von selbst bewegen (LFO, Hüllkurve), und die Ziele der CC-Spuren dieses Kanals zählen nicht. Esc, ein zweiter Klick oder 30 s ohne Bewegung brechen ab. Instrument und Effekte des Kanals gehen beide.
+- **„NEU“ heißt jetzt „MITTE“** (EN „CENTER“) und erklärt sich im Tooltip: alle Steps auf den Mittelwert 64.
+- Technisch: `ParameterLearn` (eigenes Zustandsobjekt, Beobachter der Parameterbäume, Anfangsruhe 0,4 s, Sitzungsnummer), `SequencerEngine.toggleParameterLearn`, `InstrumentRack.learnSources/anyEditorOpen`, `CCLearnButton`, `showTransportHint(_:beep:)`. Tests `ParameterLearnTests`.
+
+---
+
+## [1.20.107] — 2026-11-27
+
+- **Effekte ziehen unter macOS 12:** Auf dem iMac begann das Ziehen eines Effektplatzes nie; Verschieben und Tauschen im Kanalzug gingen deshalb nicht. Jetzt beginnt das Ziehen in AppKit selbst, auf allen Systemen gleich. Klick auf das linke Feld schaltet weiter ein/aus, Klick in die Mitte öffnet den Editor, das rechte Feld öffnet die Auswahl.
+- **Klänge durchsuchen:** Ohne laufende Audio-Diagnose fragt FoF bei einem Klangwechsel im Plug-in nichts mehr beim Plug-in nach (jede Rückfrage ging an den Hilfsprozess).
+- Technisch: `HoverTracker` mit Nutzlast übernimmt Klick und Ziehen (`NSDraggingSource`, Schwelle 3 pt); `.onDrag` am Effektplatz entfällt, das Ablageziel bleibt `EffectDropDelegate`. Test `MixerSlotDragTests`.
+
+---
+
+## [1.20.106] — 2026-11-27
+
+- **Projekt mit fehlendem Plug-in:** Ein auf diesem Rechner nicht installiertes Plug-in bleibt nur selbst grau. Bisher konnte es unter macOS 12 das Laden aller folgenden Plug-ins und die Wiedergabe blockieren (iMac, Projekt mit „UADx Lion 68“, das dort fehlt).
+- Technisch: `PluginLifecycle.instantiate` prüft vorher mit `AudioComponentFindNext`, ob die Komponente registriert ist; sonst sofort nil ohne Auftrag an `AUHostingServiceXPC`. Diagnose `loadError` „not installed“. Test `missingPluginFailsAtOnceWithoutLoading`.
+
+---
+
+## [1.20.105] — 2026-11-26
+
+Abschluss Paket 2 nach Codex-Prüfung 28j:
+- **Aufnahmespur während der Wiedergabe wechseln:** Die erste Note auf der neuen Spur geht nicht mehr verloren. Der Abschluss der alten Spur nimmt nur noch deren eigene Tasten.
+- **Ganz kurzer Start und Stopp:** Die Stoppgrenze bleibt erhalten, bis alle Pulse dieser Wiedergabe verarbeitet sind. Ein Puls nach dem Stopp öffnet keine Aufnahme mehr, und die Aufnahme bleibt nicht offen hängen.
+- **Aus- oder Umschalten unter starker Last:** Der letzte Puls der alten Spur wird im selben Durchgang mit abgeholt.
+- Bekannte Grenzen (dokumentiert in ENGINEERING): Spielen während eines Pulsverlusts, Noten im Fenster eines negativen Spurversatzes beim Stoppen, Hinweis „vor dem hörbaren Beginn“ bei abgebrochenem Start.
+- Technisch: feste Kante eines abgeschlossenen Schlüssels nur für dessen Generationen (`stepFinished`), Stoppeinträge bleiben bei wartenden Pulsen der Sitzung, `tickDone` vor dem Abholen gelesen (`tickDoneSeen`). Tests `MIDITakeContractTests` (37).
+
+---
+
+## [1.20.104] — 2026-11-25
+
+Nachbesserung Paket 2 nach Codex-Prüfung 28i — der Takt-Thread meldet, wie weit er ist:
+- **Keine Zuordnung nach der Uhr:** Eine Note wird erst eingeordnet, wenn der nächste Puls gemeldet ist. Auch ein kurz hängender Takt-Thread kann eine Note nicht mehr ins falsche Pattern legen.
+- **Echter Pulsabstand:** Bei externer Clock zählt der tatsächliche Abstand zweier Pulse, nicht der erwartete.
+- **Pulsverlust:** Fehlt ein Puls, endet die Aufnahme genau dort; danach beginnt eine neue, mit Hinweis.
+- **Kurz vor dem Ausschalten gespielt:** Wird jetzt zuverlässig geschrieben, die Aufnahme arbeitet weiter, bis alles erledigt ist. Bleibt die externe Clock aus, schließt sie nach einer halben Sekunde.
+- **⌘Z genau beim externen Stopp:** wartet mit Hinweis, bis der Stopp übernommen ist.
+- **Taktzahl während der Aufnahme geändert:** davor und danach je eine eigene Aufnahme, Lage nach der neuen Länge.
+- **Spurversatz:** Die Aufnahme beginnt dort, wo die Spur hörbar wird (Stephan).
+- Technisch: `MIDIPulseRecord.seq`, `MIDIRecordLink.tickStarted/tickDone`, Lauf mit Klangzeit des Folgepulses und Schleifenlänge, feste Kanten (Ruhe, Tick nach dem Zurückziehen, 500 ms), `transportIdle`/`transportStopping`. Tests `MIDITakeContractTests` (35).
+
+---
+
+## [1.20.103] — 2026-11-25
+
+Nachbesserung Paket 2 nach Codex-Prüfung 28h — MIDI-Aufnahme entscheidet nur über bekannte Zeit:
+- **Rückgängig während der Aufnahme:** Auch eine noch nie abgeholte Aufnahme wird zuerst sauber abgeschlossen und dann zurückgenommen. Während ein Stopp noch abgeschlossen wird, wartet Rückgängig mit Hinweis.
+- **Ausschalten:** Schon vorausgeplante Pulse öffnen danach keine neue Aufnahme; die Aufnahme schließt auch, wenn die externe Clock ausbleibt.
+- **Keine Zuordnung über eine unbekannte Grenze:** Eine Note wird erst eingeordnet, wenn feststeht, zu welchem Pattern ihre Zeit gehört. Verspätete oder rückläufige Pulse und Verluste melden „unvollständig“, statt zu raten.
+- **Schneller Neustart:** Gleiche Taste in zwei Aufnahmen kurz hintereinander bleibt getrennt; Rückgängig nimmt immer zuerst die jüngere.
+- **Notenlänge über Tempowechsel und Schleifenende** stimmt jetzt (gezählt in Pulsen).
+- **Beginn:** Aufgenommen wird ab dem hörbaren Beginn; Noten davor werden gemeldet (Stephan).
+- Speicher bleibt bei stundenlang scharfer Spur klein; Spurerkennung über die volle Kennung.
+- Technisch: bestätigte Zeit t − 30 ms (Pulse liegen auf `outTime ≥ jetzt`), Empfangsgrenze `closedAt` je Schlüssel, Lauf ohne Pulshistorie mit fortlaufender Pulsnummer, gehaltene Tasten je Lauf, Take beim Öffnen des Laufs reserviert, Undo-Schnitt als definierte Ausnahme, `TrackSnapshot.recordHi/Lo`, Aufräumen von Schlüsseln und Sitzungen. Neue Hinweise `midiRecordBeforeStart`, `undoWhileRecordingSettles`. Tests `MIDITakeContractTests` (28).
+
+---
+
+## [1.20.102] — 2026-11-25
+
+Abschluss Paket 2 nach Codex-Prüfung 28g — der Takt-Thread bestimmt, wohin eine gespielte Note gehört:
+- **Song mit A → B → A:** Was während B gespielt wird, landet nicht in A; die beiden Durchläufe von A werden zwei getrennte Aufnahmen.
+- **Start vom externen Gerät:** Auch die allererste Note direkt nach dem Start zählt.
+- **Stopp, der kurz warten muss:** Die Aufnahme wird erst nach dem echten Stoppabschluss fertig, mit der Zeit des Stoppbefehls.
+- **Taste genau beim Stopp losgelassen:** Kommt das Loslassen bis zu 30 ms zu spät an, zählt es noch; noch später wird es gemeldet.
+- **Tempowechsel und Spurversatz:** Jede Note wird mit dem Tempo eingeordnet, das beim Spielen galt; der Spurversatz verschiebt nur die Lage, nicht die Grenze beim Patternwechsel.
+- **Mehrere wartende Aufnahmen derselben Spur** werden in der richtigen Reihenfolge geschrieben; jede ist ein eigener Rückgängig-Schritt.
+- Technisch: `MIDIPulseRecord` je Puls (Sitzung, Aktivierung, Transport- und Klangzeit, Pulsdauer, Lage) über `MIDIRecordLink.records`; Spurerkennung über `TrackSnapshot.recordIdent`; Läufe statt Abschnitte, Nachfrist 30 ms, Stoppgrenze erst nach `completeStop`; Takes je Lane in Reihenfolge, ein Abschluss je Durchgang, höchstens 64 offen. Tests `MIDITakeContractTests` (17), u. a. Start vom MIDI-Eingang vor dem ersten Abholen, aufgeschobener Stopp mit festgehaltenem Tick, A→B→A mit Tempowechsel und Versatz, Reihenfolge wartender Takes.
+
+---
+
+## [1.20.101] — 2026-11-25
+
+Nachbesserung Paket 2 nach Codex-Prüfung 28f — die MIDI-Aufnahme schließt an festen Grenzen ab:
+- **Stopp:** Alles, was bis zum Druck auf Stopp gespielt wurde, kommt in die Aufnahme, auch die letzten Millisekunden. Eine gehaltene Taste endet genau dort. Beim Songende gilt dessen geplante Zeit.
+- **Patternwechsel während der Aufnahme:** Die Aufnahme endet an der Taktgrenze des Wechsels, in der Taktart des alten Patterns. Noten, die schon ins neue Pattern fielen, landen nicht mehr im alten.
+- **Aufnahme auf eine andere Spur umschalten**, während die erste noch bearbeitet wird: Die Noten bleiben jeweils in ihrer Spur. Eine wartende Aufnahme wird auch nach dem Ausschalten fertig geschrieben.
+- **Rückgängig während einer Mausbewegung** in Regionsspur oder Piano Roll tut nichts und sagt „Rückgängig wartet“, statt die Bewegung zu stören. Danach wirkt es normal.
+- **Verlorene Tasten** (sehr dichtes Spiel) werden gemeldet, auch wenn noch keine Note fertig war.
+- Technisch: `MIDIRecorder.Section` mit Sitzung, Spurinstanz, Bindung, Dokument, Generation, Taktart und 64-Bit-Nummer; `MIDIRecordLink` (zwei Sequenzschlösser) statt `midiRecordKey`/`midiRecordLoopStart` mit 8-Bit-Marke; Einordnen erst nach Bestätigung durch den Tick; Grenzen aus `stop`/Songende/`finishStop`, Versiegeln am Ende von `completeStop`; Patternwechsel nach dem Setzen des Index; `MIDIRecordRing.token` vor der Empfangszeit; `prepareDocumentUndo`; `registeredTakes` im Transport-Undo. Tests `MIDITakeContractTests` (13) über echten EXT-Transport ohne vorgetäuschte Wiedergabe.
+
+---
+
+## [1.20.100] — 2026-11-25
+
+- **Auf einen KI-Vorschlag antworten:** Unter einem Vorschlag kann man jetzt schreiben, was anders sein soll („Kick doppelt so oft“, „Bass tiefer“). Die KI überarbeitet dann genau diesen Vorschlag, statt neu zu planen; Übernehmen und Verwerfen bleiben. Ein Hinweis unter dem Vorschlag sagt das.
+- Technisch: `AssistantModel.reviseProposal` — bisheriger Wunsch plus Änderung, letztes Rezept als Grundlage, ohne Planungsschritt. Test `ProposalReplyTests`.
+
+---
+
+## [1.20.99] — 2026-11-25
+
+Rückmeldungen von Stephan zu MIDI-Spuren:
+- **MIDI-Spur löschen:** Der Spurkopf hat jetzt das Kreuz oben links wie Step- und CC-Spuren.
+- **Taste R:** Ist eine MIDI-Spur ausgewählt, schaltet R ihre Aufnahme ein und aus wie die Aufnahmetaste im Spurkopf. Bei einer Audio-Loop-Spur oder ohne passende Auswahl wie bisher der Audio-Loop. Menü „Sequencer › Aufnahme / Ende“.
+- **Keyboard sofort spielbar:** Wer einer Spur einen Ausgang gibt, wählt sie damit aus; das Keyboard spielt sofort deren Instrument. Auch ein im Stillstand geladenes Instrument ist ohne Spurwechsel spielbar.
+- Technisch: `SequencerEngine.toggleRecordingForFocus`; `setOutput` setzt `laneFocus` und das Keyboard-Ziel; `rack.onRoutingChange` führt im Stillstand `updateLiveKeys` nach (vorher nur im Lauf über den Snapshot). Tests `MIDIHeaderAndKeysTests` (3).
+
+---
+
+## [1.20.98] — 2026-11-25
+
+Paket 2 nach Codex-Prüfung 28: Aufnahme, Bearbeiten und Rückgängig überschreiben sich nicht mehr.
+- **Ein Take gehört zu genau einer Aufnahme.** Stopp und schneller Neustart ergeben zwei getrennte Takes; Tasten, die vor dem Neustart gedrückt oder verspätet gemeldet wurden, landen nicht im neuen Take.
+- **Gehaltene Taste beim Stopp** endet zur Stoppzeit; das spätere Loslassen schreibt nichts mehr.
+- **Bearbeiten während der Aufnahme:** Eine laufende Geste in Regionsspur oder Piano Roll und die Aufnahme warten aufeinander statt sich zu überschreiben. Solange ein Take schreibt, lehnen Regionsspur und Piano Roll eigene Änderungen ab und zeigen „Diese MIDI-Spur nimmt gerade auf“.
+- **Rückgängig während der Aufnahme** schließt den Take zuerst als eigenen Schritt ab und nimmt ihn dann zurück; die Aufnahme bleibt eingeschaltet.
+- **Patternwechsel, Laden, Neues Projekt:** Der Take schließt gegen die Spur, auf der er begonnen hat, oder wird beim Projektwechsel verworfen — nie in eine fremde Spur.
+- **Audio-Loop-Kanäle** bekommen auch nach einem Patternwechsel verschiedene Namen; die Spur trägt in jedem Pattern den Namen ihres Kanals.
+- Technisch: `MIDIRecorder.Take` an `documentEpoch`, Spurinstanz, Transportsitzung und Ring-Generation gebunden; `TickKernel.midiRecordKey` (gültig, Marke, Slot, Epoche) statt `midiRecordSlot`, Anker mit Marke; Abschluss über `completeStop`, `cancelInteractionSession`, Laden/Neu und `settleBeforeDocumentUndo`; Schreibautorität `LaneData.regionsOwner` mit `claimRegions`/`releaseRegions`; `freshCopy` klemmt Regionen. Neue Tests `MIDITakeContractTests` (9) sowie Ende-zu-Ende-Tests für fehlgeschlagenes Kopieren/Einfügen und Loop-Namen über Patterns.
+
+---
+
+## [1.20.97] — 2026-11-25
+
+Abschluss Paket 1 nach Codex-Nachprüfung 28d:
+- **Zu kurze Steps aus einer Datei** werden genau auf einen Puls verlängert. 1.20.96 machte daraus je nach gespeicherter Zahl 1,5 oder fast 2 Pulse.
+- **„Schleife füllen“ auf voller MIDI-Spur** ändert nichts mehr am Projekt: kein leerer Rückgängig-Schritt, keine Änderungsmarke, nur der Hinweis „MIDI-Spur voll“.
+- **Audio-Loop-Spuren** bekommen bei ausgeschöpftem Spurzähler auch im Mixer verschiedene Namen, gleich wie die Spur.
+- **Fehlgeschlagenes Einfügen** eines Patterns heißt jetzt „Pattern nicht eingefügt“.
+- Technisch: `normalizedLength` begrenzt zuerst nach oben und liefert unter einem Puls `(1, 6)` (ein neuer Test fand dabei einen Überlauf in der Zwischenfassung); `Pattern.ordinalForNewTrack` für Spur und Kanal; exakte Grenztests für `HostTime.scaled`; Test für „Schleife füllen“ bei 1023 und 1024 Regionen über das echte Kontextmenü.
+
+---
+
+## [1.20.96] — 2026-11-25
+
+Nachbesserung nach Codex-Nachprüfung 28c (Absturzteil war geschlossen, offen waren Vertragsreste):
+- **Swing aus einer Datei** wird in der richtigen Einheit begrenzt: gespeichert sind 50 bis 75, was der Regler als 0 bis 100 % zeigt. 1.20.95 erlaubte versehentlich bis zum doppelten Höchstwert und auch Swing in die Gegenrichtung.
+- **Volle MIDI-Spur, Doppelklick und ⌥-Ziehen:** Ist die Grenze erreicht, entsteht keine Auswahl auf eine nicht angelegte Region oder Note mehr. Die Meldung „MIDI-Spur voll“ erscheint auch bei diesen Gesten, höchstens alle zwei Sekunden statt bei jeder Mausbewegung. „Schleife füllen“ füllt bewusst bis zur Grenze und meldet dann.
+- **Aufnahme am Limit:** Eine gehaltene Note, die beim Stoppen nicht mehr passt, meldet sich wie jede andere.
+- **Abgelehnte Dateien nennen den Grund** samt Grenze (z. B. „more than 1024 regions in one MIDI track“). Pattern kopieren oder einfügen zeigt einen Fehler an, statt still den alten Inhalt zu behalten.
+- **Steplängen:** Ältere eigene Brüche mit fünfstelligen Zahlen (bis 1.20.93 eingebbar) laden exakt; Längen unter einem Puls sind in Datei, Eingabe und KI gleichermaßen ungültig.
+- **Zeitumrechnung** bei Extremwerten exakt statt nur absturzsicher.
+- **Spurnamen:** Ist der Spurzähler ausgeschöpft, bekommt die neue Spur die kleinste freie Nummer statt eines doppelten Namens.
+
+---
+
+## [1.20.95] — 2026-11-25
+
+Nachbesserung nach Codex-Nachprüfung 28b:
+- **Tempo und Swing aus einer Datei** werden auf die Bereiche der Bedienung gebracht (20 bis 300 BPM, Swing 0 bis 100). Ein Projekt mit Tempo 0 konnte FoF beim Abspielen beenden.
+- **Eigene Steplängen bleiben exakt.** 1.20.94 hatte den Nenner einer Steplänge auf 96 begrenzt und damit selbst eingegebene Werte wie „7/97“ einer ganzen Note beim Laden verändert. Jetzt gilt ein gemeinsamer Vertrag für Bedienung, KI und Datei (Nenner bis 9999, höchstens 8 Takte 16/16). Gültige Brüche bleiben unverändert, nur unsinnige Werte werden angepasst. Das Eingabefeld nimmt höchstens vier Ziffern je Zahl und stürzt bei riesigen Zahlen nicht mehr ab.
+- **Nichts wird mehr still gekürzt.** 1.20.94 hatte Regionen über 256 und Noten über 8192 beim Laden weggeschnitten. Jetzt dürfen es 1024 Regionen je MIDI-Spur (so viele erzeugt „Schleife füllen“ höchstens) und 16384 Noten je Region sein. Eine Datei darüber öffnet nicht und meldet den Grund; das offene Projekt bleibt. Bearbeiten, „Schleife füllen“ und Aufnahme über die Grenze hinaus zeigen „MIDI-Spur voll“ in der Statusleiste statt Material zu verlieren.
+- **Spurzähler** aus alten Dateien kann nicht mehr überlaufen (Name „Track“ mit riesiger Zahl).
+- Technisch: `PresetManager.validTempo`, `TrackData.isValidLength`/`normalizedLength` (gültige Brüche exakt), `parseFraction` mit Ziffernbegrenzung, `MIDIRegion.fitsLimits`, Ablehnung im Decoder statt `prefix`, `.setRegions` schreibt keine Überfüllung, `MIDIRecorder.insert` wirft `MIDIRecordFull`, `Pattern.maxTrackOrdinal`, `HostTime` mit begrenztem Zahlenraum und sättigend. Tests für INT und EXT (On-Verschiebung 50 ms, Off-Abstände), Tempo 0, Bruch 112/97, Mengen an und über der Grenze, Spurzähler.
+
+---
+
+## [1.20.94] — 2026-11-25
+
+- **Kein Absturz mehr bei kurzen Noten mit negativem Spurversatz** (Codex-Prüfung 28, R28-01). Eine sehr kurze Note auf einer MIDI-Spur oder ein Step mit kleinstem Gate auf einer Spur mit Versatz nach vorn (bis −50 ms) konnte FoF während der Wiedergabe beenden. Grund: Die Wartezeit, nach der die Anzeige die gespielten Noten wieder löscht, wurde negativ und ließ sich nicht in eine vorzeichenlose Zahl umwandeln. Die Wartezeit ergibt sich jetzt aus dem tatsächlich geplanten Off-Zeitpunkt und ist nach unten und oben begrenzt.
+- **Projektdateien mit unsinnig großen Zahlen öffnen sicher** (R28-02). Steplängen, Schleifenlänge, Lage und Länge von Regionen und Noten werden schon beim Lesen der Datei auf ihre fachlichen Grenzen gebracht, bevor Wiedergabe oder Anzeige sie sehen. Grenzen: Nenner der Steplänge höchstens 96, Zähler höchstens die längste Steplänge (8 Takte 16/16) in diesem Nenner; Lage und Länge von Regionen und Noten höchstens 64 Takte 4/4 (245.760 Ticks); höchstens 256 Regionen je MIDI-Spur und 8192 Noten je Region. Dieselben Grenzen gelten beim Einfügen, für Versionen, für den KI-Assistenten und für jede Änderung der Regionen in der Bedienung.
+- Technisch: `HostTime.displayDelayMs(from:to:)` (Ganzzahl, sättigend) im Step- und MIDI-Zweig des Tick-Kerns; `HostTime.machToNanos` sättigt statt abzubrechen, `HostTime.shifted` lässt nicht endliche Sekunden unverändert. `LaneData.init(from:)` ruft `clampToValidRanges()`; `replaceProject` klemmt vor `patterns = …` und damit vor dem ersten Snapshot; `ModelWriter` `.setRegions` klemmt über `MIDIRegion.clamped`. Format unverändert; gültige Dateien laden wie bisher.
+
+---
+
+## [1.20.93] — 2026-11-24
+
+- **MIDI-Spuren mit Regionen wie in Logic.** Neue Spurart „MIDI-Spur“ (Plus-Menü und Spurmenü „Spur darunter einfügen“). Statt Steps liegen darin Regionen mit frei gesetzten Noten. Die Spur läuft wie jede FoF-Spur in ihrer eigenen Schleife, anfangs vier Takte; die Länge (1 bis 64 Takte) wählt man im Spurkopf.
+- **Regionen bearbeiten:**
+  - Doppelklick auf eine leere Stelle legt eine Region über einen Takt an.
+  - Ziehen verschiebt die Region taktweise, mit ⌘ in Sechzehnteln, mit ⌥ als Kopie.
+  - Der rechte Rand ändert die Länge.
+  - Rechtsklick: In Piano Roll öffnen, Duplizieren, Schleife füllen, Stummschalten, Löschen; auf leerer Fläche „Neue Region“.
+- **Piano Roll.** Doppelklick auf eine Region öffnet ein eigenes Fenster mit Klaviatur, Raster und Anschlagsleiste:
+  - Doppelklick oder ⌘-Klick setzt eine Note in Rasterlänge.
+  - Ziehen verschiebt (Zeit im Raster, Tonhöhe in Halbtönen), der rechte Rand ändert die Länge, ⌥-Ziehen kopiert, Ziehen auf leerer Fläche wählt mit einem Rechteck aus.
+  - ⌫ löscht, ↑↓ transponiert (mit ⇧ um eine Oktave), ←→ verschiebt ums Raster, ⌘A wählt alles, Q quantisiert.
+  - Raster: 1/1 bis 1/32, Triolen, aus. „Quantisieren“ setzt die gewählten Noten (ohne Auswahl alle) aufs Raster.
+  - Anschlag: in der unteren Leiste zeichnen.
+  - Klick auf die Klaviatur spielt den Ton an. Scrollen verschiebt, ⌘-Scrollen oder Zwei-Finger-Zoom zoomt.
+  - Der Wiedergabeort läuft mit.
+- **Aufnahme vom MIDI-Keyboard.** Die Aufnahmetaste im Spurkopf schaltet die Aufnahme ein. Während der Wiedergabe kommen die gespielten Noten in die Spur, in die Region an ihrer Stelle oder in eine neue Region „Aufnahme“, die taktweise wächst. Das ist ein Overdub in der Schleife: Was man einspielt, klingt ab dem nächsten Durchlauf mit. Eine Aufnahme endet mit einem zweiten Klick oder dem Stopp und lässt sich mit ⌘Z in einem Schritt zurücknehmen. Das Keyboard spielt dabei das Instrument der Spur.
+- Alle Bearbeitungen haben Undo, je Geste ein Schritt.
+- **Dateiformat:** Die Spurart `"kind": "midi"` ist neu. Dazu kommt der Schlüssel `regions` mit den Noten als `[Beginn, Länge, Ton, Anschlag]` in Ticks (960 je Viertel). Projekte mit MIDI-Spuren laden in älteren Versionen nicht. Projekte ohne MIDI-Spuren bleiben unverändert.
+- Technik: Der Taktgeber bekommt die Noten vorberechnet und nach Zeit sortiert im Wiedergabestand. Je Puls sucht er die fälligen Noten, ohne Speicher anzulegen. Noten zwischen zwei Pulsen klingen mit genauem Zeitversatz. Die Aufnahme läuft über einen eigenen Ring vom Keyboard-Eingang. Die Lage in der Schleife rechnet Main aus dem Schleifenbeginn, den der Taktgeber für die aufnehmende Spur meldet.
+
+## [1.20.92] — 2026-11-24
+
+- **Erst planen, dann bauen.** Für ein neues Projekt schreibt die KI zuerst einen kurzen Plan und noch keine Noten. Im Chat erscheint er als Karte mit:
+  - Stil, Tempo und Taktart.
+  - Den Patterns mit Idee und Akkorden je Takt.
+  - Dem Ablauf des Songs.
+  - Den Spuren mit Instrument und Klangwunsch.
+- **Rückfragen und Änderungen:** Ist etwas Wichtiges unklar, stellt die KI im Plan bis zu drei Rückfragen. Antworten und Änderungen schreibt man einfach ins Eingabefeld. Die KI schreibt den Plan dann neu.
+- **Bauen:** „Bauen“ setzt den Plan um. Auf Wunsch geschieht das Pattern für Pattern. Dann prüft FoF jedes Pattern sofort, ein Fehler betrifft nur dieses Pattern, und am Ende setzt FoF alles zum Projekt mit Ablauf zusammen. Mit „Plan verwerfen“ fängt man neu an.
+- **Klangvorschläge je Spur:** Zu jeder Spur, deren Instrument im Klangkatalog steht, sucht FoF bis zu fünf passende Klänge zum Klangwunsch des Plans. Die Karte zeigt sie, und die KI wählt beim Bauen daraus. Bisher musste sie aus einer langen Liste nach dem Namen raten.
+- **Arbeitsweise einstellbar:** In den Einstellungen gibt es „Arbeitsweise“ mit vier Möglichkeiten:
+  - Automatisch: Der eigene Server plant und baut Pattern für Pattern. Claude, Codex und Mistral planen und bauen in einem Zug.
+  - Rezept in einem Zug: wie bisher.
+  - Erst Plan, dann bauen.
+  - Erst Plan, dann Pattern für Pattern.
+  - Patterns entstehen immer in einem Zug, ebenso beim Weg „Kopieren“.
+- **Kurze Planungsanfrage:** Die Planungsanfrage enthält nicht die ganze Rezeptanleitung, nur das Nötige und die Akkordfolgen aus Lizzio und Callipari. Das schont lokale Modelle wie Qwen.
+
+## [1.20.91] — 2026-11-24
+
+- **Neues Projekt mit eigenen Kanälen.** Ein neues Projekt vom KI-Assistenten übernimmt nicht mehr einfach die Kanäle des alten Projekts. Die KI legt die Instrumente neu an, passend zur Musik. Wer die alten Kanäle behalten will, schaltet in den Einstellungen „Neues Projekt: Kanäle des offenen Projekts weiterverwenden“ ein.
+- **Drums wählbar.** In den Einstellungen gibt es die Auswahl „Drums“ mit drei Möglichkeiten:
+  - „KI entscheidet“.
+  - Ein vorhandener Kanal: Er bleibt auch im neuen Projekt, mit seinem Kit, z. B. Shortcircuit. Die KI spielt alle Drum-Spuren darauf und lädt dort nichts anderes.
+  - Ein installiertes Instrument: Es kommt in einen neuen Kanal „Drums“.
+
+## [1.20.90] — 2026-11-24
+
+- **Die KI kennt die Akkordfolgen aus Lizzio und Callipari.** Die 17 Folgen, mit denen der Würfel der Pad-Spuren arbeitet, stehen jetzt auch in der Anleitung für den KI-Assistenten. Zu jeder Folge stehen Name, Buch mit Seiten und die Stufen, z. B. „Andalusian (Lizzio, Chord Progression Codex, S. 93–94, 236): i – bVII – bVI – V“. Man kann also schreiben „Pad mit der Neapolitaner-Folge in d-Moll“ oder „die Folge von Lizzio S. 290“. Die Liste entsteht aus denselben Daten wie der Würfel, Anleitung und App laufen also nie auseinander.
+
+## [1.20.89] — 2026-11-24
+
+- **Richtige Akkordnamen auf den Step-Tasten.** Anlass war Stephans Hinweis zu „Cantaloupe Island“: Dort stand „G#maj7“, gemeint war Fm9.
+  - **Vorzeichen nach der Tonart:** Hat die Spur eine Skala eingestellt, gilt die. Sonst nimmt FoF die Dur-Tonart, zu der die meisten Töne des Patterns passen. Danach heißen die schwarzen Tasten mit b (As, Des, Es …) oder mit Kreuz (Fis, Cis …). Ist das nicht eindeutig, gelten die üblichen Leadsheet-Namen: Db, Eb, F#, Ab, Bb.
+  - **Grundton vom Bass:** Spielt das Klavier ohne Grundton, wie im Jazz üblich, nimmt FoF den Basston dazu. Als Bass gilt eine Spur mit „Bass“ im Namen, sonst die tiefste Notenspur unter dem Akkord. Ist der Akkord derselbe wie auf der Eins des Takts, zählt der Bass auf der Eins. Ein neuer Akkord mitten im Takt nimmt den Bass bei seinem Anschlag. Ergibt sich so ein bekannter Akkord, heißt er so: As C Es G über F wird Fm9, F Ces Es As über Des wird Db9, F A C E über D wird Dm9. Durchgangstöne des Basses, die zum Akkord gehören, ändern den Namen nicht. Einen Schrägstrich gibt es nur für einen Basston außerhalb des Akkords.
+  - Dazu kommen neue Akkordarten: m11, 11, 7♭9, 7♯9, 7♯11, 9sus4, 7sus4, 6/9, m(maj7) und weitere. Eine fehlende Quinte zählt nicht als Unterschied.
+  - Die Namen gelten auf den Tasten und in der Step-Karte. An den Noten und an der Projektdatei ändert sich nichts.
+
+## [1.20.88] — 2026-11-24
+
+- **Codex nimmt wieder seine eigene Einstellung.** Neuer Schalter „Modell und Nachdenken wie in Codex eingestellt“, von Anfang an eingeschaltet. FoF liest dann Modell und Nachdenken aus der Codex-Einstellung des jeweiligen Macs (`~/.codex/config.toml`) und zeigt beide an. Andere Teile dieser Datei (Werkzeuge, Regeln, Zusatzdienste) nutzt FoF weiterhin nicht. Wer Modell und Nachdenken selbst wählen will, schaltet den Schalter aus. Anlass: Auf dem iMac kannte die ältere Codex-Fassung das Modell vom MacBook nicht.
+
+## [1.20.87] — 2026-11-24
+
+- **Modell für Claude und Codex wählbar.** In den Einstellungen des KI-Assistenten gibt es bei „Claude-Abo“ und bei „ChatGPT-Abo/Codex“ ein Feld „Modell“. Leer heißt: das Standardmodell des Programms, wie bisher. Bei Claude gehen zum Beispiel „opus“, „sonnet“ oder ein vollständiger Name, bei Codex ein Codex-Modellname. Die Zeile „Aktiv“ zeigt das eingestellte Modell.
+- **Codex: Nachdenken einstellbar.** Es gibt vier Stufen: kurz, mittel (Vorgabe wie bisher), lang und sehr lang. Länger dauert länger und verbraucht mehr vom Abo, gibt aber meist sauberere Rezepte.
+
+## [1.20.86] — 2026-11-24
+
+- **Eindeutigere Anleitung für die KI.** Ein Modell musste bisher an mehreren Stellen raten, und denkende Modelle wie Qwen grübelten dort lange. Jetzt steht ausdrücklich da:
+  - „bars“ im Song zählt Takte, keine Wiederholungen. Ein Pattern hat keine feste Länge, jede Spur läuft in ihrer eigenen Schleife. Dazu ein Rechenbeispiel: 64 Sechzehntel dauern 4 Takte, „bars: 8“ spielt sie zweimal.
+  - Wie man eine viertaktige Akkordfolge schreibt.
+  - Dass „events“ allein reichen, damit eine Spur spielt.
+  - Dass eine Spur pausieren darf.
+  - Außerdem steht die Zeichenerklärung für „hits“ wieder an der richtigen Stelle.
+- **Spur mit fehlendem Instrumentenkanal (Codex R27-01).** Eine solche Spur zählt nicht mehr zu Solo. Bisher konnte sie auf Solo alle anderen Spuren stummschalten. Beim Stoppen, beim Vorhören und beim Ziehen der Tonhöhe sendet sie auch nichts mehr an externes MIDI. FoF unterscheidet jetzt an einer Stelle drei Fälle: externes MIDI, Kanal im Rack, Kanal fehlt.
+- **Gespeicherter Klang bleibt bei KI-Rezepten (Codex R27-02).** Nennt ein Rezept für einen Kanal dasselbe Plug-in, das dort schon liegt, lädt FoF es nicht mehr aus dem leeren Katalogeintrag neu, auch nicht, wenn es gerade noch lädt oder das Laden gescheitert war. Kit, Drum-Zuordnung und Aus-Schalter bleiben erhalten. Ein Klangauftrag hängt sich an den laufenden Ladevorgang. Ließ sich das Instrument nicht laden, meldet der Chat: „das Instrument ließ sich nicht laden, der Klang wurde nicht eingestellt“.
+- **Eigener Server: Rezeptform erzwingen (Schalter, zunächst aus).** In den Einstellungen des eigenen Servers lässt „Rezeptform erzwingen (Ollama, llama.cpp)“ das Modell nur noch Text in der Bauform eines Rezepts schreiben, über ein JSON-Schema. Das Schema legt Bau und Arten fest. Die strenge Prüfung von FoF bleibt.
+
+## [1.20.85] — 2026-11-24
+
+- **Ausgang, Name und Farbe gelten für die Spur in allen Patterns.** Leitest du in Pattern A die Drums auf ein AU-Instrument, spielen sie in allen Patterns darüber. Das gilt genauso für externes MIDI mit Kanal, für den Namen und für die Farbe. Rückgängig nimmt die Änderung in allen Patterns in einem Schritt zurück. Steps, Länge, Skala und Drum-Zuordnung bleiben je Pattern. Verbunden sind die Spuren einer Zeile, die gleich heißen und dieselbe Art haben. In älteren KI-Projekten, in denen Zeilen nach Position verbunden waren (Spur 1 in A „Kick“, Spur 1 in B „Bass“), bleiben verschieden benannte Spuren getrennt.
+- **KI-Spuren nach Namen verbunden.** In neuen KI-Projekten und KI-Patterns ist „Kick“ in A und B dieselbe Spurzeile, unabhängig von der Position. Die Anleitung sagt der KI, dass gleichnamige Spuren eine Spur sind.
+
+## [1.20.84] — 2026-11-24
+
+- **Chat breiter, Breite ziehbar.** Der KI-Chat ist 480 statt 380 Punkte breit. Am linken Rand lässt er sich zwischen 320 und 1200 Punkten ziehen, und FoF merkt sich die Breite. Reicht der Platz nicht, scrollen die Kanalzüge daneben waagrecht.
+- **Mitlesen größer und in der Höhe ziehbar.** Das Fenster beim Mitlesen ist jetzt 260 statt 160 Punkte hoch. Mit dem Griff darunter lässt es sich zwischen 120 und 1000 Punkten ziehen, und FoF merkt sich die Höhe. Nach oben begrenzt die Höhe des Mixers den sichtbaren Teil, der Chat scrollt dann.
+- **Uhr vorn in der Warteanzeige.** „12:34 · Eigener Server: schreibt die Antwort (5566 Zeichen) …“. Bei schmalem Chat wird hinten gekürzt, die Zeit bleibt sichtbar.
+
+## [1.20.83] — 2026-11-24
+
+- **FoF korrigiert eindeutige Zählfehler selbst.** Schreibt die KI am Ende einer Taktschrift überzählige Pausen, schneidet FoF sie ab. Fehlen am Ende höchstens zwei Schritte, füllt FoF sie mit Pausen auf. Die Vorschau nennt jede Korrektur, z. B. „Von FIRSTofFIFTH korrigiert: Hat (Pattern A) hatte 18 statt 16 Schritte – überzählige Pausen am Ende entfernt“. Alles, was nicht eindeutig ist (überzählige Schläge, drei oder mehr fehlende Schritte), geht wie bisher an die KI zurück. Das spart Korrekturrunden.
+- **Schläge als Nummern.** Statt der Taktschrift darf die KI die Schläge als Stepnummern schreiben: `"on": [1, 5, 9, 13]`, Akzente mit `"accents": [1, 9]`. Dabei muss sie keine Zeichen zählen. Die Anleitung empfiehlt das für lange Spuren und ungerade Takte. `"on": []` heißt: die Spur pausiert in diesem Pattern. Neue optionale Rezeptschlüssel `on`/`accents`, ältere Rezepte bleiben gültig.
+
+## [1.20.82] — 2026-11-24
+
+- **Rezepte mit weniger Zählfehlern.** Die Anleitung für die KI verlangt die Taktschrift „hits“ jetzt in kleinen Gruppen: Vierer in geraden Takten („X... x... X... x...“), in ungeraden die Taktgruppierung (11/8 als 3+3+3+2: „x.. x.. x.. x.“). Alle Beispiele sind so geschrieben. Bei einem Längenfehler meldet FoF der KI ihre Gruppen mit den Größen zurück („= 3+3+3+3 = 12; muss 11 ergeben“). Mit Mistral probiert: 4/4, 11/8 und 7/4 kamen auf Anhieb fehlerfrei an. Beim Erweitern stehen die vorhandenen Spuren auch gruppiert da. Anlass: Mistral schrieb oft 17 oder 18 statt 16 Zeichen. Mit der neuen Anleitung kam seine Probeantwort fehlerfrei an.
+- **Eine Spur darf pausieren.** Steht in „hits“ ausdrücklich nur Pause, z. B. der Bass im Break, ist das kein Fehler mehr. Ein Pattern, in dem gar nichts spielt, bleibt ein Fehler.
+- **Eigener Server: „Antwort zu groß“ behoben.** Seit 1.20.79 kommt die Antwort stückweise, und FoF zählte die Verpackung jedes Stücks mit (rund 200 Bytes je Wort, dazu das Nachdenken von Qwen). Jetzt zählt nur der Antworttext. Die Antwort darf außerdem bis zu 32 768 statt 8192 Tokens lang sein, weil Qwens Nachdenken davon mit abgeht.
+
+## [1.20.81] — 2026-11-24
+
+- **Wer gerade aktiv ist.** Unter der Kopfzeile des KI-Chats steht „Aktiv: …“ mit dem gewählten Weg und, soweit bekannt, dem Modell. Bei Claude Code und dem eigenen Server ist es das Modell, das der Dienst selbst meldet (bis zur ersten Antwort beim Server das eingestellte), bei Mistral Vibe das in Vibe eingestellte. Codex nennt sein Modell nicht. Ein Klick darauf öffnet die Einstellungen. Die Warteanzeige beginnt mit dem Namen, z. B. „Mistral Vibe: Denkt nach … 0:42“.
+
+## [1.20.80] — 2026-11-24
+
+- **Mistral als vierter Weg des KI-Assistenten.** In den Einstellungen des Chats „Mistral-Abo (Vibe)“. FoF startet dafür das installierte Programm Mistral Vibe (`vibe`) mit deiner Anmeldung, in einem leeren Ordner, ohne Werkzeuge und für genau eine Antwort. Die Anfrage geht über die Eingabe des Programms, nicht über die Befehlszeile. Für diesen Lauf bleibt das Sitzungsprotokoll von Vibe aus, die Zwischenablage unberührt, und es gibt keinen Projektkontext, keine Verbinder und keine Telemetrie. An deiner Vibe-Einstellung ändert sich nichts. Angemeldet gilt Vibe, wenn sein Schlüssel im Schlüsselbund oder in `~/.vibe/.env` steht. FoF prüft nur, ob er da ist, und liest ihn nie. Sonst steht im Chat: einmal `vibe --setup` im Terminal. Mitlesen zeigt das Nachdenken von Mistral und dann die Antwort.
+
+## [1.20.79] — 2026-11-24
+
+- **Kanalzüge ohne Knacksen.** Fader von Kanal und Summe setzten die Lautstärke bisher sprunghaft (von einer Probe zur nächsten, gemessen: 0,500 → 0,126). Beim Ziehen gab das hörbare Stufen. Jetzt gleitet die Lautstärke über rund 20 ms; Stumm und Solo gleiten mit. Pan glitt schon vorher.
+- **KI ohne Zeitgrenze.** Claude Code, Codex und der eigene Server arbeiten, bis sie fertig sind oder „Abbrechen“ gedrückt wird. Die Einstellung „Warten bis“ aus 1.20.78 entfällt.
+- **Mitlesen.** Während die KI arbeitet, zeigt der Chat, was sie gerade tut („Denkt nach …“, „Schreibt die Antwort (1234 Zeichen) …“) und seit wann. „Mitlesen“ klappt darunter ihren Text auf: das Nachdenken grau, die entstehende Antwort darunter. Die Wahl bleibt gespeichert. Claude Code liefert dazu einen Ereignisstrom, Codex seine Zwischenschritte, der eigene Server (Ollama/Qwen) die Antwort Stück für Stück samt Nachdenken.
+
+## [1.20.78] — 2026-11-24
+
+- **Pattern erweitern.** Im KI-Chat gibt es für jedes belegte Pattern das Ziel „Pattern X erweitern“. Die KI sieht dessen Spuren in Rezeptform und schreibt nur, was dazukommt oder sich ändert: eine Spur mit neuem Namen kommt hinzu, eine mit gleichem Namen ersetzt die bestehende an ihrer Stelle, mit `"remove"` genannte Spuren entfallen. Alle anderen Spuren bleiben genau so, wie sie sind. Rückgängig (⌘Z) holt das Pattern zurück. Hat sich das Pattern inzwischen geändert, wird nichts übernommen.
+- **Versionen (Total Recall).** Vor jeder Übernahme durch den KI-Assistenten sichert FIRSTofFIFTH den ganzen Stand als Version: Patterns, Song, Mixer, Instrumente mit ihrem Klang, Effekte, Loops. Ablage ▸ „Version sichern“ (⌥⌘S) tut das von Hand, Ablage ▸ „Versionen …“ zeigt die Liste (Zeit, Anlass, Projekt) und stellt einen Stand wieder her. Vor dem Wiederherstellen wird der jetzige Stand selbst gesichert, man kommt also immer zurück. Die Versionen liegen in `~/Library/Application Support/FIRSTofFIFTH/Versionen`, die ältesten fallen nach 100 weg.
+- **Eigener Server: Wartezeit einstellbar.** In den Einstellungen des Assistenten „Warten bis“ 5–60 Minuten (Vorgabe 15, vorher fest 5). Anlass: Qwen braucht für große Anfragen länger.
+
+## [1.20.77] — 2026-11-24
+
+- **Hinweise für die KI.** In den Einstellungen des Assistenten (Zahnrad) gibt es ein Feld „Hinweise für die KI“. Was dort steht, geht mit jedem Wunsch mit, etwa welches Instrument die Drums spielt oder wofür ein Plug-in nicht taugt. Anlass: Die KI wählte Krummbeat als Drum-Maschine.
+- **Drums auf vorhandenen Drum-Kanälen.** Die Anleitung bittet die KI, für Drums einen Kanal zu nehmen, der schon Drums spielt, und ein Plug-in nur dann als Drum-Maschine zu wählen, wenn sein Name oder die Hinweise das sagen. Anleitung Version 5.
+
+## [1.20.76] — 2026-11-24
+
+- **Klangsuche mit mehr Eigenschaften.** Der Katalog bringt jetzt rund 30 weitere Eigenschaften mit, die das Klangmodell aus den Aufnahmen hört (komplex, entwickelnd, aggressiv, warm, kalt, sanft, hart, metallisch, gläsern, luftig, verzerrt, druckvoll, fett, dünn, tief, schimmernd, verträumt, sphärisch, filmisch, düster, retro, digital, perkussiv, Filterfahrt, Wobble, schwebend, resonant, Chiptune, industriell), samt deutscher und englischer Suchwörter (Datei `begriffe.json` im Katalog).
+- **Vertipper werden verziehen.** Ab vier Buchstaben ein falscher, fehlender, überzähliger oder vertauschter Buchstabe, ab sieben zwei, bei Begriffen und bei Klangnamen („agressiv“, „komplx“, „Wobbel“).
+- **Bessere Reihenfolge.** Zuerst die Klänge, die die meisten Suchwörter erfüllen; ein Wort zählt, wenn der Klang die gemeinte Eigenschaft hat oder es im Namen steht.
+- Technik: Suche und „Ähnliche Klänge“ laufen im Hintergrund auf einem unveränderlichen Katalogstand (`CatalogIndex`); Ähnlichkeit als ein Matrix-Vektor-Produkt (Accelerate).
+
+## [1.20.75] — 2026-11-24
+
+- **Klangsuche.** Mit einem Klangkatalog im Ordner „Dokumente/FoF Klangkatalog“ zeigt der Instrument-Platz jedes Kanals (und das Kontextmenü des Kanalzugs) „Klang suchen …“. Ein Fenster sucht nach Synth, Gruppe (Bass, Pad, Lead …), Eigenschaft (hell, dunkel, breit, rhythmisch …) oder Namen, deutsch oder englisch. Mit den Pfeiltasten klingt jeder Treffer sofort auf dem Kanal an; ist dort ein anderer Synth geladen, lädt FoF den passenden. „Ähnliche Klänge“ sucht nach dem Klangabdruck der Aufnahme. Ohne Katalog ändert sich nichts.
+- **Klänge kommen als SysEx an.** FoF schickt dem Plug-in das Datenpaket des Klangs, wie es der echte Synth über MIDI empfängt, und sichert danach seinen Zustand im Projekt. Geprüft mit Osirus, OsTIrus, Vavra, Xenia und JE-8086 (Part 1). Surge XT und Odin 2 sind nur suchbar.
+- **KI-Assistent nutzt den Katalog.** Zu jedem Wunsch bekommt die KI die passenden Klänge aus dem Katalog (höchstens 24, nur installierte Plug-ins) und kann sie mit dem neuen Rezeptschlüssel `"sound"` laden. Anleitung Version 4.
+- Technik: Ein SysEx-Paket zur Zeit je Instrument, abgelegt von Main, zugestellt im Render-Observer vor den Ereignissen des Blocks (Austausch eines Zeigers, kein Heap, kein Lock), an Belegung und Generation gebunden; Main gibt den Puffer erst nach der Rückmeldung frei.
+
+## [1.20.74] — 2026-11-23
+
+- **Mixer flackert nicht mehr unter der Maus.** Die Plätze für Instrument und Effekte verfolgen die Maus jetzt mit einer einzigen AppKit-Verfolgung statt mit verschachtelten SwiftUI-Hover- und Hilfetext-Bereichen, die sich beim Umschalten neu aufbauten. Die Pegelanzeige zeigt ihren Hilfetext ebenfalls über AppKit.
+
+## [1.20.73] — 2026-11-23
+
+- **KI über Codex auch mit älteren Codex-Fassungen.** FoF schaltet bei Codex nur noch die Werkzeuge ab, die die installierte Fassung kennt (`codex features list`). Vorher brach Codex 0.153 unter macOS 12 mit „Unknown feature flag: unified_exec_tty“ ab.
+- **KI-Antworten kopieren.** Alle Antworten im Chat lassen sich markieren und kopieren; Rechtsklick auf einen Vorschlag kopiert das Rezept.
+- **Claude-Abo unter macOS 12** heißt in der Auswahl „Claude-Abo (braucht macOS 13)“, weil Claude Code dort nicht läuft.
+
+## [1.20.72] — 2026-11-23
+
+- **KI über Codex/Claude Code: Fehler mit Grund.** Endet das Programm mit einem Fehler, nennt der Chat jetzt den Fehlercode und die aussagekräftige Zeile seiner Meldung statt nur „hat mit einem Fehler aufgehört“. Die vollständige Meldung (ohne den Text deiner Anfrage) steht im Systemprotokoll unter „com.firstoffifth.sequencer / assistant“. Anlass: unter macOS 12 bricht Codex aus FoF heraus ab, während derselbe Aufruf im Terminal funktioniert.
+
+## [1.20.71] — 2026-11-23
+
+Codex-Prüfung 26: KI-Instrumente sicher übernehmen; Modelle des Servers zur Auswahl.
+
+- **Pattern mit neuem Kanal übernehmen:** Kanäle, Pattern und Wiedergabestand werden in einem Schritt eingesetzt, während FoF den ruhenden Transport hält. Ein externer Clock-Start in diesem Moment sieht nie das Pattern ohne seinen Kanal. Kann eine Belegung nicht eingesetzt werden (Kanal fehlt, kein Platz, zu viele Effekte), ändert sich nichts.
+- **Spur auf fehlendem Kanal ist stumm:** Zeigt eine Spur auf einen Instrumentenkanal, den es (noch) nicht gibt, spielt sie nichts – früher ging sie an externes MIDI. Nur „Externes MIDI“ spielt nach außen.
+- **KI-Klang gehört zu seinem Ladevorgang:** Wechselst du das Instrument, während der KI-Klang noch lädt, landet der Klang nicht auf dem neuen Instrument. Der angewandte Klang wird sofort im Kanal gesichert, ein Plug-in-Wiederanlauf stellt ihn wieder her. Der Chat meldet ihn erst, wenn das Instrument wirklich spielt, und nur für eigene Übernahmen.
+- **Eindeutige Namen:** Preset und Regler nur bei genau einem Treffer, sonst Meldung im Chat. CC-Spuren binden einen Regler nicht im selben Rezept, das ein Preset lädt (das Preset kann die Regler ändern), und nicht bei gleichnamigen Reglern.
+- **Effekte:** höchstens vier je Kanal, wie im Rack (vorher erlaubte das Rezept acht).
+- **Projektwechsel:** Ein Vorschlag gehört zu dem Projekt, in dem er erfragt wurde; nach Laden oder Neu ist er nicht mehr übernehmbar, das alte Rezept gilt nicht mehr als Grundlage.
+- **Modelle des Servers:** Hinter dem Zahnrad prüft „Verbindung prüfen“ den eigenen Server und bietet seine Modelle per Pfeil zur Auswahl. Der Hinweis nennt mindestens 32k Kontext.
+- **Mixer-Taste:** blendet den Mixer-Bereich samt Chat aus; die Chat-Taste blendet den Mixer bei Bedarf mit ein.
+
+## [1.20.70] — 2026-11-23
+
+KI-Assistent als Chat neben dem Mixer; die KI lädt Instrumente und Effekte und stellt den Klang ein.
+
+- **Chat neben den Kanalzügen:** Der Assistent ist kein eigenes Fenster mehr, sondern klappt rechts im Mixer-Bereich auf (Sprechblasen-Taste in der Transportleiste oder Menü „KI-Assistent“). Er sieht aus wie ein gewöhnlicher Chat: deine Nachrichten rechts, Antworten links, Eingabe unten. **Return sendet**, ⇧Return macht eine neue Zeile. Weg und Server stehen hinter dem Zahnrad, „Neuer Chat“ leert den Verlauf. Der Verlauf bleibt beim Zuklappen erhalten.
+- **Keine Rückfrage beim Senden:** Die Zustimmung vor dem ersten Senden entfällt. Fehlerhafte Rezepte korrigiert die KI selbst, höchstens dreimal je Nachricht. Folgewünsche („Bass eine Oktave tiefer“) bauen auf dem letzten Vorschlag auf. Geladen wird weiterhin erst mit „Übernehmen“.
+- **Instrumente und Klang:** Die KI kennt die installierten AU-Instrumente und Effekte, die Kanäle mit ihren Werks-Presets und Reglern. Sie kann neue Kanäle anlegen oder bestehende umbelegen, ein Werks-Preset wählen, Regler setzen und eine Effektkette einsetzen. Was FoF nach dem Laden nicht findet (Preset- oder Reglername), meldet der Chat. Neu installierte Plug-ins erscheinen ohne Neustart.
+- **CC-Spuren steuern Regler:** Eine CC-Spur kann direkt einen benannten Regler eines schon geladenen Instruments bewegen (zum Beispiel „Cutoff“). Bei einem Instrument, das erst mit dem Vorschlag dazukommt, geht das im nächsten Chat-Schritt.
+- **Codex-Prüfung 25:** Das Note-off einer vorgehörten Note geht an das MIDI-Gerät, das das Note-on bekam, auch nach einem Gerätewechsel – beim normalen Off und beim Beenden, für Klaviatur- und Zieh-Vorhören. Die Testnaht für Loop-Aufnahmen gibt es nur noch im Debug-Build.
+- Projektformat unverändert. Beim Übernehmen eines Patterns angelegte oder umbelegte Kanäle haben kein Rückgängig (wie alle Rack-Änderungen).
+
+## [1.20.69] — 2026-11-23
+
+Codex-Prüfung 24: Beenden und Undo nach Aufnahme.
+
+- **Beenden (⌘Q):** Die Antwort an macOS kommt jetzt immer erst, nachdem FoF „später beenden“ gemeldet hat – auch wenn der Abbau sofort fertig ist oder das Speichern sofort antwortet. Die 3-Sekunden-Grenze läuft ab dem Beginn des Beendens.
+- **Vorhören beim Beenden:** Eine eben vorgehörte Note auf einer externen Spur bekommt ihr Note-off vor dem Abbau; nach dem Beginn des Beendens spielt kein Vorhören mehr.
+- **Undo während eine Loop-Aufnahme abschließt:** auch im Stillstand gesperrt, mit eigenem Hinweis („wird noch abgeschlossen“); ein zweites Undo oder Redo überholt die Aufnahme nicht.
+- **Externes Tempo:** eine beim Beenden schon eingereihte Tempo-Schätzung wird verworfen.
+
+## [1.20.68] — 2026-11-23
+
+Codex-Prüfung 23: geordnetes Beenden.
+
+- **Beenden (⌘Q):** Erst wird das Speichern geklärt, dann hält FoF an, schickt Note-offs und Stopp und baut MIDI ab – auch wenn ein externer Master in diesem Moment neu startet (er wird erneut angehalten, danach startet nichts mehr). Erst dann endet das Programm, spätestens nach 3 Sekunden.
+- Das Schließen des Fensters hält nur an; MIDI bleibt bis zum Beenden bestehen.
+- **Rückgängig während einer Loop-Aufnahme:** auch eine Aufnahme, die beim Anhalten noch abschließt, beendet den Befehl mit Hinweis.
+- Generischer Plug-in-Editor mit derselben Größenprüfung.
+
+## [1.20.67] — 2026-11-23
+
+Codex-Prüfung 22: Beenden, Rückgängig-Menü, Plug-in-Fenster.
+
+- **Beenden:** FoF hält an, schickt alle ausstehenden Note-offs und den Stopp noch über die gültigen MIDI-Anschlüsse und baut MIDI erst danach ab. Danach startet keine Wiedergabe mehr; auch spätere Geräte- oder Auswahländerungen tun nichts mehr.
+- **Rückgängig-Menü** frischt sich nur nach echten Änderungen auf (vorher konnte es sich im Hintergrund immer wieder selbst anstoßen).
+- **Rückgängig während einer Loop-Aufnahme:** Beendet das Anhalten eine Aufnahme, ist sie der neueste Schritt. FoF hält dann nur an und meldet es; erneut Rückgängig nimmt die Aufnahme zurück.
+- **Plug-in-Fenster:** gleiche Größenprüfung schon beim ersten Öffnen; nach dem Vollbild wird die gemeldete Größe nachgeholt.
+
+## [1.20.66] — 2026-11-23
+
+Codex-Prüfung 21: MIDI-Abbau, Rückgängig-Menü, Plug-in-Fenster.
+
+- **MIDI beim Beenden:** FoF klemmt zuerst Senden und Empfangen ab und entfernt die Anschlüsse erst danach, in fester Reihenfolge auf dem Hauptfaden.
+- **Rückgängig-Menü:** Titel aktualisieren sich gesammelt nach jeder Änderung; ein Befehl entscheidet genau einmal (Loop-Aufnahmen werden vorher abgeschlossen, auch die, die erst der Stopp beendet). Mit leerem Verlauf gibt es einen Signalton.
+- **Plug-in-Fenster** übernehmen eine Größenänderung, die das Plug-in gemeldet hat, während das Fenster zu war, beim nächsten Öffnen; unsinnige Größen werden ignoriert.
+
+## [1.20.65] — 2026-11-23
+
+Codex-Prüfung 20, Entscheidung Stephan „ganzes Pattern nur im Stillstand“, Plug-in-Fenster.
+
+- **Plug-in-Fenster folgen dem Plug-in:** Verkleinert oder vergrößert ein Plug-in seine Oberfläche selbst, passt FoF das Fenster an (obere linke Ecke bleibt stehen). Vorher blieb das Fenster groß (Stephan, iMac).
+- **Ganzes Pattern einfügen (⌘V) oder vom KI-Assistenten übernehmen** geht nur noch bei angehaltener Wiedergabe – auch bei gleicher Taktart. Im Lauf zeigt die Statusleiste einen Hinweis. Steps, Längen, Noten usw. bleiben im Lauf voll bearbeitbar.
+- **Eigener Rückgängig-Verlauf für das Projekt:** Bearbeiten ▸ Widerrufen/Wiederholen, ⌘Z und ⇧⌘Z gehen an das Projekt; in einem Textfeld weiterhin an das Textfeld. Ein Schritt, der eine Taktart oder ein ganzes Pattern betrifft, wird vorher geprüft – auch wenn er zusammen mit anderen Änderungen in einem Schritt steckt. Läuft die Wiedergabe, hält FoF an und nimmt den ganzen Schritt zurück; startet oder stoppt sie gerade, passiert nichts (Hinweis, Verlauf unverändert).
+- Umschalten eines Loop-Ausgangs heißt im Rückgängig-Menü jetzt „Spurausgang“.
+- **MIDI-Anschlüsse beim Beenden:** FoF konnte sich beim Abbau verklemmen, wenn genau dann eine Taste vom MIDI-Keyboard ankam. Behoben.
+
+## [1.20.64] — 2026-11-23
+
+Codex-Prüfung 19: Rückgängig der Taktart ohne Warten.
+
+- **Rückgängig/Wiederholen einer Taktänderung** (oder eines eingefügten Patterns mit anderer Taktart) prüft jetzt vorher: Läuft die Wiedergabe, hält FoF an und führt den Schritt sofort vollständig aus. Startet oder stoppt die Wiedergabe genau in diesem Moment, passiert nichts – der Rückgängig-Verlauf bleibt unverändert, die Statusleiste bittet, noch einmal Rückgängig zu wählen.
+- Nichts wartet mehr im Hintergrund: Ein neues oder geladenes Projekt, spätere Eingaben und Speichern können nicht mehr von einem alten Rückgängig-Schritt überschrieben werden.
+- Ein Pattern gleicher Taktart lässt sich während der Wiedergabe weiter einfügen (auch Rückgängig ohne Anhalten), aber nicht im Moment des Startens oder Stoppens.
+
+## [1.20.63] — 2026-11-23
+
+Codex-Prüfung 18: Taktart nur im Stillstand – auch für Rückgängig und Patternwahl.
+
+- **Rückgängig/Wiederholen einer Taktänderung** hält die Wiedergabe an und wirkt erst, wenn sie wirklich steht – nie mehr nebenbei. Startet ein externer Master im selben Moment, wartet der Schritt auf den Stopp und gilt dann schon für den nächsten Start.
+- **Patternwahl im Stillstand** wird nur übernommen, wenn die Wiedergabe nicht gerade startet oder stoppt; sonst nichts gewählt und ein Hinweis.
+- **Hinweise sichtbar:** Abgelehnte Taktwahl, Patternwahl und Pattern-Einfügen zeigen einen kurzen Hinweis in der Statusleiste. Der Gruppierungsdialog bleibt mit deinem Text offen und zeigt den Hinweis.
+- Eine abgelehnte Eingabe lässt Rückgängig und Wiederholen unberührt.
+
+## [1.20.62] — 2026-11-23
+
+Codex-Prüfung 17 und Entscheidung Stephan: Taktart nur im Stillstand.
+
+- **Taktart ändern geht nur bei angehaltener Wiedergabe.** Während der Wiedergabe zeigt das Taktmenü den Hinweis „Bitte zuerst die Wiedergabe anhalten“. Es gibt keine Vormerkung mehr.
+- **Pattern einfügen (⌘V) oder vom KI-Assistenten übernehmen** geht während der Wiedergabe nur, wenn das Pattern dieselbe Taktart hat wie der Platz; sonst kommt derselbe Hinweis, nichts wird ersetzt.
+- **Rückgängig/Wiederholen einer Taktänderung** während der Wiedergabe hält die Wiedergabe zuerst an und wirkt dann.
+- Projekt, Wiedergabe, Raster, Laufbalken, Plug-in-Takt und gespeicherte Datei haben damit immer dieselbe Taktart und dieselben Steplängen (Noten- und CC-Spuren).
+
+## [1.20.61] — 2026-11-23
+
+Codex-Prüfung 16: Taktart während der Wiedergabe – einfache Regel.
+
+- **Deine Eingabe gilt sofort im Projekt:** Taktwahl samt Umrechnung langer Steps, eingefügtes oder übernommenes Pattern und Rückgängig wirken direkt – genau so, wie sie im Stillstand wirken würden. Speichern, Kopieren und Rückgängig sehen immer denselben Stand.
+- **Nur die Wiedergabe wartet:** Bis zum Stopp spielt FoF für dieses Pattern weiter die bisherige Taktart (und die bisherigen Längen der umgerechneten Steps); die Anzeige zeigt die gewählte als vorgemerkt. Der Stopp ändert am Projekt nichts mehr.
+- **Eigene Längenwahl spielt sofort,** auch während eine Taktart vorgemerkt ist.
+- Damit entfallen die Unterschiede zwischen gespeicherter Datei und Stand nach dem Stopp, und Rückgängig hängt nicht mehr davon ab, ob inzwischen gestoppt wurde.
+
+## [1.20.60] — 2026-11-23
+
+Codex-Prüfung 15: Taktart-Vormerkung neu gebaut.
+
+- **Deine spätere Längenwahl gewinnt:** Eine vorgemerkte Taktart merkt sich keine Step-Längen mehr. Lange Steps werden erst beim Stopp aus dem dann gültigen Stand umgerechnet; was du inzwischen selbst eingestellt hast, bleibt.
+- **Zurück zur alten Taktart ändert nichts:** Wählst du während der Wiedergabe erst 3/4 und dann wieder 4/4, bleiben alle Längen genau wie vorher.
+- **Kein Zwischenstand mehr:** Beim Ersetzen eines Patterns im Lauf sieht die Wiedergabe nie kurz die neue Taktart.
+- **Sofort nur im echten Stillstand:** Eine Taktwahl wird nur sofort eingesetzt, wenn FoF den ruhenden Transport sicher hat; startet die externe Clock genau dann oder läuft ein Stopp noch, wird sie bis zum Stopp gehalten.
+- **Gesichert bleibt gesichert:** Hast du während der Wiedergabe gespeichert, zeigt der Stopp danach nicht mehr „ungesichert“ an.
+- **Pattern kopieren** nimmt eine vorgemerkte Taktart mit. Umgerechnete Längen bleiben in der Grenze, die auch beim Öffnen gilt.
+
+## [1.20.59] — 2026-11-23
+
+Codex-Prüfung 14: eine Regel für Taktartwechsel während der Wiedergabe.
+
+- **Taktart gilt beim Stopp – für alle Wege:** Wählst du während der Wiedergabe eine andere Taktart, fügst du ein Pattern in anderer Taktart ein oder übernimmt der Assistent eines, gilt die neue Taktart erst beim Stopp. Bisher galt eine von Hand gewählte schon, sobald ihr Pattern nicht mehr lief. Die Spuren eines eingefügten oder übernommenen Patterns spielen weiter sofort.
+- **Speichern während der Wiedergabe** sichert die gewählte Taktart samt umgerechneter langer Steps, auch wenn sie erst beim Stopp gilt.
+- **Rückgängig/Wiederholen** gehören zur Eingabe, nicht zum Stopp: Der Stopp legt keinen eigenen Schritt mehr an und löscht kein Wiederholen. Rückgängig beim Einfügen eines Patterns stellt auch dessen vorgemerkte Taktart wieder her.
+- **„Neu“** ersetzt das Projekt nur im Stillstand wie Öffnen; startet der Clock-Master genau dann, bleibt alles wie es war, mit Meldung.
+- **Einfügen eines Patterns bei externer Clock** bereitet den nächsten Start mit dem neuen Pattern vor.
+- Ein alter Speichervorgang ändert nach dem Öffnen eines anderen Projekts auch die Fehlermeldung nicht mehr; die Vorberechnung der Loops rechnet nach dem Stopp mit der endgültigen Taktart.
+
+## [1.20.58] — 2026-11-23
+
+Codex-Prüfung 13 des KI-Assistenten.
+
+- **Taktart erst nach dem Stopp:** Ersetzt der Assistent während der Wiedergabe ein Pattern mit anderer Taktart, spielen die neuen Spuren sofort, die Taktart des Platzes wechselt aber erst beim Stopp – für jeden Platz, nicht nur den laufenden. So kann kein Takt in einer anderen Taktart beginnen, als FoF gerade abspielt.
+- **Stopp übernimmt Vormerkungen sofort:** Auch eine von Hand vorgemerkte Taktart gilt direkt mit dem Stopp; Speichern danach enthält sie.
+- **Rückgängig behält die Herkunft:** Hattest du vor der Übernahme selbst eine Taktart vorgemerkt, kommt nach Rückgängig genau diese zurück, mit Umrechnung und eigenem Rückgängig-Schritt. Ein normales Einfügen eines Patterns verwirft die Vormerkung des ersetzten.
+- **Projektwechsel nur im Stillstand:** Startet der Clock-Master genau beim Öffnen oder Übernehmen eines Projekts, ersetzt FoF nichts und meldet das; einfach noch einmal versuchen.
+- **Speichern:** Ein alter Speichervorgang schreibt nach dem Öffnen eines anderen (oder desselben) Projekts nichts mehr in die Datei und zeigt keine alten Fehler. Auch „Neu“ und „Öffnen“ gehen nach „Sichern“ nur weiter, wenn danach nichts Neues ungesichert ist.
+- **Eigener Server:** Jede Anfrage gibt ihre Verbindung danach frei; nur Antworten mit der Rolle „assistant“ zählen.
+
+## [1.20.57] — 2026-11-23
+
+Codex-Prüfung 12 des KI-Assistenten.
+
+- **Taktgruppierung absturzsicher:** riesige Zahlen oder leere Teile wie „3++4“ sind ein Rezeptfehler statt eines Absturzes – auch beim Öffnen fremder Dateien.
+- **Eigener Server:** FoF zählt die Antwort beim Empfang mit und bricht bei mehr als 1 MB sofort ab; große Fehlerseiten landen nicht mehr ganz im Speicher. Nur reiner Text des Assistenten zählt. Die Zustimmung zeigt die genaue Adresse samt Port und Pfad.
+- **Speichern gehört zum richtigen Projekt:** Wird während des Speicherns ein anderes Projekt geöffnet, ändert der alte Speichervorgang am neuen nichts mehr (weder Dateiadresse noch „gesichert“). Ein Vorschlag, den du verwirfst oder dessen Sitzung du änderst, ersetzt danach nichts mehr.
+- **Externe Clock:** Patterntausch und Projektwechsel durch den Assistenten bereiten den nächsten Start erst mit dem fertigen Stand vor; ein Start vom Master genau in diesem Moment spielt schon den neuen Stand. Startet der Master unmittelbar vorher, wird eine andere Taktart vorgemerkt statt mitten im Takt gewechselt.
+- **Rückgängig mit vorgemerkter Taktart:** Rückgängig nach zwei Übernahmen auf das laufende Pattern stellt auch dessen vorgemerkte Taktart wieder her. Eine eigene Taktwahl danach rechnet lange Steps wie gewohnt um.
+
+## [1.20.56] — 2026-11-23
+
+Codex-Prüfung 11 des KI-Assistenten.
+
+- **Absturzsicher:** unsinnige Zahlen in einem Rezept (riesige Werte, Oktave 999, Brüche wie 1//16) sind jetzt Fehler, die an die KI zurückgehen, statt FoF zu beenden. Je Step höchstens ein Ereignis; dieselbe Note zweimal in einem Akkord wird abgelehnt.
+- **Neues Projekt sicher übernehmen:** Speicherst du in der Rückfrage und änderst währenddessen etwas, bleibt dein Projekt offen und nichts geht verloren. Haben sich die Instrumente seit der Prüfung geändert, ersetzt FoF nichts und bittet um eine neue Anfrage. Das neue Projekt beginnt mit Pattern A.
+- **Pattern während der Wiedergabe:** Ersetzt der Vorschlag das gerade laufende Pattern in anderer Taktart, spielen die neuen Spuren sofort, die Taktart wechselt aber erst, wenn das Pattern nicht mehr läuft – wie beim Ändern der Taktart von Hand. Gilt auch für Rückgängig und Wiederholen.
+- **Taktart des Ziels:** Ein Pattern-Vorschlag übernimmt ohne eigene Angabe die Taktart seines Platzes, nicht die des gerade offenen Patterns.
+- **Prüfen im Hintergrund:** Prüfung und Vorschau laufen nicht mehr auf dem Hauptthread. Eine alte Antwort verschwindet, wenn du Wunsch, Ziel oder Weg änderst.
+- **Zustimmung:** Der Text nennt jetzt genau, was gesendet wird (auch Plug-in-Namen und beim Zurückschicken die vorige Antwort), und du kannst die Zustimmung je Empfänger zurücknehmen.
+- **Claude Code:** nur bekannte Abo-Arten (Pro, Max, Team, Enterprise) zählen. Der Programmstart prüft jede Vorbereitung und bricht vor dem Start ab, wenn die Zeit abgelaufen ist.
+
+## [1.20.55] — 2026-11-23
+
+- **KI-Assistent mit mehr Wegen:** neben dem Claude-Abo jetzt auch das **ChatGPT-Abo** über das Programm Codex (läuft auch unter macOS 12, also auch am iMac) und ein **eigener Server**, zum Beispiel Ollama mit Qwen. Für den Server trägst du Adresse und Modell im Assistenten ein. Verschlüsselt (https) geht jede Adresse, unverschlüsseltes http nur auf diesem Mac. FoF fragt je Empfänger einmal um Zustimmung und wartet beim Server bis zu fünf Minuten.
+
+## [1.20.54] — 2026-11-23
+
+- **KI-Assistent (Ablage ▸ KI-Assistent …):** Du beschreibst in Worten, was du willst, zum Beispiel „Techno mit 128 BPM in A-Moll, Bassline in Achteln, zwei Patterns und ein Song“. Die KI schreibt daraus ein Rezept, FoF prüft es streng und zeigt eine Vorschau mit allen Spuren und Steps. Ist etwas falsch, schickt FoF der KI die Fehler zurück, höchstens dreimal je Wunsch. Geladen wird erst, wenn du auf „Übernehmen“ klickst.
+- **Ziel wählbar:** als neues, ungesichertes Projekt mit den Instrumentenkanälen des offenen Projekts, oder als Pattern A–P im offenen Projekt. Das Pattern lässt sich mit ⌘Z zurückholen, Tempo und Swing bleiben.
+- **Weg:** über dein Claude-Abo mit dem Programm Claude Code (macOS 13 oder neuer; FoF prüft vorher, dass Claude Code mit dem Abo angemeldet ist, und fragt einmal um Zustimmung). Ohne Claude Code, etwa am iMac mit macOS 12, geht Kopieren und Einfügen in eine beliebige KI.
+- An die KI gehen nur der Wunsch, Tempo, Taktart und die Namen der Instrumentenkanäle und Plug-ins. Dateipfade und Klänge bleiben auf dem Mac.
+- Das Projektformat ändert sich nicht.
+
+## [1.20.53] — 2026-11-22
+
+- **Puffergröße einfacher:** FoF speichert deine Wahl und stellt sie im Stillstand einmal ein. Die Anzeige zeigt immer, was das Gerät tatsächlich nutzt, auch wenn es die Größe erst später übernimmt; der Vorlauf der Clock folgt diesem Wert. Keine Rückstellautomatik mehr.
+- **Keyboard beim Ausschalten:** Schaltest du ein Instrument genau beim Anschlag aus, klingt die Note danach nicht mehr.
+- **Diagnose:** zählt die Grenzfälle der Plug-in-Zustellung jetzt auch bei Effekten.
+
+## [1.20.52] — 2026-11-22
+
+- **Plug-in-Zustellung:** leere Renderblöcke bekommen keine MIDI-Daten mehr, und Zeitangaben bleiben in dem Bereich, den macOS für Plug-ins erlaubt. Beides wird in der Audio-Diagnose gezählt (Spur des iMac-Absturzes).
+
+## [1.20.51] — 2026-11-22
+
+- **Puffergröße:** Wechselt während des Umstellens das Eingangs- oder Ausgangsgerät oder dessen Abtastrate, gilt die Umstellung als abgebrochen und die Geräte gehen auf die gespeicherte Wahl zurück. Bestätigt wird nur, wenn Ein- und Ausgang die neue Größe melden. Ein schneller zweiter Klick bricht den ersten sauber ab.
+
+## [1.20.50] — 2026-11-22
+
+Codex-Prüfung 9.
+
+- **Keyboard:** Ist ein Instrument ausgeschaltet, merkt sich FoF keine gehaltenen Tasten mehr dafür; nach dem Einschalten kommen keine überflüssigen Noten-Aus.
+- **Loop-Aufnahme:** Stopp und Neustart beenden eine Aufnahme auch dann, wenn der neue Lauf im selben Takt weitergeht; eine geänderte Abtastrate schließt die Aufnahme sauber ab statt sie zu verwerfen.
+- **Pegelanzeigen:** bleiben auch stehen, wenn alle gleichzeitig kurz umgehängt werden.
+
+## [1.20.49] — 2026-11-22
+
+Rest der Codex-Prüfung 8.
+
+- **Loop-Aufnahme:** eine Aufnahme gehört zu ihrem Transportlauf. Stopp und Neustart zwischen zwei Audioblöcken beenden sie sauber, bevor etwas aus dem neuen Lauf hineingeschrieben wird. Der Rückgängig-Schritt zählt den ganzen Take, nicht nur die letzte Runde.
+- **Puffergröße:** gilt nur für die Geräte, die beim Umstellen beteiligt sind (Ausgang und Eingang); gespeichert wird erst, wenn alle bestätigen; wechselt das Gerät währenddessen, wird nichts gespeichert.
+
+## [1.20.48] — 2026-11-22
+
+- **Pegelanzeigen fallen nicht mehr auf null** (Stephan: „wenn ich die Maus schnell bewege, verschwinden die Pegelanzeigen“). Die Audio-Diagnose zeigte die Ursache: bei Mausbewegungen hängt SwiftUI die Anzeigen bis zu 20-mal je Viertelsekunde kurz aus dem Fenster und wieder ein, und jedes Mal setzte sich die Anzeige zurück. Jetzt bleibt ihr Stand stehen.
+- **Keyboard-Abschlüsse über einen festen Vorrat** (Codex-Prüfung 8): Noten-Aus, Pedal-Aus und Tonhöhen-Mitte haben im Live-Puffer immer Platz, kommen in Reihenfolge nach ihrem Anschlag an und nur beim Instrument, das die Note bekam — auch das echte Loslassen des Pedals.
+
+## [1.20.47] — 2026-11-22
+
+Codex-Prüfung 7 eingearbeitet (Stephan: „ja“).
+
+- **MIDI an Plug-ins wieder vollständig:** Die Obergrenze je Block aus 1.20.45/46 ist entfernt — sie beruhte auf einer Vermutung und konnte Noten und Pedal vertauschen. Alles geht wieder vollständig und in Reihenfolge hinaus. Bleiben: genaue Länge der Befehle, Ausdünnen von Tonhöhenrad/Druck/Modulationsrad vom Keyboard, Messung je Instrument (`peakEmits`, `peakFrames`).
+- **Keyboard:** Noten-Aus, Pedal-Aus und Tonhöhen-Mitte kommen garantiert an — auch wenn danach keine Taste mehr gespielt wird — und nur an das Instrument, das die Note bekam.
+- **Puffergröße:** gespeichert wird nur, was das Gerät bestätigt; keine Wartezeit der Oberfläche; „Gerät“ vergisst den Ursprungswert erst nach gelungener Rückstellung.
+- **Loop-Aufnahme:** fehlen Taktmarken länger als einen Takt oder springt der Takt zurück, endet die Aufnahme sauber (Diagnose `recAborts`).
+- **Pegelanzeigen:** neue Messwerte in der Audio-Diagnose (`meters`), um das kurze Fallen auf null zu finden.
+
+## [1.20.46] — 2026-11-22
+
+Codex-Prüfung 6 eingearbeitet (Stephan: „ja“).
+
+- **MIDI an Plug-ins:** Die Grenze je Block zählt jetzt die tatsächlich übergebenen Ereignisse (auch Schlagzeug-Gruppen), gilt nur für Plug-in-Instrumente (nicht für Slice-Spuren) und hält Noten-Aus, Pedal-Aus und Modusbefehle nie zurück; ein zurückgestelltes Noten-An, das sein Noten-Aus überholt, entfällt. Messwerte je Instrument in der Audio-Diagnose (`peakEmits`, `peakFrames`).
+- **Ausdünnen** nur noch für Tonhöhenrad, Druck, Modulationsrad, Blaswandler und Expression vom Keyboard; Bankwechsel, RPN/NRPN und Pedale bleiben vollständig.
+- **Keyboard:** ein abgewiesenes Noten-Aus wird nachgereicht, keine hängenden Töne.
+- **Loop-Aufnahme:** Beginn und Ende gelten an der echten Taktmarke, auch wenn sie ein paar Samples später kommt.
+- **Puffergröße:** Umstellung unter dem Besitz des ruhenden Transports (ein Start vom Master wartet), bestätigter Wert vom Gerät, Ursprungswert je Gerät dauerhaft gemerkt.
+
+## [1.20.45] — 2026-11-22
+
+- **Plug-in-Absturz beim Live-Spiel** (Stephan, iMac: „AU Instrumente kurz grau geworden und verstummt“): Der Plug-in-Host stürzte zweimal beim Lesen der MIDI-Daten ab. Jetzt bekommt ein Instrument höchstens 128 MIDI-Ereignisse je Block (der Rest folgt im nächsten Block in derselben Reihenfolge), Tonhöhenrad/Druck/Regler vom Keyboard werden wie in Logic ausgedünnt, Programmwechsel und Kanaldruck mit genauer Länge übergeben. Neue Diagnosewerte `midiDeferred`, `liveThinned`. Ursache noch nicht belegt.
+
+## [1.20.44] — 2026-11-22
+
+Codex-Prüfung 5 der Audio-Zeitachse eingearbeitet (Stephan: „bitte wie vorgeschlagen umsetzen“).
+
+- **Loop-Naht beim Overdub:** Positionen vor dem Taktbeginn gehören dem alten Durchlauf. Loop-UNDO nimmt genau den letzten Durchlauf zurück, auch den Frame vor der Naht; beim Beenden fehlt dort kein Frame mehr.
+- **Geräteuhr stetig:** Jeder Block beginnt genau am Ende des vorigen; die Korrektur geht in die Geschwindigkeit. Setzt die Uhr neu auf, wird nicht über die Lücke interpoliert und die Wiedergabe setzt sauber neu an.
+- **Taktanker:** Kommt ein Taktbeginn einige Frames zu spät oder zu früh, entsteht weder Lücke noch doppelter Frame. Neue Messwerte in der Audio-Diagnose (`recGap`, `recHeld`, `barJumpMax`, verspätete Ticks, Neuverankerungen).
+- **Puffergröße:** nur bei gestopptem Transport; FoF hält dafür kurz die Engines an, liest den Wert vom Gerät zurück und zeigt die bestätigte Größe. „Gerät“ stellt den ursprünglichen Wert wieder her.
+- **Abspielarten:** Rückwärts, Pingpong und Zufall lesen bei Gangabweichung weich wie Vorwärts; neue Länge oder Abspielart setzt den Lesepunkt neu.
+- **Mithören:** beginnt erst, wenn der Vorrat wirklich da ist; Leerlaufen blendet aus statt hart abzubrechen; gelernter Zusatz geht nach längerer Ruhe zurück.
+- **Latenz:** Eingangslatenz bei unterschiedlichen Raten richtig umgerechnet.
+- **Effekte ziehen:** nur noch FoF-eigene Nutzlast; hat sich der Zielplatz bis zum Ablegen geändert, passiert nichts.
+
+## [1.20.43] — 2026-11-22
+
+- **Effekte ziehen** (Stephan: „FX verschieben geht nicht, es wird ein Plus angezeigt“): eigener Ablage-Vertreter meldet Verschieben (ohne Plus), mit ⌥ Kopieren; die Nutzlast wird in jeder Textform gelesen (Daten oder Zeichenkette), nicht nur als `NSString`.
+
+## [1.20.42] — 2026-11-22
+
+- **Plug-in-Fenster schweben wie in Logic** (Stephan: „AU-FX-Fenster verschwinden, wenn man auf FoF klickt“): Editorfenster liegen über dem Hauptfenster (`level = .floating`) und treten nur beim Wechsel in ein anderes Programm zurück (`hidesOnDeactivate`).
+
+## [1.20.41] — 2026-11-22
+
+Audio-Zeitachse der Loop-Spur wie in Logic (Stephan: Knackser in der Aufnahme, Latenz beim
+Mithören; iMac-Diagnose: Aufnahme setzte etwa einmal je Takt neu an und glich vier Frames je
+Sekunde aus).
+
+- **Geglättete Geräteuhr** (`DeviceClock`): Ein- und Ausgang zählen Samples und glätten die
+  Zuordnung Sample → Hostzeit mit einer Regelschleife 2. Ordnung (0,25 Hz) statt jedem zitternden
+  Zeitstempel zu folgen; Lücke im Sample-Zähler oder > 2 ms Abweichung setzt neu auf.
+- **Aufnahme nach Loop-Positionen:** jede Position zwischen zwei Eingangsframes bekommt genau einen
+  Wert, linear umgerechnet — keine verdoppelten oder ausgelassenen Frames mehr; neu angesetzt wird
+  nur bei echten Sprüngen (≥ 64 Frames), dann mit Einblenden.
+- **Wiedergabe folgt weich** (`ChaseIndex` statt `LockedIndex`): innerhalb eines Frames
+  samplegenau, darüber mit höchstens 0,1 % veränderter Lesegeschwindigkeit (≈ 1,7 Cent) und
+  interpoliertem Bruchteil statt Sprung; im Betrieb nur die echte Gangabweichung des Geräts.
+- **Puffergröße einstellbar** (Einstellungen › AUDIO: Gerät, 64, 128, 256, 512, 1024), wie die
+  E/A-Puffergröße in Logic; gilt für Aus- und Eingabegerät.
+- **Mithören:** Grundvorrat = das größere der beiden Pakete statt deren Summe; gelernt wird erst,
+  wenn der Eingang geliefert hat (vorher 832 Frames ≈ 17 ms fälschlich gelernt).
+
+## [1.20.40] — 2026-11-22
+
+- **Mithören ohne Knackser** (Stephan: „Knackser“): Vorrat = größtes Eingangspaket + größter
+  Ausgangsaufruf + gelernter Zusatz; läuft der Speicher leer, steigt der Zusatz um 256 Frames (bis
+  4096) und bleibt. Stau gilt erst oberhalb Vorrat + Eingangspaket + Spielraum — große
+  Eingangspakete lösten in 1.20.39 bei jedem Paket einen Sprung aus. Ein Sprung blendet vom
+  letzten Ausgabewert über statt aus der Stille (Codex R4-05/06).
+- **Rechtsklick auf die Loop-Spur: „Aufnahme löschen“** (wie CLR, mit ⌘Z zurück).
+- **Audio-Diagnose:** je Loop-Kanal Neuansätze der Aufnahmeposition (`recResyncs`), ausgelassene
+  Frames (`recSkipped`), Mithör-Sprünge (`monSkips`) und gelernter Zusatzvorrat (`monExtra`) —
+  zur Suche der Knackser in der Aufnahme.
+
+## [1.20.39] — 2026-11-22
+
+Dritte Codex-Nachprüfung (Urteil „rot“) eingearbeitet, dazu zwei Meldungen von Stephan.
+
+- **Mithören ohne angestaute Verzögerung** (Stephan: „Audio Latenz zu groß“): der Sollwert des
+  Mithör-Zwischenspeichers war max(gemittelter Füllstand, Reserve) — lief er beim Start voll,
+  blieb diese Verzögerung (bis etwa 170 ms) und baute sich höchstens langsam ab. Jetzt gilt die
+  kleinste sichere Reserve (ein Eingangs- plus ein Ausgangsblock und 32 Frames); beim Start und
+  bei grobem Überschuss springt der Ausgang einmal dorthin und blendet 64 Frames ein.
+- **Loop-Kopf:** Gate-Platz flacher und schmaler (Höhe der kleinen Tasten), Tasten Eingang und
+  Mon behalten ihre Breite und bleiben lesbar.
+- **Kein Absturz beim Verkürzen während des Dehnens** (R3-01): alle Abspielparameter werden je
+  Renderblock einmal gelesen; der Kopierhelfer begrenzt zusätzlich seinen Startpunkt.
+- **Aufnahmeabschluss als Transaktion** (R3-02/03/06): eine beendete Aufnahme wird vor jedem
+  neuen Aufnahme- oder Materialbefehl und vor ⌘Z/Redo als eigener Schritt abgeschlossen, nicht
+  erst durch die Anzeige-Abfrage; Kanalabbau und Projekt-Neuladen verwerfen eine ausstehende
+  Aufnahme (Belegung geprüft). UNDO-Taste: gilt für den letzten Durchlauf der zuletzt
+  aufgenommenen Fassung; Abbrechen vor dem Schreiben stellt sie wieder her, jeder Materialtausch
+  (⌘Z/Redo, Laden, CLR) schaltet sie ab. Laden prüft zusätzlich Aufnahmezähler, Materialstand
+  und Belegung.
+- **Verkürzter Loop:** Durchlaufnummer beim Neuaufsetzen der Dehnung aus derselben Lage und Länge
+  (Pingpong-Richtung, Zufall/Glitch gleich, R3-07); im samplegenauen Weg folgt die Lage der
+  Tempoveröffentlichung des Host-Takts, auch bei Tempowechsel mitten im Takt (R3-08).
+- **Learn** (R3-04/09/10): Überlauf der Übergabe verwirft alles Anstehende und beendet die
+  Sitzung; Geräteverlust beendet die Sitzung; Panik gilt nur für die laufende Sitzung; Übergabe
+  sicher für mehrere gleichzeitige Quellen (begrenzte Warteschlange ohne Lock).
+- **Effekte ziehen** (R3-05): ein Transfer bricht ab, sobald eine neue Instanz scheitert oder
+  verschwindet (auch Kanalabbau), und prüft vor dem Entfernen der Originale alle neuen Instanzen.
+- Zähler übergelaufener Auslöser atomar (R2-11).
+
+## [1.20.38] — 2026-11-22
+
+Zweite Codex-Nachprüfung (Urteil „gelb“) in einem Paket eingearbeitet.
+
+- **Aufnahmen mit voller Rückgängig-Historie** (R2-01/07): jede Aufnahme schreibt in eine Kopie des
+  bisherigen Materials, beide Stände bleiben unverändert; ⌘Z geht über beliebig viele Aufnahmen
+  zurück (erste: leer), Redo wieder vor — solange das Loop-Speicherbudget die Stände hält (sonst
+  meldet das Scharfschalten „Speicher“). Ein Rückgängig-Schritt entsteht nur, wenn die Aufnahme
+  geschrieben hat (Aufnahmezähler im Kern); Scharfschalten und Abbrechen bindet wieder das alte
+  Material, ältere Schritte bleiben gültig.
+- **Laden überschreibt keine neue Aufnahme** (R2-02): die geladene Datei wird nur eingesetzt, wenn
+  seit dem Start nichts aufgenommen wurde (jede Aufnahme bindet eine Kopie) und die Ausgaberate
+  gleich ist.
+- **Feste Loop-Länge auf allen Wegen** (R2-03/05/06): verkürzte Länge in Sechzehnteln des
+  Materials; Ort aus Pulsen seit Start mit echter Pulsdauer (Taktanker trägt das Tempo) statt aus
+  Materialframes; gedehnt wird ein verkürzter Loop nur nach Tempo (Taktart des Materials), in
+  Vorberechnung, Echtzeitdehnung und Granular gleich. Stretcher setzt bei Material-, Art- oder
+  Längenwechsel neu auf; Durchlaufzähler beim Neuaufsetzen über die Loopgrenze korrigiert.
+- **Learn als Sitzung** (R2-04/08/09): Ziel an Pattern und Spur gebunden (Patternwechsel bei
+  gehaltener Taste schreibt nicht ins neue Pattern); Tasten je Gerät, Kanal und Ton gezählt;
+  Panik (CC 120/123), Geräteverlust, neues Ziel und Learn aus/an verwerfen die Sammlung; Übergabe
+  vom MIDI-Eingang über einen festen Ring mit einer Weckquelle statt einer Aufgabe je Note. Drum-
+  Spur: die zuerst gedrückte Taste zählt.
+- **Effekte ziehen ohne Verlust** (R2-10): zwischen Kanalzügen wird zuerst die neue Instanz
+  geladen; erst wenn alle bereit sind, verschwinden die Originale, sonst bleiben sie und die neuen
+  gehen wieder. Die Ziehnutzlast trägt das Token des Effekts (Kette darf sich ändern).
+
+## [1.20.37] — 2026-11-22
+
+- **Loop-Aufnahme ist ein Rückgängig-Schritt** (Stephan: ⌘Z nach der Aufnahme löschte die ganze
+  Loop-Spur). ⌘Z nach der ersten Aufnahme leert den Loop, nach einem Overdub nimmt es den letzten
+  Durchgang zurück (wie UNDO); die Spur bleibt. Versionsgebunden: greift nur, solange der Loop
+  noch genau dieses Material trägt.
+- **Learn über das Keyboard, mit Akkorden** (Stephan: Learn ging nicht): Learn hörte nur auf den
+  in den Einstellungen gewählten MIDI-Eingang, das Keyboard spielte über den eigenen Eingang nur
+  das Instrument. Jetzt lernt Learn vom Keyboard-Eingang (alle Geräte). Zusammen gehaltene Tasten
+  werden beim Loslassen der letzten als Akkord gespeichert, der Step eingeschaltet, der stärkste
+  Anschlag übernommen; das Ziel rückt weiter. Learn-Ziel in der Markierungsfarbe (blau statt weiß),
+  die Learn-Taste blinkt, solange Learn an ist.
+- **Gate im Loop-Kopf wie ein Effektplatz:** links Ein/Aus, Mitte Einstellungen, rechts Ort
+  (Eingang/Pre/Post); Aus merkt sich den Ort. Optionaler Presetschlüssel `gate.resume`.
+- **Effekte ziehen wie in Logic:** im Mixer einen Effekt auf einen anderen Platz ziehen —
+  leerer Platz: verschieben, belegter: tauschen, mit ⌥: kopieren; auch zwischen Kanalzügen (mit
+  aktuellem Klangzustand; dort neue Instanz, CC-Ziele auf die alte zeigen ins Leere wie beim
+  Entfernen). Kein Dokument-Undo (wie jede Effektwahl).
+
+## [1.20.36] — 2026-11-22
+
+- **Klick markiert jede Spur** (Stephan, iMac: „Track anklicken zum Markieren geht nicht“): bisher
+  bekamen nur Step-Spuren durch einen Klick den blauen Rahmen; CC-Spuren, Loop-Spuren und
+  eingeklappte Spuren nie. Jetzt markiert ein Klick irgendwo in die Spur sie — der Rahmen zeigt
+  die Spur, die das MIDI-Keyboard spielt (bei einer Loop-Spur als Slice-Spur ihre Stücke). ⌘A
+  wirkt weiter nur auf Step-Spuren.
+
+## [1.20.35] — 2026-11-22
+
+Aufräumpaket nach der Codex-Prüfung der Loop-Erweiterungen (Urteil „gelb“), dazu Stephans
+Rückmeldungen vom iMac.
+
+- **Abspielarten auch beim Dehnen** (Stephan: Modi „funktionieren nicht mehr“): lief der Loop in
+  der Echtzeit-Zeitdehnung (Tempo ≠ Aufnahme, Vorberechnung erst im Stillstand), spielte er
+  vorwärts. Jetzt gehen Rückwärts/Pingpong/Zufall/Glitch über dieselbe Abbildung in den
+  Eingang des Stretchers; Granular liest ohne Stretcher an der Stelle des Host-Takts (dehnt von
+  selbst).
+- **Dehnbereich ½…2×** (Stephan: „kackt bei extrem langsamer Abspielgeschwindigkeit ab“): vorher
+  ¼…4×. Außerhalb schweigt der Loop mit Hinweis in der Wellenform.
+- **Eingeklappte Loop-Spur zeigt ihre Wellenform** mit Wiedergabeort.
+- **Slice-Spur zeitgenau** (Codex LR-01/02/03/05): Auslöser als Frame-Offsets der Warteschlange
+  (vorher über die um die Kettenlatenz vorgezogene Host-Zeit — doppelt vorgezogen), stabil nach
+  Offset sortiert, Platz für alles, was die Warteschlange je Block abgibt (512); Überlauf beendet
+  die Stimme statt sie hängen zu lassen (Zähler). Note-Off gilt nur für denselben MIDI-Kanal und
+  Ton.
+- **Neuer Abspielbesitzer `LoopPlaybackDSP`** (LR-04/10): Körner, Slice-Stimmen und Auslöser in
+  einem nur vom Ausgangs-Render veränderten Objekt; Rücksetzen bei neuer Belegung, neuem Material
+  und Wechsel der Abspielart (kein Rest des alten Klangs); Speicher vorab belegt; Abspielart ohne
+  `allCases` im Render.
+- **Stücklänge in der Taktart des Materials** (LR-06): 1/4 ist auch in 6/8 ein Viertel
+  (`AudioLoopStorage.sixteenthsPerBar`, die Vorberechnung übernimmt ihn).
+- **Verkürzung mit fester Länge** (Stephans Entscheidung): Taktanker tragen Puls und Pulse je
+  Takt; der verkürzte Loop zählt Pulse seit Start, 5/8 bleibt 5/8 auch über Taktartwechsel.
+- **Rückgängig vollständig** (LR-08): Undo des Ausgangs nimmt die automatische Umschaltung auf die
+  Slice-Spur zurück; Undo von „Audiodatei laden“ stellt Taktzahl und Verkürzung wieder her.
+- **Laden im Hintergrund** (LR-09): Lesen und Umrechnen blockieren die Bedienung nicht, liest nur
+  so viel, wie 16 Takte brauchen; Arbeitspuffer vorher im Speicherbudget.
+- Kein neuer Presetschlüssel.
+
+## [1.20.34] — 2026-11-22
+
+- **Loop verkürzen** (Stephan: „von 6/8 auf 5/8“). Im Längenmenü der Loop-Spur: „Ganze Länge“
+  oder „Verkürzen auf ▸“ in Achteln (in x/16-Takten Sechzehnteln), auch mit Material. Der
+  verkürzte Loop läuft in seiner eigenen Länge gegen den Takt — 5/8 in einem 6/8-Projekt
+  verschiebt sich jeden Takt um ein Achtel, wie die polyrhythmischen Spuren. Ort aus der
+  absoluten Lage seit Start (Takt × Taktlänge + Abstand) modulo Länge; Naht 1 ms geblendet.
+  Die Abspielarten wirken innerhalb der verkürzten Länge. Wellenform: nicht gespielter Rest
+  abgedunkelt mit Endlinie; Taste zeigt z. B. „5/8“. Material bleibt unverändert.
+- **Behoben (1.20.33):** Eine geladene Datei mit z. B. 3 Takten zeigte nach dem Laden des
+  Projekts 4 Takte — erlaubt ist jetzt jede Taktzahl 1…16.
+- **Presetformat:** optionaler Schlüssel `trim` je Loop-Kanal (`units`, `perBar` in
+  Sechzehnteln; als Anteil gedeutet, ein Taktartwechsel verschiebt die Länge nicht). Ältere
+  Versionen ignorieren ihn (ganze Länge). Grenzen: Slice-Spur und Echtzeit-Zeitdehnung nutzen die
+  ganze Länge; bei Taktartwechseln im Song gilt die Taktlänge des Materials.
+
+## [1.20.33] — 2026-11-22
+
+- **Audiodatei in die Loop-Spur laden und als WAV sichern.** Neue Taste FILE neben CLR:
+  „Audiodatei laden …“ (WAV, AIFF, CAF, MP3, M4A …) und „Loop als WAV sichern …“ (24 Bit, Rate
+  des Materials). Eine Datei lässt sich auch auf die Wellenform ziehen. Der Loop übernimmt die
+  Länge der Datei in Takten (gerundet, 1…16) und spielt sie im Projekttempo (Aufnahmetempo so
+  gesetzt, dass die Datei die Takte genau füllt; die vorhandene Zeitdehnung passt sie an).
+  Länger als 16 Takte: im Projekttempo abgeschnitten. Mono auf beide Seiten. Laden ist mit
+  ⌘Z rückgängig zu machen (versionsgebunden wie Löschen); die Taktzahl folgt dem Material.
+- Kein neuer Presetschlüssel; geladenes Material wird wie aufgenommenes im Projekt gespeichert.
+
+## [1.20.32] — 2026-11-22
+
+- **Slice-Spur:** Eine Step-Spur kann eine Loop-Spur als Ausgang wählen (Ausgangsmenü, Eintrag
+  „<Name> (Stücke)“). Der Loop schaltet dann auf die Abspielart „Stücke per Step-Spur“ (STP) und
+  spielt nur noch auf Steps: Ton C1 = Stück 1, C#1 = Stück 2 … (umlaufend), Anschlag =
+  Lautstärke, Note-Off blendet aus; Stücklänge im Menü der Abspielart (1/16 … 1/2). Ein neues
+  Stück blendet das laufende in 1 ms aus. Zeitgenau über die Warteschlange des Loop-Kanals
+  (dieselben Zeitstempel wie bei Instrumenten); auch das MIDI-Keyboard spielt Stücke, wenn die
+  Spur im Fokus auf den Loop geht. Stücke laufen im Aufnahmetempo.
+- Ausgangsregel geändert: Notenspuren erreichen jetzt auch Loop-Kanäle (`TrackOutput.instrument`
+  mit Loop-Kanal-ID); kein neuer Presetschlüssel, `play.mode` kennt `steps`.
+
+## [1.20.31] — 2026-11-22
+
+- **Abspielart Granular (GRN)** für die Loop-Spur (Paket 2, Abschluss der Abspielarten). Der
+  Loop klingt als Wolke aus Körnern: Länge 30/60/120/250 ms (±25 %, Menü „Korngröße“), Hann-
+  Fenster, vier überlappend, gestreut um die laufende Stelle um bis zu ±¼ Loop (Menü
+  „Streuung“, 25…100 %), ab 75 % Streuung spielt jedes achte Korn rückwärts. Höchstens 16 Körner,
+  feste Plätze im Kern, Zufall aus Hash (keine Allokation, kein Zufallsgenerator im Render).
+  Pegel bleibt etwa beim Original. Wie die anderen Arten nicht während der Echtzeit-Zeitdehnung.
+- Presetschlüssel `play.mode` kennt `granular`; ältere Versionen laden dann Vorwärts.
+
+## [1.20.30] — 2026-11-22
+
+- **Abspielarten der Loop-Spur** (Stephan: „Könnte man die Loop auch vorwärts/Rückwärts oder
+  Glitchy oder Granular oder Random … ablaufen lassen?“; Paket 1 von 3, Granular folgt).
+  Neue Taste neben GATE mit Menü: Vorwärts ▶, Rückwärts ◀, Pingpong ◀▶ (Durchläufe im
+  Wechsel), Zufällige Stücke RND, Glitch GLT (Stottern mit Viertel/Halbe des Stücks,
+  Stück rückwärts, Sprung in ein anderes Stück); dazu Stücklänge (1/16 … 1/2) und Stärke
+  (25 … 100 % der Stücke). Immer im Takt: jeder Durchlauf beginnt auf der Taktgrenze, der
+  Zufall ist je Durchlauf, Stück und Kanal fest gewürfelt (zustandslos, `LoopPlayMap`, im
+  Render keine Zufallszahlen und kein Zustand). Versetzte Stücke werden an ihren Rändern 1 ms
+  ein-/ausgeblendet; unveränderte Stücke nur an Rändern zu einem versetzten Nachbarn. Die
+  Aufnahme bleibt unverändert. Grenze: während der Echtzeit-Zeitdehnung (Tempo weicht ab, bis
+  die Vorberechnung fertig ist) spielt der Loop vorwärts.
+- **Presetformat:** optionaler Schlüssel `play` je Loop-Kanal (`mode`, `slice`, `amount`);
+  ältere Dateien laden mit Vorwärts, ältere Versionen ignorieren den Schlüssel.
+
+## [1.20.29] — 2026-11-22
+
+- **Taktzahl der Loop-Spur als Auswahlfeld wie der MIDI-/Instrument-Wähler** (Stephan: „Dann
+  sieht es konsistenter aus“): farbiges Feld in Spurfarbe mit Pfeil, gleiche Breite; mit
+  Material grau (Länge gesperrt, wie bisher). Nur Darstellung.
+
+## [1.20.28] — 2026-11-22
+
+- **Wellenform der Loop-Spur in Bildpunktauflösung** (Stephan: am iMac gröber als am MacBook).
+  Bisher immer 400 Abschnitte, auf dem breiten 5K-Fenster grob. Jetzt so viele wie die Anzeige
+  Bildpunkte breit ist (100…4096, `AudioLoopDisplay.setWantedBuckets`); schmale Abschnitte ohne Fuge.
+- **Spurfarbe als Farbfeld-Fenster** (Stephan: „Die Farben sollten beim Dropdownmenü zu sehen
+  sein und nicht nur Color 1,2,3,4“). macOS 12 zeigt in SwiftUI-Menüs keine Symbole. Der
+  Menüeintrag „Spurfarbe …“ öffnet an der Maus ein kleines Fenster mit den 16 Farben als Feldern
+  (aktuelle umrandet, Name als Hilfetext) und dem Farbrad; Klick setzt die Farbe (Undo) und
+  schließt, Esc oder Klick daneben schließt (`TrackColorPalette`).
+- **Audiospur zeigt ihre Farbe im Kopf** (Farbpunkt wie bei den anderen Spuren).
+
+## [1.20.27] — 2026-11-22
+
+- **Mithören ohne Knarzen** (Stephan, iMac: „der Monitor knarzt, wenn nichts läuft und ich
+  Gitarre spiele“). Audio-Diagnose: rund 94 Korrekturen je Sekunde, also bei jedem Block. Die
+  Taktbrücke zwischen Eingangs- und Ausgangs-Engine verwarf bzw. wiederholte höchstens einen
+  Frame je Block (deckt 0,2 % ab) mit einer Hysterese von 48 Frames. Jetzt liest der Ausgang mit
+  veränderlicher Rate und interpoliert linear: Sollrate Eingangs-/Ausgangsrate, PI-Regelung auf
+  den gemittelten Füllstand (±1 %), Sollwert mit Reserve von einem Eingangs- plus Ausgangsblock;
+  Notgrenze der Tiefe 8192 statt 2048 Frames (Eingänge mit großen Blöcken wurden gekappt).
+  Simuliert: gleiche Takte, ±0,3 %, 4096er-Eingangsblöcke, 441/480 — ohne Bruch.
+- Diagnose je Loop-Kanal zusätzlich: `monCorrPPM`, `monFill`, `inRate`, `inFrames`, `outFrames`;
+  `monitorSlips` zählt jetzt hörbare Brüche (Ring leer oder zu tief).
+- **Absturz beim Abbau einer Engine mit MIDI-Eingang** (Keyboard-Weg aus v1.20.23, im
+  Testvolllauf): `LiveKeys` hält das Rack am Leben; `MIDIManager` schließt seine Anschlüsse in
+  `deinit`, `cleanup` ist einmalig.
+
+## [1.20.26] — 2026-11-22
+
+- **FoF läuft ohne Sandbox — der Dialog „Sicherheitseinstellungen senken“ kommt nicht mehr**
+  (Stephan: „diese Meldung bitte endgültig deaktivieren“). Der Dialog gehörte zur
+  Sandbox-Ausnahme `temporary-exception.audio-unit-host`; macOS merkt sich die Zustimmung je
+  Code-Hash und fragte nach jeder neuen Version erneut. Gemessen: ohne die Ausnahme, aber in der
+  Sandbox lädt Odin2 nicht (`userCanceledErr`); ohne Sandbox laden und klingen Odin2 und Surge XT.
+  Plug-ins laden weiter out-of-process. Entitlements: nur noch `device.audio-input` (gehärtete
+  Laufzeit bleibt, Notarisierung unverändert).
+- **Übernahme beim ersten Start** (`SandboxMigration`): Einstellungen (Sprache, letzte Dateien,
+  Fenstergröße, MIDI-Kennungen, Sample-Ordner …) aus `~/Library/Containers/<Kennung>/Data`,
+  Notizen nach `~/Library/Application Support/FIRSTofFIFTH`. Einmalig, Container hat Vorrang.
+- **Lesezeichen** (letzte Dateien, Sample-Ordner) über `Bookmarks`: mit Sicherheitsbereich, sonst
+  einfach — alte Lesezeichen aus der Sandbox-Zeit lösen weiter auf.
+- Audio-Diagnose liegt jetzt in `~/Library/Application Support/FIRSTofFIFTH/Diagnostics`.
+
+## [1.20.25] — 2026-11-22
+
+- **Fortschrittsbalken unter macOS 12 wirklich an seinem Step** (Stephan, Bildschirmfoto iMac:
+  Am spielt, der Balken läuft ab der Mitte von F). Ursache war nicht die Animation: LED und Balken
+  lagen als zwei Ansichten ohne eigenen Stapel im Overlay; macOS 12 stapelte sie senkrecht und
+  mittig, der Balken eines Takt-Steps stand damit (Reihenbreite − Stepbreite) / 2 = 1,5 Steps
+  rechts. Jetzt ein ausdrücklicher `ZStack(alignment: .topLeading)`. Neuere macOS legten sie
+  übereinander, dort war es schon richtig. Die Ebenen-Animation aus v1.20.23 bleibt.
+
+## [1.20.24] — 2026-11-22
+
+- **Breite langer Steps: 1:1, halb oder Auto** (Stephan: „wählbar zwischen normal (1:1), halb
+  so breit und auto“; 1:1 heißt zeitgetreu). Die Taste ↔ im Spurkopf bietet nur noch diese drei:
+  1:1 — so breit wie die Zeit (ein Takt-Step = 16 Sechzehntel-Steps, passt unter die anderen
+  Spuren), ½ — halb so breit, Auto — kompakt nach Länge wie bisher. Steps mit Länge „Gruppe“
+  (verschieden lang) bleiben Auto, 1:1 und ½ sind dort gesperrt. Rasterlinien langer Steps
+  rechnen mit gebrochenen Breiten. **Presetformat:** Schlüssel `width` kann jetzt −1 (1:1) und
+  −2 (halb) tragen; feste Breiten 1…8 älterer Dateien gelten weiter. Ältere FoF-Versionen
+  lesen −1/−2 als Auto.
+
+## [1.20.23] — 2026-11-22
+
+- **MIDI-Keyboard spielt das Instrument der Spur im Fokus** (Stephan: „Das Instrument des
+  markierten Tracks müsste man mit einem angeschlossenen MIDI Keyboard spielen können.“). Alle
+  angeschlossenen MIDI-Quellen hängen an einem eigenen Eingang „FIRSTofFIFTH Keys“ (getrennt vom
+  Clock-Eingang der Einstellungen); Noten, Pedal, Modulation, Pitchbend und Aftertouch gehen an
+  das Instrument der Spur mit dem blauen Rahmen, immer auf Kanal 1. Externe MIDI-Spuren und
+  Spuren ohne Fokus spielen nicht. Ein Note-Off geht an das Instrument, das das Note-On bekam;
+  beim Fokuswechsel werden Pedal und Pitchbend am alten Instrument zurückgesetzt. Ausgenommen
+  sind die eigene virtuelle Quelle und die Quellen des gewählten MIDI-Ausgangsgeräts (ein
+  IAC-Bus als Ausgang käme sonst zurück). Technisch: `LiveKeys` (Empfangsthread, Notentabelle
+  ohne Heap), dritter Ring `AUEventQueue.pushLive` je Instrument, Ziel als Atomic von Main.
+- **Fortschrittsbalken als Core-Animation-Ebene** (Stephan, iMac/macOS 12: der Balken der
+  Akkordspur begann im ersten Takt mitten unter dem zweiten Step). Die SwiftUI-Animation aus
+  v1.20.21 lief unter macOS 12 weiter in die Lage. Jetzt streckt eine `CABasicAnimation`
+  (`transform.scale.x`) eine am linken Rand verankerte Ebene; SwiftUI animiert nichts mehr.
+
+## [1.20.22] — 2026-11-22
+
+- **Fortschrittsbalken erst ab einem Takt Steplänge** (Stephan: „Ab einem Takt bitte erst“).
+  Bisher ab jedem langen Step (länger als eine Achtel). Maß ist der Takt der Projekt-Taktart,
+  je Step geprüft (Gruppen-Spuren haben verschiedene Längen): `PadProgressBar.shows`. Kürzere
+  Steps zeigen nur die LED. Die übrige Darstellung langer Steps (Längenangabe, Raster) bleibt.
+
+## [1.20.21] — 2026-11-22
+
+- **Fortschrittsbalken langer Steps stand nach rechts versetzt** (Stephan, Bildschirmfoto Spur
+  „Lange Steps“: beim zweiten Akkord begann der Balken mitten in der Taste). `PadProgressBar`
+  animierte eine Breite im `GeometryReader`; beim Einsetzen an einer neuen Taste lief die Lage
+  mit. Jetzt eine volle Leiste mit `scaleEffect(x:anchor: .leading)` — die Animation berührt nur
+  die Zeichnung, nicht das Layout. Nur Anzeige.
+
+## [1.20.20] — 2026-11-22
+
+Stephan: „die Dateien sollten nicht .json sondern .fof heißen, damit sie mit fof assoziiert werden
+können.“
+
+- **Projektdateien heißen `.fof`.** Eigener Dateityp `com.firstoffifth.project` (Endung `fof`,
+  Inhalt unverändert JSON), angemeldet in `Support/Info.plist` (`CFBundleDocumentTypes` mit
+  FoF als Besitzer, `UTExportedTypeDeclarations`, Dokumentsymbol vom System aus dem App-Symbol).
+  Das Projekt nutzt dafür `INFOPLIST_FILE` zusätzlich zur erzeugten Info.plist.
+- **Doppelklick im Finder öffnet das Projekt in FoF** (`AppDelegate.application(_:open:)` →
+  `openProject(at:)`, bei ungesicherten Änderungen dieselbe Nachfrage wie ⌘O). Startet FoF erst
+  durch den Doppelklick, wird die Datei geladen, sobald das Fenster steht. Die Szene nimmt selbst
+  keine Dateien an (`handlesExternalEvents(matching: [])`), sonst öffnete sich ein zweites Fenster.
+- Speichern schlägt `.fof` vor; Öffnen nimmt `.fof` und ältere `.json`-Dateien. Eine geöffnete
+  `.json`-Datei speichert ⌘S weiter an dieselbe Stelle; „Speichern unter“ legt `.fof` an.
+- Presetformat unverändert. Tests `ProjectFileTypeTests`.
+
+## [1.20.19] — 2026-11-22
+
+Offene Punkte aus der Codex-Prüfung (R15-04, R15-06, `.agent_handoff/latest_codex_review_1_20_15.md`):
+
+- **VoiceOver für die gezeichneten Reihen** (R15-04). Läuft VoiceOver, liegt über jeder sichtbaren
+  Step-Taste und jedem CC-Knopf ein unsichtbares Element (`LaneA11yElements`): Name „Step 3“,
+  Wert „On, E4, velocity 90“ bzw. „Off“; Standardaktion schaltet an/aus, Erhöhen/Verringern
+  ändert die Tonhöhe um einen Halbton (mit Undo; nicht bei festem Ton der Spur), benannte Aktionen
+  „Edit“ (Edit-Card) und „Select“ (markieren). CC-Knopf: Wert, Erhöhen/Verringern in Achterschritten,
+  Standardaktion Mitte (63). Ohne VoiceOver entstehen diese Ansichten nicht — jede Zelle als Ansicht
+  kostete wieder Layout bei Scroll und Zoom. Nicht enthalten: eigene Tastaturnavigation zwischen
+  Steps (Pfeiltasten). Den Bedienbaum selbst baut SwiftUI im Testlauf nicht auf; geprüft sind
+  Inhalte (`LaneA11yItem.steps/knobs`) und die Kopplung an VoiceOver. Mit eingeschaltetem
+  VoiceOver am Gerät noch nicht ausprobiert.
+
+- **Fortschritt langer Steps nach Anschlag statt nach Stepnummer.** Der Playhead einer Spur trägt
+  jetzt den ganzen Anschlag (`TrackPlayhead.Hit`: Step, Beginn in Hostzeit, laufende Nummer).
+  Wiederholt eine Spur denselben Step (Ein-Step-Spur), beginnt der Balken neu; vorher blieb er
+  voll stehen. Scrollt ein laufender langer Step ins Bild, beginnt der Balken beim schon
+  verstrichenen Anteil statt bei null (`PadProgressBar.elapsedFraction`).
+- Veröffentlicht wird weiter nur bei Änderung: ohne Beginn (Stop, Patternwechsel) nur bei anderem
+  Step, mit Beginn auch bei gleichem Step und neuem Beginn.
+- Tests `PlaybackDisplayStateTests.repeatedStepIsANewHit`, `progressStartsAtElapsedFraction`,
+  `LaneAccessibilityTests`.
+
+## [1.20.18] — 2026-11-22
+
+Stephan: „wenn man in die Spur klickt, sollte die auch optisch markiert sein.“
+
+- **Berührte Spur mit Rahmen:** Ein Klick in eine Step-Spur (Taste, Lücke, Spurkopf, Rechtsklick)
+  oder eine Markierung darin legt einen blauen Rahmen in der Farbe markierter Steps um die Zeile.
+  Das ist die Spur, auf die ⌘A wirkt. CC- und Loop-Spuren werden nicht Ziel.
+- Technik: `LaneFocus` (eigenes Objekt an `StepSelectionState`, ändert sich nur beim Spurwechsel),
+  gelesen nur vom Blatt `LaneFocusRing` je Zeile. Die Berührung zählt schon beim Drücken
+  (`StepGridView`, Lane-Geste). Wird die Zeile neu gebaut (faule Liste), ist die neue Zeile wieder
+  Ziel. Tests in `StepSelectionTests`.
+
+## [1.20.17] — 2026-11-22
+
+Stephan: „Es muss eine einfache Möglichkeit geben, alle Steps einer Lane auf die gleiche
+Tonhöhe einzustellen.“
+
+- **⌘A markiert alle Steps** der Spur, in der gerade markiert ist (⇧-Klick) oder zuletzt geklickt
+  wurde. Danach öffnet **⌘I** den Mehrfacheditor (Tonhöhe, Velocity, Gate … für alle auf einmal).
+  ⌘I folgt „Informationen“ im Finder; ⌘E ist bei Apple „Auswahl für Suche“.
+- **Spurmenü** (Rechtsklick auf den Spurkopf): „Alle Steps markieren“ und „Markierte Steps
+  bearbeiten …“.
+- **Rechtsklick auf einen markierten Step** öffnet den Mehrfacheditor der Markierung; auf einen
+  nicht markierten wie bisher die Edit-Card dieses Steps.
+- **Keine Leiste mehr über den Steps.** Die Markierung steht in der Statusleiste unten:
+  „3 steps selected — ⌘C copy · ⌘V paste · ⌫ clear · ⌘I edit · ⌘A all · esc deselect“.
+  Neu: ⌫ leert die markierten Steps (mit Undo).
+- Technik: höchstens eine Spur trägt eine Markierung (`StepSelectionState` an der Engine, Leser
+  Statusleiste und `StepSelectionCommands`); die Zeilen beobachten ihn nicht. Die Tastenbefehle
+  liegen einmal je Fenster statt je Zeile (vorher meldete jede markierte Zeile ⌘C/⌘V an).
+  Bearbeitet man Text, gehen ⌘A/⌘C/⌘V/⌫ an das Textfeld. `StepSelectionToolbar` entfällt.
+  Tests `StepSelectionTests`.
+
+## [1.20.16] — 2026-11-18
+
+Codex-Prüfung von v1.20.10–v1.20.15 (`.agent_handoff/latest_codex_review_1_20_15.md`):
+
+- **Ziel beim Drücken festgehalten** (R15-01): Die Lane-Geste bestimmt die Taste beim Drücken,
+  nicht erst nach 8 pt Bewegung; Scrollen oder Zoomen während des Drucks lenkt ihn nicht auf eine
+  andere Taste um. Ein Klick zählt nur, wenn auf derselben Taste losgelassen wird. Ein neuer
+  Startpunkt beginnt einen neuen Druck, auch wenn der alte nie sauber endete.
+- **Doppelklick am CC-Knopf über die Klickzahl des Systems** (R15-02) statt eigener Zeitmessung.
+- **Laufender Step: nur LED und Fortschritt über der Reihe** (R15-03, `StepPlayheadLED`); vorher
+  lag ein zweites Tastenbild darüber, halbtransparente Zustände (Drag-Quelle) deckten doppelt.
+- **Abbruch beim Verschwinden** (R15-05): Verschwindet eine Zeile mitten in einer Geste, bricht
+  sie ihre Sitzung (Tonhöhe mit Vorschau aus, Tausch, Rubber-Band) ab; CC-Drehen ebenso.
+- Edit-Card einer weggefallenen Taste wird geschlossen (Stepzahl verkleinert).
+- Tests: Playhead-Zähler auf `StepPlayhead`, Tastenreihe folgt dem Playhead nicht (`StepRow` = 0).
+- Offen: Bedienungshilfe (VoiceOver) für gezeichnete Reihen (R15-04), Fortschritt langer Steps
+  nach Anschlagszeit statt Index (R15-06, teils älter).
+
+## [1.20.15] — 2026-11-18
+
+- **CC-Lanes: Knopfreihe als eine Zeichnung** (`CCKnobRowCanvas`, `CCKnobLayout`): Bisher war
+  jeder Knopf samt LED, Bögen, Kappe und Beschriftung eine eigene Ansicht mit eigener Geste, und
+  alle Knöpfe der Lane existierten, auch außerhalb des Bilds. Jetzt nur der sichtbare Ausschnitt
+  (`StepWindow`), in einem Canvas gezeichnet; Drehen (140 pt = ganzer Bereich) und Doppelklick
+  (Mitte) wertet die Lane aus, Trefferfläche wie bisher der Bogenkreis. Nur die LED des
+  laufenden Steps folgt dem Playhead. Messung 16 CC-Spuren × 64 (Debug): Hauptthread bei
+  Wiedergabe 35 → 14 %, Scrollbild 65 → 9 ms, Zoombild 150 → 29 ms. Pixelvergleich mit der
+  bisherigen Zelle (`CCKnobRowTests`).
+- **Knopfkappe gezeichnet** (`KnobFace`, überall wo Drehknöpfe sitzen): fünf Formen mit
+  gemeinsamem Schatten wurden je Bild einzeln beschattet, auch der gestrichelte Rand; jetzt ein
+  Durchgang. Bild gleich (`KnobFaceTests` gegen `KnobFaceReference`, nur DEBUG).
+- **Wächter der Audioausgabe fragt jede Plug-in-Latenz nur einmal je Durchlauf.** Ein Plug-in in
+  eigenem Prozess antwortet über XPC (gemessen ~40 µs je Abfrage, in-process 0,2 µs); Kette,
+  Effektvorlauf und Zweigplan lasen dieselbe Einheit bis zu dreimal, viermal je Sekunde.
+- Gemessen, nicht geändert: Wellenform der Loop-Spur während der Aufnahme (2–4 ms in Debug,
+  höchstens viermal je Sekunde je Loop); eingeklappte Spuren sind bereits ein Canvas.
+
+## [1.20.14] — 2026-11-18
+
+- **Tastenreihe je Spur als eine Zeichnung** (`StepRowCanvas`): Bisher war jede sichtbare
+  Step-Taste eine eigene Ansicht mit Klick-, Zieh-Geste, Popover und Tooltip. Beim Zoomen
+  ändern sich alle Breiten, und SwiftUI verwaltete je Bild Hunderte Ansichten neu (Messung
+  32 × 64: ~85 % der Zeit Verwaltung). Jetzt zeichnet ein Canvas je Spur alle sichtbaren Tasten;
+  der laufende Step liegt als eigene Taste darüber und folgt allein dem Playhead.
+  Zoombild 54 → 30 ms, Scrollbild ~10 ms (Debug).
+- **Eine Geste je Lane:** Klick (an/aus, ⌥ Edit-Card, ⇧ markieren, Learn-Ziel), Ziehen an einer
+  Taste (senkrecht Tonhöhe bzw. ⌥ Velocity, waagerecht Tausch/⌥ Kopie) und Rubber-Band aus einer
+  Lücke laufen über eine Geste; der Startpunkt entscheidet (`LaneGeometry.stepIndex`).
+  Verhalten unverändert; Eck- und Streckgriffe behalten eigene Gesten.
+- Edit-Card hängt an einem festen Anker, der auf die offene Taste rückt.
+- `StepButtonView` ist nur noch Anzeige (laufender Step, Bild-Tests); Tastenbild aus
+  `StepFaceModel.make`. Beschriftungs-Zwischenspeicher mit der Farbe als Schlüssel.
+- `MixerObservationTests` wartet das Einschwingen ab (Plug-in-Liste/Audiostart unter Last).
+
+## [1.20.13] — 2026-11-18
+
+- **Mixer: Faderziehen baut nur den eigenen Kanalzug neu.** Jede Fader-, Pan-, Mute- oder
+  Solo-Änderung ändert die Kanalliste des Racks; bisher lief dabei jeder Kanalzug neu. Jetzt
+  bekommt der Kanalzug seinen Rack-Zustand als Werte (Status, Effektstatus, Pegel, Aux-Angebot,
+  Spuren) und vergleicht sie (`ChannelStrip: Equatable`); er beobachtet die Engine nicht mehr
+  (`\.sequencerEngine`). Messung 16 Kanäle (Debug): Faderbild 61 → 19 ms, Summenfader 58 → 14 ms.
+- Abtastrate des Ausgangs für Anzeigen gemerkt (`AudioGraph.displaySampleRate`, bis zum nächsten
+  Gerätewechsel); bisher fragte der Mixer das Audiogerät bei jedem Faderbild. Die Verdrahtung
+  fragt weiter frisch.
+- Test `MixerObservationTests`.
+
+## [1.20.12] — 2026-11-18
+
+- **Beschriftung der Step-Tasten zwischengespeichert** (`StepFaceText`): Zoomen ändert nur die
+  Breite, nie den Text; gesetzte Zeilen (CoreText, SF Mono wie SwiftUI) werden je Text/Größe/
+  Farbe einmal erzeugt und danach nur gezeichnet. Zoombild 59 → 54 ms (Debug, 32 × 64).
+- Zusatzzeilen (HOLD/DRONE/Ratchet/Wahrscheinlichkeit) liegen jetzt auf ganzen Punkten wie bei
+  SwiftUI; Pixelabweichung zur bisherigen Taste halbiert.
+
+## [1.20.11] — 2026-11-18
+
+- **Step-Tasten gezeichnet statt zusammengesetzt** (`StepFace`): Jede Taste bestand aus rund
+  15 SwiftUI-Ansichten (Kunststoffkörper mit Verläufen und Kante, LED mit Fassung und Leuchten,
+  Beschriftungen, Velocity-Streifen), die SwiftUI bei jedem Scroll- und Zoombild neu platzierte.
+  Jetzt zeichnet ein `Canvas` dasselbe Bild in einem Durchgang; Bedienung, Hilfe-Text und
+  Learn-Ring bleiben außen. Messung 32 × 64: Scrollbild 27 → 11 ms, Zoombild 83 → 59 ms,
+  Hauptthread bei Wiedergabe ~30 → ~21 % (Debug).
+- Bild gleich: `StepFaceTests` vergleicht die gezeichnete Taste Pixel für Pixel mit der bisherigen
+  (`StepFaceReference`, nur DEBUG) in zwölf Zuständen und drei Breiten. Einzige Abweichung: eine
+  übervolle Taste (Ratchet + Wahrscheinlichkeit) wuchs bisher über ihren Rahmen hinaus; jetzt
+  bleibt sie darin, der Notenname wird verkleinert und der Velocity-Streifen liegt unter dem Text.
+- Learn-Ring nur noch gebaut, wenn er sichtbar ist.
+- Die geplante eigene AppKit-Ebene je Spur (Codex LH-01) ist damit für flüssiges Scrollen nicht
+  mehr nötig und zurückgestellt.
+
+## [1.20.10] — 2026-11-18
+
+Stephan: „Wir bauen alles um, was bremst.“ Messung (Debug, Fenster 2300×1300, 32 Spuren ×
+64 Steps): Wiedergabe lastete den Hauptthread voll aus (99 %, Bild 79 ms).
+
+- **Positionsanzeige auf Ebenen** (größter Einzelposten): Die 30-Hz-`TimelineView` weckte bei
+  jedem Bild den Layout-/Render-Durchlauf des ganzen Fensters; ein eigenes `NSHostingView` half
+  nicht. Jetzt Textebenen am Anzeigetakt des Fensters (`MeterTicker`), geschrieben nur bei
+  geändertem Text, feste Feldbreiten (Takt bis 9999), Bedienungshilfe liest den aktuellen Wert.
+  Wiedergabe: Hauptthread 99 % → ~30 %.
+- **Laufanzeigen der Loop-Spur** ebenso: Eingangspegel und Wiedergabeort als Ebenen am
+  Anzeigetakt, Blinken der Aufnahmetaste als Ebenen-Animation des Render-Servers
+  (beleuchtet/unbeleuchtet im Gegentakt, Bild wie vorher).
+- **Nur sichtbare Spuren werden gebaut** (faule Spurliste). Die Scrollbreite kommt aus dem
+  Modell (`LaneShapes`) statt aus den gezeichneten Zeilen; Inhaltsänderungen (auch Rückgängig
+  an einer weggescrollten Spur) und Einklappen meldet die Engine. Spurziehen leitet Zeilen
+  außerhalb des Bildes aus der Reihenfolge ab und merkt sich deren zuletzt gemessene Höhe.
+- **Nur sichtbare Steps je Spur** (`StepWindow`, Blöcke zu 8 Steps plus Rand); eine offene
+  Edit-Card und ein laufender Step-Drag bleiben gebaut.
+- **LED-Zustellung** höchstens alle 16 ms (Polyrhythmik: Spuren mit eigenen Zeitpunkten ergaben
+  sonst Hunderte Fensterdurchläufe pro Sekunde); reine Anzeige, Timing unberührt; neue Sitzung
+  beginnt ohne Wartezeit.
+- Gesamt in der Messszene: Bild bei Wiedergabe 79 → ~1 ms, Scrollbild 215 → 27 ms, Zoombild
+  472 → 83 ms. Scrollen/Zoomen bleiben der nächste Umbau (Spurinhalt als eigene Ebene,
+  Prototyp nach Codex LH-01…).
+- Tests `VisibleContentTests`, `PositionTextTests`; Codex-Review LH-02…LH-06 eingearbeitet.
+
+## [1.20.9] — 2026-11-17
+
+Codex-Abschlussreview der Nacht (`.agent_handoff/latest_codex_abschlussreview_2026-11-17.md`).
+
+- **Gespielte Noten an der richtigen Spur** (AR-01): Die Meldung „Noten gespielt“ trägt jetzt
+  Slot und Epoche der Spur statt ihrer Position, wie die LEDs. Wurde zwischen Anschlag und
+  Anzeige eine Spur eingefügt oder verschoben, landeten die Noten bisher bei der Nachbarspur —
+  und damit auch deren sofortige Note-Offs beim Entfernen/Patternwechsel.
+- **Gleicher Akkord zweimal** (AR-02): Das Ausblenden nach Gate-Dauer trifft nur den Anschlag,
+  der es geplant hat (Generation am ViewModel), nicht einen gleichen späteren.
+- **LED-Zustellung** (AR-03/04): Gelöschte Spuren verlieren auch ihre noch ausstehenden
+  Updates; bei Überlauf der Warteschlange fällt das älteste Update weg, statt vorzeitig zu
+  leuchten.
+- **MIDI-Kennung** (AR-05): Gespeichert wird nur eine Kennung, die CoreMIDI angenommen hat;
+  eine belegte gespeicherte Kennung (zweite Instanz) wird nicht überschrieben, sondern gemeldet.
+- `StepButtonView` vergleicht zusätzlich die ViewModel-Identität (Wiederherstellen mit gleicher
+  UUID). Doku angeglichen (Fensteranteil je Seite, Scheduler-Vertrag, veraltete Kommentare).
+- Tests `pruneAlsoDropsPendingUpdates`, `queueIsBounded` (nichts vorgezogen),
+  `FiredNotesGenerationTests`.
+
+## [1.20.8] — 2026-11-17
+
+- **Spur einfügen ohne Hänger** (Stephan: „Beim Einfügen eines neuen Tracks hakt die Optik
+  auch“; Codex GUI-P04 und Nachanalyse IR-01–IR-04). Gemessen mit 18 Spuren à 32 Steps:
+  bisher liefen beim Einfügen alle rund 480 Step-Tasten und alle Zeilen neu, jetzt nur die
+  16 Tasten der neuen Spur und zwei, drei Zeilen; Layout+Zeichnen ~200 → ~125 ms (Debug).
+- Ursache 1: Jede Strukturänderung setzte das leere MIDI-Learn-Ziel erneut auf „leer“ — das
+  weckte jede Taste. `SequencerEngine.learnTarget` schreibt jetzt nur bei echter Änderung.
+- Ursache 2: Zeilen, Spurköpfe, Raster und Griffe beobachteten die ganze Engine. Sie holen sie
+  jetzt nur als Aktionsziel (`\.sequencerEngine`), die Taktart kommt als Umgebungswert
+  (`\.projectMeter`). `TrackRowView` hat eine Vergleichsgrenze (ViewModel, Position, „letzte
+  Spur“, „einzige Spur“). Ein Engine-Signal ohne Strukturänderung lässt keine Zeile mehr neu
+  laufen (~100 → ~25–40 ms).
+- `StepButtonView` vergleicht die Spurposition mit (Learn-Ring und -Aktion nach Verschieben).
+- Test `ObservationHygieneTests.insertingATrackRunsOnlyTheNewTracksButtons`.
+
+## [1.20.7] — 2026-11-17
+
+- **Step-LEDs nur noch je Spur** (Stephan: „LEDs? Beim Einfügen eines neuen Tracks hakt die
+  Optik auch“; Codex-Review GUI-Performance). Bisher horchten alle LEDs aller Spuren auf eine
+  gemeinsame Liste; schaltete eine Spur weiter, prüfte FoF die LEDs aller Spuren. Jetzt hat jede
+  Spur ihren eigenen Playhead, gebunden an die Spur selbst statt an ihre Position.
+- **Zustellung zum Tick-Zeitpunkt** über eine begrenzte Warteschlange mit einem einzigen Wecker
+  statt eines eigenen Auftrags je Ereignisgruppe. Kommt Main ins Hintertreffen, wird je Spur nur
+  der neueste Stand gezeigt.
+- **Spur einfügen während der Wiedergabe:** Die LEDs der übrigen Spuren bleiben an (bisher
+  wurden alle kurz dunkel geschaltet); die neue Spur leuchtet ab ihrem ersten Step mit.
+- Tests `PlaybackDisplayStateTests`, `PlaybackDisplayEngineTests`, `ObservationHygieneTests`
+  (eine Spur weckt nur ihre Zellen).
+
+## [1.20.6] — 2026-11-17
+
+- **Pegelanzeigen im Mixer neu gebaut** (Stephan: „Das soll professionell werden“; Vorbild XAir,
+  Codex-Review GUI-Performance). Balken und Übersteuerungsfeld liegen jetzt auf eigenen
+  Core-Animation-Ebenen statt in einem SwiftUI-Bild, das 30-mal pro Sekunde je Kanal neu
+  gezeichnet wurde und dabei das ganze Fenster mitzog. Ein gemeinsamer Takt je Fenster treibt alle
+  Anzeigen; er ruht, wenn das Fenster verdeckt oder im Dock ist. Nach dem Abklingen ändert sich
+  nichts mehr. Aussehen, Abfall (20 dB/s), Übersteuerungshalten (2 s) und Klick zum Löschen
+  bleiben. Tests `MeterLayerTests` (auch Bildprüfung).
+
+## [1.20.5] — 2026-11-17
+
+- **Pegelanzeigen im Mixer entlastet** (Stephan: „GUI fühlt sich leicht sediert an“). Messung am
+  iMac (5K, vier Kerne, macOS 12): der Hauptthread war zu rund 86 % mit Zeichnen beschäftigt, der
+  größte Einzelposten waren die dB-Ziffern der Kanalmeter, die 30-mal pro Sekunde je Kanal neu
+  gesetzt wurden. Die Ziffern liegen jetzt auf einer eigenen, ruhenden Ebene; animiert werden
+  nur Balken und Übersteuerungsfeld. Erster Schritt; geplant ist der Umbau der Meter auf
+  Core-Animation-Ebenen wie in XAir.
+
+## [1.20.4] — 2026-11-17
+
+- **MIDI-Anschlüsse heißen „FIRSTofFIFTH“** (Stephan: „die alten Namen müssen weg“). Der
+  virtuelle Ein- und Ausgang hieß bisher „Vintage Sequencer“; auch Client und interne Ports
+  tragen jetzt den Produktnamen. Beide virtuellen Anschlüsse bekommen eine feste Kennung
+  (beim ersten Start gewählt, in den Einstellungen gespeichert), damit Logic sie nach einem
+  Neustart von FoF wiedererkennt. **Folge:** In bestehenden Logic-Projekten muss das Clock-Ziel
+  bzw. der MIDI-Eingang einmal neu auf „FIRSTofFIFTH“ gesetzt werden. Presetformat unverändert.
+
+## [1.20.3] — 2026-11-17
+
+- **Größeres Fenster beim Start** (Stephan: „bitte die Fenstergröße beim Start deutlich größer
+  machen“). Ohne gespeicherte Größe füllt das Hauptfenster jetzt 92 % von Breite und Höhe der
+  sichtbaren Bildschirmfläche, mittig, wie DAWs beim ersten Start (bisher 1200 × 700). Danach merkt sich
+  FoF die eingestellte Größe und Position (`MainWindowFrame`, Autosave-Name `FoFMainWindow`);
+  die bisher gespeicherte kleine Größe wird dabei einmalig abgelöst. Vollbild bleibt unberührt.
+  Test `MainWindowFrameTests`.
+
+## [1.20.2] — 2026-11-16
+
+- **Neue Spur während der Wiedergabe läuft synchron mit** (Stephan: „Wenn ich während der
+  Wiedergabe eine neue Lane anlege, sollte die synchronisiert mitlaufen“). Bisher begann eine
+  neue Spur sofort mit Step 1, egal wo die anderen standen. Jetzt steigt sie an der Stelle ein,
+  an der sie stünde, liefe sie seit Beginn des Patterns mit (vorwärts, rückwärts, Ping-Pong,
+  Gruppenlängen; Zufall auf dem Raster). Gilt auch für duplizierte und per Undo
+  zurückgeholte Spuren. Gerechnet im Tick ohne Allokation, höchstens ein Durchlauf.
+
+## [1.20.1] — 2026-11-16
+
+- Test „Quellenwechsel vor dem ersten INT-0xFA“ deterministisch (Codex R5, Hinweis): die
+  ClockSource wird im Test zurückgehalten (`_holdClockSource`, nur DEBUG); geprüft wird, dass ein
+  nur vorgemerktes 0xFA keinen Startbeleg erzeugt. Kein geändertes Programmverhalten.
+
+## [1.20.0] — 2026-11-16
+
+- **Start/Stopp neu gebaut: ein Transportbesitzer** (Stephan: „ziel ist eine professionelle
+  software“). Bisher entschieden mehrere Schalter (`ExtStart`, `isPlayingRT`, aufgeschobenes
+  Aufräumen) gleichzeitig über „läuft / läuft nicht“; daraus kamen die seltenen Fehler beim Start
+  über externe Clock. Jetzt gibt es einen gepackten Transportwert (Phase, Quelle, Folgestart mit
+  Herkunft, Aktivierung, Sitzung); jeder Befehl — 0xFA/0xFB/0xFC vom Master auf dem MIDI-Thread,
+  Play/Stop/Quelle/Songende/Planinstallation auf Main — ist ein CAS darauf. Main bereitet nur nach.
+  Entwurf in fünf Codex-Runden, reiner Kern mit Modellprüfung (Breitensuche über erreichbare
+  Zustände, Gegenprobe mit eingebauten Fehlern), Integration in vier Codex-Runden.
+- **Spürbar:** Start und Stopp vom Master greifen sofort, auch wenn FoF gerade beschäftigt ist.
+  Umschalten INT/EXT während der Wiedergabe lässt die Sitzung weiterlaufen. Alte Clock-Pulse aus
+  einer früheren Aktivierung (Neustart, Quellenwechsel) werden abgewiesen.
+- **Geändertes Verhalten:** 0xFA vom Master während der Wiedergabe beendet die Sitzung geordnet
+  (Noten aus) und startet neu ab Anfang (vorläufige Entscheidung A, Bestätigung durch Stephan
+  ausstehend). Externer Stopp/Neustart gibt keine eigenen 0xFA/0xFC aus (FoF spiegelt den Master
+  nicht); eigenes 0xFC nach lokalem Stopp und für jede Sitzung, deren 0xFA FoF selbst sendete.
+  Quellenwechsel während eines Abschlusses verwirft einen gemerkten Start. Stopp kurz nach dem
+  geplanten Songende: kein zweites 0xFC. Aufgeschobener Abschluss (Tick hing > 150 ms): Flush und
+  Offs erst nach dem Tick.
+- Diagnose `transportRetries` (größte Zahl verlorener CAS eines Befehls).
+- Tests: zwei transportfremde Flatterer robust gemacht (Speicherzähler, Ladezeit des DLS).
+- Offen: CoreMIDI-Eingang seriell (Annahme), Laufzeitmessung unter Konkurrenz, virtuelle Quelle
+  beim Flush, Hardwaretest (Logic als Master, SCXT/Multi-Out, iMac).
+
+## [1.19.1] — 2026-11-16
+
+- **Ausgleichsanzeige auch am Instrument-Kanalzug:** steht der Zweigausgleich aus („Ausgleich nach
+  Stopp“) oder ist er nicht möglich („nicht ausgeglichen …“), zeigt das jetzt auch der
+  Instrument-Platz, nicht nur der Aux. Im Normalfall keine Anzeige.
+- Test `loadingDuringPlaybackKeepsAudioRunning` meldet bei einem Fehlschlag Wartezeit und
+  Wiederanlauf (einmaliger Flatterer im Volllauf, Ursache offen).
+
+## [1.19.0] — 2026-11-15
+
+- **Multi-Out wie in Logic** (Stephan: „Multi Out wie in logic“). Instrumente mit mehreren
+  Ausgängen (z. B. SCXT, Kontakt-artige Sampler) bekommen je Ausgang einen eigenen Aux-Kanalzug.
+  „+“ im Kanalzug des Instruments legt den Aux für den nächsten freien Ausgang an, rechts neben dem
+  Instrument; Name aus dem Plug-in (sonst „Out 3-4“). Statt des Instrument-Slots zeigt der Aux sein
+  Eingangsfeld „SCXT ▸ Out 1“ mit Auswahl der freien Ausgänge aller Instrumente und „Erneut
+  verbinden“ nach einem Fehler. Aux haben Fader, Pan, Mute/Solo, EQ und Effekte wie jeder Kanal;
+  Spuren spielen nie auf einen Aux. Verwaiste Aux (Instrument entfernt) bleiben mit „kein Eingang“.
+- **Latenzausgleich zwischen den Ausgängen** (Entscheidung Stephan: voller Ausgleich je Zweig,
+  Knackser beim Wechsel zulässig). Jeder Ausgang eines Instruments mit Aux bekommt eine
+  Verzögerungsstufe vor dem Fader; alle Ausgänge kommen gleichzeitig an, auch mit Effekten
+  unterschiedlicher Latenz. Ein neuer Ausgleich greift nur bei stehendem Transport; während der
+  Wiedergabe zeigt der Aux „Ausgleich nach Stopp“. Unterschied über 250 ms: kein Ausgleich für das
+  Instrument, Anzeige „nicht ausgeglichen (+x ms)“ (Entscheidung Stephan); ungültige Latenzangaben
+  eines Plug-ins: „nicht ausgeglichen (Latenz ungültig)“.
+- **Robuster Aufbau:** busgenaues Verbinden über die Fehlergrenze; ein abgelehntes Format an einem
+  Ausgang trennt bei AVAudioEngine auch die anderen Ausgänge — FoF prüft danach alle Abgänge und
+  verbindet fehlende neu; gescheiterte Aux werden genau einmal versucht.
+- **Externe Clock:** Startschalter als exklusiver Zustand zwischen MIDI-Thread und Main (Start,
+  Vorbereitung, Planinstallation schließen sich aus); ein Start, der nach einem Wechsel auf INT
+  verwaist, wird über den regulären Stopp beendet (Notenabschluss).
+- **Presetformat:** Kanalquelle `{"aux":{"channel":"<uuid>","bus":n}}` (n ≥ 1). Ältere FoF-Versionen
+  laden Projekte mit Aux-Kanälen nicht (strikte Kanalquelle). Projekte ohne Aux unverändert. Laden
+  lehnt mehr als 64 Kanäle und Spuren mit Ausgang auf einen Aux ab.
+- Offen: Anzeige des Ausgleichs am Kanalzug des Instruments selbst; Ausgleichswechsel während der
+  Wiedergabe; Neuentwurf des EXT-Startablaufs als Ganzes (nächstes Paket); Hardwaretest mit SCXT.
+
+## [1.18.42] — 2026-11-15
+
+- **Eingangspegel der Loop-Spur senkrecht im Spurkopf** (Stephan: „die Pegelanzeige sollte am
+  Header der Spur sein. Am besten senkrecht, dann nimmt sie nicht so viel Platz weg“). Der Balken
+  lag waagerecht über der Wellenform und verdeckte sie. Jetzt ein schmaler senkrechter Balken am
+  rechten Rand des Spurkopfs, über die volle Kopfhöhe: von unten grün, gelb ab −12 dB, rot ab
+  −1 dB, Spitzenhalter als Strich. Die Zahl der gehaltenen Spitze entfällt. Abfrage weiter nur,
+  solange der Kanal den Eingang braucht. Presetformat unverändert.
+
+## [1.18.41] — 2026-11-15
+
+- **Rasterlinien folgen langen Steps** (Stephan: „wenn ich 5/4 als Takt wähle, sollten auch 4 5er
+  Takte markiert sein und nicht 5 4er Takte“). Lange Steps (länger als eine Achtel, z. B. Viertel)
+  stehen im Raster in eigener Breite, die Linien liefen aber im Sechzehntelraster weiter: Bei 5/4 mit
+  Viertel-Steps kam der Taktstrich erst nach 20 Steps, dazwischen eine Linie alle 4 Steps — es sah
+  aus wie fünf 4er-Takte. Jetzt sitzen die Linien in solchen Spuren an den Stepgrenzen, die auf einen
+  Schlag oder eine Gruppengrenze fallen, kräftig am Taktstrich: 5/4 mit Vierteln zeigt vier Takte zu
+  je fünf Steps. Zeitgetreue Spuren (Sechzehntel, Achtel, Triolen) und CC-Lanes unverändert.
+- Test `BeatLinesTests`. Presetformat unverändert.
+
+## [1.18.40] — 2026-11-15
+
+- **Loop-Spur zeigt das echte Audiogerät statt „CADefau…“.** Sind Ein- und Ausgabe verschiedene
+  Geräte, legt macOS für die Audio-Engine ein privates Sammelgerät
+  „CADefaultDeviceAggregate-…“ an. Dessen Name stand bisher im Spurkopf, und die Warnung „anderes
+  Gerät als Systemstandard“ war dabei immer an. Angezeigt wird jetzt je Richtung das Gerät
+  dahinter (`AudioDevices.resolved`: erstes aktives Untergerät mit Kanälen in dieser Richtung).
+- Test `plainDevicesResolveToThemselves`; `runningOutputReportsEngineDevice` prüft, dass nie der
+  Name des Sammelgeräts erscheint. Das Sammelgerät selbst ist im Test nicht nachstellbar, weil der
+  Testprozess keinen Eingang öffnet (1.18.39). Presetformat unverändert.
+
+## [1.18.39] — 2026-11-15
+
+- **Tests öffnen das Mikrofon nicht mehr** (Stephan: „ich bekomme feedbacks vom Mikrofon. Bist du
+  das mit FoF?“). Einige Tests schalteten an einer Loop-Spur „Mithören“ ein; dann öffnete FoF das
+  Mikrofon und gab es über die Lautsprecher aus. Im Testprozess bleibt der Eingang jetzt zu.
+  Die App selbst ist unverändert.
+- Test `InputHardwareGateTests`. Die Zählhaken der Wiederanlauf-Tests (1.18.38) zählen nur noch Knoten der eigenen Engine; parallel laufende Tests anderer Racks machten `outOfServiceGraphIsNeverRebuilt` sonst rot. Presetformat unverändert.
+
 ## [1.18.38] — 2026-11-15
 
 - **Zweite Sicherung gegen Abstürze durch tote Plug-ins** (Stephan: „ja zu allem“; offener

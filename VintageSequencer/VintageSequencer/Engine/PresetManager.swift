@@ -17,6 +17,16 @@ final class PresetManager {
 
     // MARK: - Preset File Format
 
+    /// Tempo und Swing aus einer Datei in den Bereichen der Bedienung (Codex R28b-01, R28c-01):
+    /// 20…300 BPM wie `setBPM`; Swing in der gespeicherten Einheit 50…75 (der Regler zeigt
+    /// 0…100 % = 50 + Anzeige/4, ebenso der KI-Eingang); nicht endlich → 120 BPM bzw. 50.
+    /// Ohne diese Grenze ließ BPM 0 die Pulsdauer unendlich werden und den Tick abbrechen.
+    static let swingRange = 50.0...75.0
+    static func validTempo(bpm: Double, swing: Double) -> (bpm: Double, swing: Double) {
+        (bpm.isFinite ? min(300, max(20, bpm)) : 120,
+         swing.isFinite ? min(swingRange.upperBound, max(swingRange.lowerBound, swing)) : 50)
+    }
+
     struct PresetFile: Codable {
         var bpm:      Double
         var swing:    Double
@@ -97,7 +107,7 @@ final class PresetManager {
         case .keyNotFound(let key, let ctx):  return "missing key '\(key.stringValue)' at \(path(ctx))"
         case .typeMismatch(_, let ctx):       return "wrong type at \(path(ctx))"
         case .valueNotFound(_, let ctx):      return "missing value at \(path(ctx))"
-        case .dataCorrupted(let ctx):         return "invalid data at \(path(ctx))"
+        case .dataCorrupted(let ctx):         return "invalid data at \(path(ctx)): \(ctx.debugDescription)"
         @unknown default:                     return error.localizedDescription
         }
     }
@@ -111,32 +121,20 @@ final class PresetManager {
         }
         return list.compactMap { data in
             var stale = false
-            guard let url = try? URL(resolvingBookmarkData: data,
-                                     options: .withSecurityScope,
-                                     relativeTo: nil,
-                                     bookmarkDataIsStale: &stale)
-            else { return nil }
+            guard let url = Bookmarks.resolve(data, stale: &stale) else { return nil }
             return FileManager.default.fileExists(atPath: url.path) ? url : nil
         }
     }
 
     /// Persists a URL to the front of the recent-files list, deduplicating by path.
     func addToBookmarks(_ url: URL) {
-        guard let bookmark = try? url.bookmarkData(
-            options: .withSecurityScope,
-            includingResourceValuesForKeys: nil,
-            relativeTo: nil)
-        else { return }
+        guard let bookmark = Bookmarks.make(url) else { return }
 
         var list = UserDefaults.standard.array(forKey: Self.recentFilesKey) as? [Data] ?? []
         // Remove existing entry for the same path (move-to-front on re-open).
         list = list.filter { data in
             var stale = false
-            guard let existing = try? URL(resolvingBookmarkData: data,
-                                          options: .withSecurityScope,
-                                          relativeTo: nil,
-                                          bookmarkDataIsStale: &stale)
-            else { return false }
+            guard let existing = Bookmarks.resolve(data, stale: &stale) else { return false }
             return existing.path != url.path
         }
         list.insert(bookmark, at: 0)
@@ -156,7 +154,7 @@ final class PresetManager {
     func chooseSaveURL(title: String, suggestedName: String) -> URL? {
         let panel = NSSavePanel()
         panel.title                = title
-        panel.allowedContentTypes  = [UTType.json]
+        panel.allowedContentTypes  = [.fofProject]
         panel.nameFieldStringValue = suggestedName
         guard panel.runModal() == .OK, let url = panel.url else { return nil }
         return url
@@ -178,10 +176,19 @@ final class PresetManager {
     func runOpenPanel(title: String) throws -> (data: Data, url: URL)? {
         let panel = NSOpenPanel()
         panel.title                   = title
-        panel.allowedContentTypes     = [UTType.json]
+        // Projekte heißen seit v1.20.20 `.fof`; ältere `.json`-Dateien öffnen weiter.
+        panel.allowedContentTypes     = [.fofProject, .json]
         panel.allowsMultipleSelection = false
         guard panel.runModal() == .OK, let url = panel.url else { return nil }
         let data = try Data(contentsOf: url)
         return (data, url)
     }
+}
+
+// MARK: - Dateityp
+
+extension UTType {
+    /// Projektdatei von FIRSTofFIFTH (v1.20.20): Endung `.fof`, Inhalt JSON wie bisher. In
+    /// `Support/Info.plist` als eigener Typ angemeldet, damit der Finder sie mit FoF öffnet.
+    static let fofProject = UTType(exportedAs: "com.firstoffifth.project", conformingTo: .data)
 }

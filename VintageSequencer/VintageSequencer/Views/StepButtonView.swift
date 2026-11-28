@@ -2,6 +2,10 @@ import SwiftUI
 import AppKit
 import Combine
 
+/// Eine Step-Taste als Ansicht — nur Anzeige (ab v1.20.14). Die Spur zeichnet ihre Tasten
+/// gesammelt (`StepRowCanvas`) und wertet Klicks/Ziehen zentral aus (`StepGridView`); als
+/// einzelne Ansicht erscheint die Taste nur noch für den laufenden Step (Playhead-Ebene) und in
+/// Bild-Tests.
 struct StepButtonView: View {
     @ObservedObject var track: TrackViewModel
     let index: Int
@@ -11,56 +15,11 @@ struct StepButtonView: View {
     var accentColor:     Color      = VintageTheme.amber
     var size:            CGFloat    = VintageTheme.stepSize   // Höhe + Basis-Skalierung
     var width:          CGFloat?   = nil                      // falls gesetzt: andere Breite (Stretch)
-    var onToggleSelect:  (() -> Void)? = nil
-    /// Edit-Card öffnen (⌥+Klick). Die Card hängt an der Zelle in `StepGridView`, damit auch
-    /// der Sekundärklick der Lane sie öffnen kann.
-    var onEdit:          (() -> Void)? = nil
 
-    @EnvironmentObject  private var engine: SequencerEngine
     @EnvironmentObject  private var mls: MIDILearnState
-    @Environment(\.undoManager) private var undoManager
-    @AppStorage("appLanguage") private var lang: String = "en"
-    private var s: Str { Str(lang) }
 
     private var isLearnTarget: Bool {
-        mls.learnMode &&
-        mls.learnTarget?.track == trackIndex &&
-        mls.learnTarget?.step  == index
-    }
-
-    private var step: Step { track.lane.steps[index] }
-
-    private var noteLabel: String {
-        if let fixed = track.lane.fixedNotes {         // fester Ton/Akkord der Spur (v1.13.16/v1.16.2)
-            if track.isDrum, fixed.count == 1, let drumName = GMDrumMap.name(for: fixed[0]) { return drumName }
-            var shown = Step(); shown.notes = fixed
-            return shown.shortChordName
-        }
-        if track.isDrum,
-           let drumName = GMDrumMap.name(for: step.note) { return drumName }
-        return step.shortChordName   // Einzelnote: "C4", Akkord: "Cmaj7", "Dm7" etc.
-    }
-
-    private var noteLabelFontSize: CGFloat {
-        let len = noteLabel.count
-        if len <= 3 { return size < 44 ? 9 : 10 }
-        if len <= 5 { return size < 44 ? 7 : 8  }
-        return size < 44 ? 6 : 7
-    }
-
-    // Modify step via ModelWriter — Undo-Registrierung bleibt erhalten (Slice E).
-    private let writer = ModelWriter()
-
-    private func modifyStep(_ transform: (inout Step) -> Void) {
-        let old = track.lane.steps
-        var updated = track.lane.steps
-        transform(&updated[index])
-        writer.apply(.setSteps(trackID: track.id,
-                               oldSteps: old,
-                               newSteps: updated,
-                               actionName: s.undoStep),
-                     to: track.data,
-                     undoManager: undoManager)
+        StepFaceModel.isLearnTarget(mls, track: trackIndex, step: index)
     }
 
     var body: some View {
@@ -68,126 +27,67 @@ struct StepButtonView: View {
         let _ = BodyRunCounter.shared.count("StepButton")
         let _ = Self._debugRender(track: trackIndex, step: index)
         #endif
-        ZStack(alignment: .bottom) {
-            // GUI-01: Kunststofftaster. Aktivität = Tönung des Kunststoffs, Auswahl/Learn = getrennte
-            // Überlagerung; Playback bleibt ausschließlich die lokale LED (kein pulsierender Körper).
-            // GUI-02: Step-Profil — gleichmäßig beleuchteter, matter Kunststoff statt Standard-Tasterverlauf.
-            PlasticKeyBackground(tint: step.isActive ? accentColor : nil, tintStrength: 0.24, cornerRadius: 5,
-                                 profile: .step)
-            if track.lane.isLongStep {
-                // Pad-Steps (v1.13.19): weicher Farbverlauf nach rechts (der Klang hält an)
-                // und eine Kontur in Spurfarbe — auf einen Blick von Step-Spuren zu
-                // unterscheiden.
-                RoundedRectangle(cornerRadius: 9)
-                    .fill(LinearGradient(colors: [accentColor.opacity(step.isActive ? 0.42 : 0.10),
-                                                  accentColor.opacity(step.isActive ? 0.10 : 0.02)],
-                                         startPoint: .leading, endPoint: .trailing))
-                RoundedRectangle(cornerRadius: 9)
-                    .stroke(accentColor.opacity(step.isActive ? 0.7 : 0.3), lineWidth: 1)
-            }
-            if isSelected || isLearnTarget {
-                RoundedRectangle(cornerRadius: 5).fill(bgColor)
-                RoundedRectangle(cornerRadius: 5).stroke(borderColor, lineWidth: 1.25)
-            }
-
-            VStack(spacing: 2) {
-                Circle()
-                    .fill(ledColor)
-                    .frame(width: 7, height: 7)
-                    .background(Circle().fill(Color.black.opacity(0.6)).frame(width: 10, height: 10))   // LED-Fassung
-                    .shadow(color: ledColor.opacity(ledGlow), radius: ledGlowR)
-                    .padding(.top, 5)
-
-                Text(step.isActive ? (step.isHold ? "→" : noteLabel) : "·")
-                    .font(.system(size: track.isDrum ? 8 : noteLabelFontSize,
-                                  weight: .medium, design: .monospaced))
-                    .foregroundColor(step.isActive ? VintageTheme.textPrimary : VintageTheme.textDim)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
-
-                if step.isActive && step.isHold {
-                    Text("HOLD")
-                        .font(.system(size: 7, weight: .bold, design: .monospaced))
-                        .foregroundColor(accentColor.opacity(0.8))
-                } else if step.isActive && step.isDrone {
-                    Text("DRONE")
-                        .font(.system(size: 7, weight: .bold, design: .monospaced))
-                        .foregroundColor(accentColor)
-                } else if step.isActive && step.ratchet != .x1 {
-                    Text(step.ratchet.label)
-                        .font(.system(size: 7, design: .monospaced))
-                        .foregroundColor(accentColor.opacity(0.8))
-                }
-
-                if step.isActive && step.probability < 1.0 {
-                    Text("\(Int(step.probability * 100))%")
-                        .font(.system(size: 7, design: .monospaced))
-                        .foregroundColor(VintageTheme.textSecondary)
-                }
-
-                Spacer(minLength: 0)
-
-                Rectangle()
-                    .fill(step.isActive ? accentColor.opacity(0.75) : VintageTheme.stepInactive)
-                    .frame(height: step.isActive ? max(2, CGFloat(step.velocity) / 127.0 * (size * 0.22)) : 2)
-                    .frame(maxWidth: .infinity)
-                    .padding(.horizontal, 4)
-                    .padding(.bottom, 4)
-            }
-        }
+        StepFace(model: .make(track: track, index: index, isCurrent: isCurrentStep, isSelected: isSelected,
+                              isLearnTarget: isLearnTarget, accent: accentColor, size: size))
         .frame(width: width ?? size, height: size)
-        // Die ganze Taste ist Klickfläche. Der Tastenkörper (`PlasticKeyBackground`) ist als
-        // Dekor nicht treffbar; ohne contentShape reagierten nur LED, Beschriftung und Streifen.
-        .contentShape(Rectangle())
-        .overlay(
-            // MIDI Learn highlight ring
-            RoundedRectangle(cornerRadius: 5)
-                .stroke(Color.white, lineWidth: isLearnTarget ? 2 : 0)
-                .opacity(isLearnTarget ? 0.9 : 0)
-        )
-        .help(s.stepTip)
-        .onTapGesture {
-            let flags  = NSEvent.modifierFlags
-            let option = flags.contains(.option)
-            let shift  = flags.contains(.shift)
-            if option {
-                onEdit?()                  // ⌥+Klick = Edit
-            } else if shift {
-                onToggleSelect?()          // ⇧+Klick = Markieren
-            } else if mls.learnMode {
-                engine.setLearnTarget(track: trackIndex, step: index)
-            } else if isSelected {
-                onToggleSelect?()
-            } else {
-                modifyStep { $0.isActive.toggle() }
+        .overlay {
+            if isLearnTarget {
+                RoundedRectangle(cornerRadius: 5).stroke(Color.white, lineWidth: 2).opacity(0.9)
             }
         }
     }
+}
 
-    // LED-only Highlight (P3 Rückbau):
-    // bgColor und borderColor reagieren NICHT mehr auf isCurrentStep.
-    // Das Playback-Feedback lebt ausschließlich in ledColor / ledGlow / ledGlowR.
-    // Begründung: weniger Rendering-Aufwand, kein springender Rahmen bei
-    // Timing-Schwankungen, stabiler und dezenterer Eindruck.
-    private var bgColor: Color {
-        if isLearnTarget { return Color.white.opacity(0.12) }
-        if isSelected    { return Color(red:0.15,green:0.35,blue:0.65).opacity(0.45) }
-        if step.isActive { return accentColor.opacity(0.07) }
-        return VintageTheme.stepInactive
+extension StepFaceModel {
+    static func isLearnTarget(_ mls: MIDILearnState, track: Int, step: Int) -> Bool {
+        mls.learnMode && mls.learnTarget?.track == track && mls.learnTarget?.step == step
     }
-    private var borderColor: Color {
-        if isLearnTarget { return Color.white.opacity(0.8) }
-        if isSelected    { return Color(red: 0.3, green: 0.6, blue: 1.0) }
-        if step.isActive { return accentColor.opacity(0.35) }
-        return VintageTheme.stepBorder
+
+    /// Bild einer Taste aus Spur und Zustand (Farben GUI-01/GUI-02; Playback nur über die LED).
+    static func make(track: TrackViewModel, index: Int, isCurrent: Bool, isSelected: Bool,
+                     isLearnTarget: Bool, accent: Color, size: CGFloat) -> StepFaceModel {
+        let lane = track.lane
+        let st = lane.steps[index]
+        let label: String = {
+            if !track.isDrum, let named = track.chordLabels[index] { return named }   // v1.20.89
+            if let fixed = lane.fixedNotes {         // fester Ton/Akkord der Spur (v1.13.16/v1.16.2)
+                if track.isDrum, fixed.count == 1, let drumName = GMDrumMap.name(for: fixed[0]) { return drumName }
+                var shown = Step(); shown.notes = fixed
+                return shown.shortChordName
+            }
+            if track.isDrum, let drumName = GMDrumMap.name(for: st.note) { return drumName }
+            return st.shortChordName   // Einzelnote: "C4", Akkord: "Cmaj7", "Dm7" etc.
+        }()
+        let fontSize: CGFloat = {
+            if track.isDrum { return 8 }
+            let len = label.count
+            if len <= 3 { return size < 44 ? 9 : 10 }
+            if len <= 5 { return size < 44 ? 7 : 8 }
+            return size < 44 ? 6 : 7
+        }()
+        var m = StepFaceModel()
+        m.isActive = st.isActive
+        m.isHold = st.isHold
+        m.isDrone = st.isDrone
+        m.ratchet = st.ratchet != .x1 ? st.ratchet.label : nil
+        m.probability = st.probability < 1.0 ? Int(st.probability * 100) : nil
+        m.noteLabel = label
+        m.noteFontSize = fontSize
+        m.isLongStep = lane.isLongStep
+        m.showsSelection = isSelected || isLearnTarget
+        m.accent = accent
+        // Learn-Ziel in der Markierungsfarbe (v1.20.37, Stephan: „weiß statt blau“).
+        m.background = isLearnTarget || isSelected ? Color(red: 0.15, green: 0.35, blue: 0.65).opacity(0.45)
+            : st.isActive ? accent.opacity(0.07) : VintageTheme.stepInactive
+        m.border = isLearnTarget || isSelected ? Color(red: 0.3, green: 0.6, blue: 1.0)
+            : st.isActive ? accent.opacity(0.35) : VintageTheme.stepBorder
+        m.led = isCurrent ? VintageTheme.amberBright : st.isActive ? accent : VintageTheme.amberDim.opacity(0.4)
+        m.ledGlow = isCurrent ? 1.0 : (st.isActive ? 0.5 : 0)
+        m.ledGlowRadius = isCurrent ? 8 : 4
+        m.velocity = st.velocity
+        m.size = size
+        return m
     }
-    private var ledColor: Color {
-        if isCurrentStep { return VintageTheme.amberBright }
-        if step.isActive { return accentColor }
-        return VintageTheme.amberDim.opacity(0.4)
-    }
-    private var ledGlow:  Double  { isCurrentStep ? 1.0 : (step.isActive ? 0.5 : 0) }
-    private var ledGlowR: CGFloat { isCurrentStep ? 8 : 4 }
 }
 
 // MARK: - Debug render counter (P3 — Equatable-Verifikation)
@@ -237,13 +137,16 @@ extension StepButtonView {
 /// **width:** Ändert sich bei Zoom (engine.stepWidthSize) → body muss neu evaluiert werden.
 ///
 /// **Bewusst ausgeschlossen:**
-/// - `track`, `index`, `trackIndex` — strukturell stabil innerhalb einer ForEach-Identität;
-///   Änderungen an Track-Inhalten treiben `@ObservedObject`-Updates, nicht den Parent-Body-Pfad.
+/// - `track`, `index` — strukturell stabil innerhalb einer ForEach-Identität; Änderungen an
+///   Track-Inhalten treiben `@ObservedObject`-Updates, nicht den Parent-Body-Pfad.
+///   `trackIndex` zählt dagegen mit (v1.20.8): Einfügen in der Mitte oder Verschieben ändert ihn
+///   bei gleicher Identität, und Learn-Ring/-Aktion lesen ihn.
 /// - `size` — ändert sich nicht während Playback oder Zoom. `accentColor` zählt seit v1.18.25 mit
 ///   (Farbwahl muss sofort sichtbar sein; ändert sich nie pro Tick).
-/// - `onToggleSelect` — Closure, nicht Equatable; hat keinen Einfluss auf das Render-Ergebnis.
 extension StepButtonView: Equatable {
     static func == (lhs: StepButtonView, rhs: StepButtonView) -> Bool {
+        lhs.track         === rhs.track        &&   // neues ViewModel bei gleicher UUID (Restore)
+        lhs.trackIndex    == rhs.trackIndex    &&   // Einfügen/Verschieben ändert ihn (Codex IR-03)
         lhs.isCurrentStep == rhs.isCurrentStep &&
         lhs.isSelected    == rhs.isSelected    &&
         lhs.width         == rhs.width         &&

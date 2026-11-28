@@ -117,6 +117,7 @@ enum MixerChrome {
     static let meter  = Color(red: 0.41, green: 0.82, blue: 0.48)
     static let purple = Color(red: 0.57, green: 0.31, blue: 0.75)   // Instrument
     static let blue   = Color(red: 0.25, green: 0.43, blue: 0.72)   // Insert
+    static let teal   = Color(red: 0.20, green: 0.62, blue: 0.62)   // Aux-Eingang (v1.19.0)
     static let labelSize: CGFloat = 10
 }
 
@@ -230,6 +231,10 @@ struct MixerSlotRow: View {
     let open: () -> Void
     let choices: [MixerSlotChoice]
     let s: Str
+    /// Höhe (Kanalzug 24; Loop-Kopf flacher, passend zu den kleinen Tasten, v1.20.39).
+    var height: CGFloat = MixerSlotRow.height
+    /// Ziehbarer Platz (Effekte, v1.20.107): Nutzlast beim Ziehen; nil = nicht ziehbar.
+    var dragPayload: (() -> String?)? = nil
 
     @State private var hoveredPart: Part?
     @State private var isHovered = false
@@ -240,12 +245,10 @@ struct MixerSlotRow: View {
                 Button(action: toggle) { part("power", .power, width: 20) }
                     .buttonStyle(.fullArea)
                     .disabled(!canToggle)
-                    .help(isOn ? s.mixerSlotOffHelp : s.mixerSlotOnHelp)
                     .accessibilityLabel(s.mixerSlotPower(title))
                 Button(action: open) { part("slider.horizontal.3", .editor, width: nil) }
                     .buttonStyle(.fullArea)
                     .disabled(!canOpen)
-                    .help(s.mixerOpenEditorHelp(title))
                     .accessibilityLabel(s.mixerOpenEditorHelp(title))
                 MenuKey(menu: {
                     .of(choices.isEmpty ? [.note(s.mixerNoAudioUnits)]
@@ -253,8 +256,7 @@ struct MixerSlotRow: View {
                 }) {
                     part("chevron.up.chevron.down", .choice, width: 20)
                 }
-                .frame(width: 20, height: Self.height)
-                .help(s.mixerChooseHelp)
+                .frame(width: 20, height: height)
                 .accessibilityLabel(s.mixerChooseHelp)
             }
             if !isHovered {
@@ -267,7 +269,7 @@ struct MixerSlotRow: View {
             }
         }
         .frame(maxWidth: .infinity)
-        .frame(height: Self.height)
+        .frame(height: height)
         .background(PlasticKeyBackground(tint: isOn ? tint : nil, tintStrength: 0.85, cornerRadius: 3, pressed: !isOn))
         .foregroundColor(.white)
         .overlay {
@@ -283,11 +285,17 @@ struct MixerSlotRow: View {
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: 3))
-        .onHover { inside in
-            isHovered = inside
-            if !inside { hoveredPart = nil }
-        }
-        .help(title)
+        // Eine AppKit-Verfolgung für den ganzen Platz (v1.20.74): verschachtelte `onHover`/`.help`
+        // bauten ihre Verfolgungsbereiche beim Umschalten neu auf und ließen den Platz flackern.
+        .overlay(HoverTracker(edge: 20, tips: [
+            isOn ? s.mixerSlotOffHelp : s.mixerSlotOnHelp, s.mixerOpenEditorHelp(title), s.mixerChooseHelp,
+        ], dragPayload: dragPayload, dragTitle: title, click: dragPayload == nil ? nil : { zone in
+            if zone == 0, canToggle { toggle() } else if zone == 1, canOpen { open() }
+        }) { zone in
+            let part: Part? = zone.map { [.power, .editor, .choice][$0] }
+            if part != hoveredPart { hoveredPart = part }
+            if (part != nil) != isHovered { isHovered = part != nil }
+        })
         .accessibilityElement(children: .contain)
         .accessibilityValue(isOn ? "on" : "off")
     }
@@ -296,13 +304,109 @@ struct MixerSlotRow: View {
         Group {
             if isHovered { Image(systemName: symbol).font(.system(size: 9)) } else { Color.clear }
         }
-        .frame(width: width, height: Self.height)
+        .frame(width: width, height: height)
         .frame(maxWidth: width == nil ? .infinity : nil)
         .background(hoveredPart == part ? Color.white.opacity(0.16) : .clear)
         .contentShape(Rectangle())
-        .onHover { inside in
-            if inside { hoveredPart = part } else if hoveredPart == part { hoveredPart = nil }
+    }
+}
+
+/// Mausverfolgung über AppKit für eine Reihe aus linkem Feld, Mitte und rechtem Feld
+/// (je `edge` breit). Meldet die Zone nur bei Wechsel (0, 1, 2; nil = draußen) und zeigt
+/// den Hilfetext der Zone. Klicks gehen durch (`hitTest` = nil).
+struct HoverTracker: NSViewRepresentable {
+    let edge: CGFloat
+    let tips: [String]
+    /// Ziehquelle (v1.20.107, Stephan: Effekt tauschen geht auf dem iMac nicht): unter macOS 12
+    /// begann `.onDrag` über den Tasten des Platzes nie. Mit Nutzlast übernimmt die Ansicht
+    /// Klick (linkes Feld, Mitte → `click`) und Ziehen selbst; das rechte Feld bleibt dem Menü.
+    var dragPayload: (() -> String?)? = nil
+    var dragTitle: String = ""
+    var click: ((Int) -> Void)? = nil
+    let changed: (Int?) -> Void
+
+    final class View: NSView, NSDraggingSource {
+        var edge: CGFloat = 20
+        var tips: [String] = []
+        var changed: ((Int?) -> Void)?
+        var dragPayload: (() -> String?)?
+        var dragTitle = ""
+        var click: ((Int) -> Void)?
+        private var zone: Int?
+        private var area: NSTrackingArea?
+        private var downAt: NSPoint?
+        private var dragging = false
+
+        private func zone(at x: CGFloat) -> Int { x < edge ? 0 : (x > bounds.width - edge ? 2 : 1) }
+
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            guard dragPayload != nil, click != nil, let sv = superview else { return nil }
+            let p = convert(point, from: sv)
+            guard bounds.contains(p), zone(at: p.x) != 2 else { return nil }
+            return self
         }
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override func mouseDown(with event: NSEvent) {
+            downAt = convert(event.locationInWindow, from: nil); dragging = false
+        }
+        override func mouseDragged(with event: NSEvent) {
+            guard let d = downAt, !dragging else { return }
+            let p = convert(event.locationInWindow, from: nil)
+            guard hypot(p.x - d.x, p.y - d.y) > 3, let payload = dragPayload?() else { return }
+            dragging = true
+            let item = NSDraggingItem(pasteboardWriter: payload as NSString)
+            item.setDraggingFrame(bounds, contents: dragImage())
+            beginDraggingSession(with: [item], event: event, source: self)
+        }
+        override func mouseUp(with event: NSEvent) {
+            defer { downAt = nil; dragging = false }
+            guard !dragging, let d = downAt, bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
+            click?(zone(at: d.x))
+        }
+        func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+            context == .withinApplication ? [.move, .copy] : []
+        }
+        private func dragImage() -> NSImage {
+            let size = bounds.size, title = dragTitle
+            return NSImage(size: size, flipped: false) { r in
+                NSColor.systemBlue.withAlphaComponent(0.75).setFill()
+                NSBezierPath(roundedRect: r, xRadius: 3, yRadius: 3).fill()
+                let a: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 10, weight: .semibold),
+                                                        .foregroundColor: NSColor.white]
+                let t = title as NSString, ts = t.size(withAttributes: a)
+                t.draw(at: NSPoint(x: max(2, (r.width - ts.width) / 2), y: (r.height - ts.height) / 2), withAttributes: a)
+                return true
+            }
+        }
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            if let area { removeTrackingArea(area) }
+            let a = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeInActiveApp, .inVisibleRect],
+                                   owner: self, userInfo: nil)
+            addTrackingArea(a); area = a
+        }
+        override func mouseEntered(with event: NSEvent) { track(event) }
+        override func mouseMoved(with event: NSEvent) { track(event) }
+        override func mouseExited(with event: NSEvent) { set(nil) }
+        override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); if window == nil { set(nil) } }
+
+        private func track(_ event: NSEvent) {
+            let x = convert(event.locationInWindow, from: nil).x
+            guard bounds.width > 0 else { return }
+            set(zone(at: x))
+        }
+        func set(_ z: Int?) {
+            if let z, z < tips.count { toolTip = tips[z] } else if z == nil { toolTip = nil }
+            guard z != zone else { return }
+            zone = z
+            changed?(z)
+        }
+    }
+
+    func makeNSView(context: Context) -> View { let v = View(); updateNSView(v, context: context); return v }
+    func updateNSView(_ v: View, context: Context) {
+        v.edge = edge; v.tips = tips; v.changed = changed
+        v.dragPayload = dragPayload; v.dragTitle = dragTitle; v.click = click
     }
 }
 
@@ -498,76 +602,28 @@ private struct MixerFaderCap: View {
 /// Stereo-Pegelanzeige nach dem Fader, in dBFS: Übersteuerungsfeld oben (hält 2 s, Klick
 /// löscht sofort), dB-Ziffern, zwei Balken. Abfall 20 dB/s, Anzeige in halben dB.
 ///
-/// Liest die Atomics des `LevelMeter` im eigenen 30-Hz-Takt (`TimelineView`) und zeichnet
-/// in einem `Canvas` — nur diese Blatt-View läuft pro Bild, kein `@Published` je Pegelwert.
+/// Balken und Übersteuerungsfeld liegen auf Core-Animation-Ebenen mit einem Takt je Fenster
+/// (`MeterLayerView`, v1.20.6); die dB-Ziffern zeichnet SwiftUI einmal als ruhende Ebene.
 struct MixerStereoMeter: View {
     let meter: LevelMeter
     let running: Bool
     let s: Str
 
-    /// Anzeigezustand zwischen den Bildern (Referenztyp: wird beim Zeichnen fortgeschrieben).
-    final class Ballistics {
-        var left: Float = 0, right: Float = 0
-        var clipRemaining = 0.0
-        var last: Date?
-        func step(_ sample: (left: Float, right: Float), now: Date) {
-            let elapsed = max(0, min(0.5, last.map { now.timeIntervalSince($0) } ?? 0)); last = now
-            let factor = Float(pow(10, -MeterLaw.decayDecibelsPerSecond * elapsed / 20))
-            left  = max(sample.left,  left  * factor)
-            right = max(sample.right, right * factor)
-            clipRemaining = max(sample.left, sample.right) > 1 ? MeterLaw.clipHoldSeconds : max(0, clipRemaining - elapsed)
-        }
-        func clear() { left = 0; right = 0; clipRemaining = 0; last = nil }
-        /// Balkenanteil 0 … 1, auf halbe dB gerundet, höchstens 0 dBFS.
-        static func level(_ gain: Float) -> Double {
-            guard gain.isFinite, gain > 0 else { return 0 }
-            let db = min(0, (20 * log10(Double(gain)) * 2).rounded() / 2)
-            return db > -60 ? MeterLaw.position(forDecibels: db) : 0
-        }
-    }
-    @State private var ballistics = Ballistics()
-
-    private static let gradient = Gradient(stops: MeterLaw.colorStops.map {
-        .init(color: $0.color, location: MeterLaw.position(forDecibels: $0.decibels))
-    })
-    private static let clipHeight: CGFloat = 5
-    private static let labelWidth: CGFloat = 10
-
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !running)) { timeline in
+        ZStack {
             Canvas { ctx, size in
-                if running { ballistics.step(meter.take(), now: timeline.date) } else { ballistics.clear() }
-                // Übersteuerungsfeld
-                ctx.fill(Path(CGRect(x: 0, y: 0, width: size.width, height: Self.clipHeight)),
-                         with: .color(ballistics.clipRemaining > 0 ? .red : Color.black.opacity(0.38)))
-                let top = Self.clipHeight + 2
-                let area = CGRect(x: Self.labelWidth + 1, y: top, width: size.width - Self.labelWidth - 1,
-                                  height: max(1, size.height - top))
-                // dB-Ziffern
+                let bar = MeterLayerView.barFrames(in: size)[0]
+                let top = MeterLayerView.clipHeight + 2
                 for db in stride(from: 0, through: -60, by: -6) {
-                    let y = area.minY + 3 + (area.height - 6) * (1 - MeterLaw.position(forDecibels: Double(db)))
+                    let y = top + 3 + (bar.height - 6) * (1 - MeterLaw.position(forDecibels: Double(db)))
                     ctx.draw(Text(String(-db)).font(.system(size: 6).monospacedDigit())
                                 .foregroundColor(Color.white.opacity(0.58)),
-                             at: CGPoint(x: Self.labelWidth / 2, y: y))
-                }
-                // Balken
-                let w = (area.width - 1) / 2
-                for (i, gain) in [ballistics.left, ballistics.right].enumerated() {
-                    let bar = CGRect(x: area.minX + CGFloat(i) * (w + 1), y: area.minY, width: w, height: area.height)
-                    ctx.fill(Path(roundedRect: bar, cornerRadius: 1), with: .color(Color.black.opacity(0.38)))
-                    let h = (bar.height - 2) * Ballistics.level(gain)
-                    guard h > 0 else { continue }
-                    ctx.fill(Path(CGRect(x: bar.minX + 1, y: bar.maxY - 1 - h, width: bar.width - 2, height: h)),
-                             with: .linearGradient(Self.gradient,
-                                                   startPoint: CGPoint(x: 0, y: bar.maxY - 1),
-                                                   endPoint: CGPoint(x: 0, y: bar.minY + 1)))
+                             at: CGPoint(x: MeterLayerView.labelWidth / 2, y: y))
                 }
             }
+            MeterLayerHost(meter: meter, running: running, tip: s.mixerMeterHelp)
         }
         .background(GlassDisplayBackground(cornerRadius: 2))
-        .contentShape(Rectangle())
-        .onTapGesture { ballistics.clipRemaining = 0 }
-        .help(s.mixerMeterHelp)
         .accessibilityHidden(true)
     }
 }

@@ -168,16 +168,14 @@ final class SampleFolders {
     /// Lesezeichen auflösen und Zugriff öffnen; nil, wenn der Ordner danach nicht lesbar ist.
     private static func open(_ data: Data) -> (url: URL, bookmark: Data, scoped: Bool)? {
         var stale = false
-        guard let url = try? URL(resolvingBookmarkData: data, options: .withSecurityScope,
-                                 relativeTo: nil, bookmarkDataIsStale: &stale) else { return nil }
+        guard let url = Bookmarks.resolve(data, stale: &stale) else { return nil }
         let scoped = url.startAccessingSecurityScopedResource()
         guard scoped || FileManager.default.isReadableFile(atPath: url.path) else { return nil }
         return (url, stale ? (bookmark(url) ?? data) : data, scoped)
     }
 
     private static func bookmark(_ url: URL) -> Data? {
-        try? url.bookmarkData(options: [.withSecurityScope, .securityScopeAllowOnlyReadAccess],
-                              includingResourceValuesForKeys: nil, relativeTo: nil)
+        Bookmarks.make(url, readOnly: true)
     }
 
     private func save() { defaults.set(entries.map(\.bookmark), forKey: Self.defaultsKey) }

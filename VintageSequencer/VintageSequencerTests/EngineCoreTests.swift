@@ -103,6 +103,35 @@ private let tickGap: UInt64 = 20_000_000
         #expect(log.noteOns.map(\.d1) == [60, 72], "kein Neustart, keine doppelte erste Note")
     }
 
+    /// Stephan: „Wenn ich während der Wiedergabe eine neue Lane anlege, sollte die
+    /// synchronisiert mitlaufen." Die neue Spur steigt an der Stelle ein, an der sie stünde,
+    /// liefe sie seit dem Start mit — gleicher Step, Noten auf denselben Ticks wie Spur 1.
+    @Test func trackAddedDuringPlaybackJoinsInSync() {
+        for (dir, pulsesIn) in [(PlayDirection.forward, 23), (.forward, 24), (.reverse, 41), (.pingPong, 137)] {
+            let engine = SequencerEngine()
+            engine.replaceSwitchOnBar(false)
+            engine.patterns[0].tracks[0].lane.stepCount = 4
+            engine.patterns[0].tracks[0].lane.direction = dir
+            arm(engine, pattern: 0, note: 60)
+            engine._rt1SetupRuntimesForTest()
+            engine.isPlaying = true
+            let base = future()
+            for i in 0..<pulsesIn { engine._rt2DriveOneTick(at: base + UInt64(i) * tickGap) }
+            _ = engine.addTrack()
+            let new = engine.patterns[0].tracks.count - 1
+            engine.patterns[0].tracks[new].lane.stepCount = 4
+            engine.patterns[0].tracks[new].lane.direction = dir
+            engine.publishSnapshot()
+            for i in pulsesIn..<(pulsesIn + 30) {
+                engine._rt2DriveOneTick(at: base + UInt64(i) * tickGap)
+                #expect(engine._rt1CurrentStep(track: new) == engine._rt1CurrentStep(track: 0),
+                        "\(dir) ab Puls \(pulsesIn), Puls \(i)")
+                #expect(engine._rt2PulseAccumulator(track: new) == engine._rt2PulseAccumulator(track: 0))
+            }
+            engine.isPlaying = false
+        }
+    }
+
     /// Das aktuelle Pattern erneut wählen hebt die Vormerkung auf.
     @Test func selectingCurrentPatternCancelsQueue() {
         let engine = SequencerEngine()
@@ -187,10 +216,10 @@ private let tickGap: UInt64 = 20_000_000
         var engine: SequencerEngine? = SequencerEngine()
         engine!.setClockMode(.external)
         for _ in 0..<20 {
-            engine!.midi.onStart?()
+            engine!._receive(.start)
             #expect(engine!.isPlaying)
-            engine!.midi.onStart?()        // Start bei laufender Wiedergabe: von vorn, kein zweiter Lebenszyklus
-            engine!.midi.onContinue?()     // Continue bei laufender Wiedergabe: ohne Wirkung
+            engine!._receive(.start)        // Start bei laufender Wiedergabe: von vorn, kein zweiter Lebenszyklus
+            engine!._receive(.cont)     // Continue bei laufender Wiedergabe: ohne Wirkung
             engine!.stop()
             #expect(!engine!.isPlaying)
         }
@@ -202,11 +231,11 @@ private let tickGap: UInt64 = 20_000_000
     @Test func externalStartWhilePlayingRestartsFromStepOne() {
         let engine = SequencerEngine()
         engine.setClockMode(.external)
-        engine.midi.onStart?()
+        engine._receive(.start)
         defer { engine.stop() }
         for i in 0..<13 { engine._rt3aDriveOneExternalTick(at: future() + UInt64(i) * tickGap) }
         #expect(engine._rt1CurrentStep(track: 0) == 2)
-        engine.midi.onStart?()
+        engine._receive(.start)
         #expect(engine._rt1CurrentStep(track: 0) == -1, "neue Sitzung → frische Runtimes")
         engine._rt3aDriveOneExternalTick(at: future())
         #expect(engine._rt1CurrentStep(track: 0) == 0)
@@ -404,8 +433,8 @@ private let tickGap: UInt64 = 20_000_000
 
         let clock = ClockSource()
         clock.bpm = 120
-        clock.onTick = { ts in box.ticks.append((ts, mach_absolute_time())) }
-        clock.start()
+        clock.onTick = { _, ts in box.ticks.append((ts, mach_absolute_time())) }
+        clock.start(token: 0)
         try? await Task.sleep(nanoseconds: 1_000_000_000)
         clock.stop()
         try? await Task.sleep(nanoseconds: 100_000_000)   // Thread endet beim nächsten Aufwachen

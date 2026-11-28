@@ -239,8 +239,8 @@ final class PerformanceBaselineTests: XCTestCase {
 
         let clock = ClockSource()
         clock.bpm = bpm
-        clock.onTick = { _ in callTimes.append(mach_absolute_time()) }
-        clock.start()
+        clock.onTick = { _, _ in callTimes.append(mach_absolute_time()) }
+        clock.start(token: 0)
         // Warten durch Suspendieren statt Thread.sleep (v1.16.1, Codex V16-5): ein synchroner
         // XCTest läuft in einem Main-Queue-Block; 60 s Schlaf (und auch ein verschachtelter
         // RunLoop, der die Main-Queue dort nicht abarbeitet) blockierten alle parallelen
@@ -327,7 +327,7 @@ final class PerformanceBaselineTests: XCTestCase {
         while Date() < end {
             // Suspendieren gibt Main frei (Display-Drain und parallele Tests), v1.16.1.
             try await Task.sleep(nanoseconds: 50_000_000)
-            if engine.playbackDisplay.steps.contains(where: { $0 > 0 }) { displayActive = true }
+            if engine.currentPattern.tracks.contains(where: { engine.playbackDisplay.step(of: $0.id) > 0 }) { displayActive = true }
         }
         engine.stop()
         engine.midi._testSendObserver = nil

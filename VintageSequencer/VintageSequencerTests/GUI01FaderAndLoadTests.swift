@@ -69,7 +69,7 @@ struct GUI01PlaybackLoadTests {
         let notes = NotesStore()
         let root = MainView()
             .environmentObject(notes).environmentObject(engine).environmentObject(engine.transportState)
-            .environmentObject(engine.presetEditorState).environmentObject(engine.midiLearnState)
+            .environmentObject(engine.presetEditorState).environmentObject(engine.midiLearnState).environmentObject(engine.stepSelection)
             .environmentObject(engine.playbackDisplay).environmentObject(engine.scrollState)
             .environmentObject(engine.stepWidthState).environmentObject(engine.viewportController)
             .environmentObject(engine.interactionController).environmentObject(engine.clockDiagnostics)
@@ -82,24 +82,23 @@ struct GUI01PlaybackLoadTests {
         func spin(_ s: TimeInterval) { host.layoutSubtreeIfNeeded(); RunLoop.main.run(until: Date().addingTimeInterval(s)) }
         spin(0.5)
 
-        let trackCount = engine.currentPattern.tracks.count
         let stepTracks = engine.currentPattern.tracks.filter { $0.lane.kind == .step }.count
-        func set(_ step: Int) { engine.playbackDisplay.steps = Array(repeating: step, count: trackCount) }
+        func set(_ step: Int) { for t in engine.currentPattern.tracks { engine.playbackDisplay.set(t.id, step: step) } }
         set(0); spin(0.1)                       // Ausgangslage einschwingen lassen
 
         let updates = 64
-        let before = StepButtonView.renderCount
+        let before = BodyRunCounter.shared.total("StepPlayhead")
         let t0 = CACurrentMediaTime()
         for i in 1...updates { set(i % 16); spin(0.01) }
         let ms = (CACurrentMediaTime() - t0) * 1000 / Double(updates) - 10   // minus Spin-Wartezeit
-        let renders = StepButtonView.renderCount - before
+        let renders = BodyRunCounter.shared.total("StepPlayhead") - before
         let perUpdate = Double(renders) / Double(updates)
 
         let prefix = ProcessInfo.processInfo.environment["GUI01_PREFIX"] ?? "after"
         let line = "prefix=\(prefix) updates=\(updates) stepTracks=\(stepTracks) stepButtonBodies=\(renders) perUpdate=\(perUpdate) msPerUpdate(offscreen, minus 10ms spin)=\(String(format: "%.2f", ms))\n"
         try? line.write(to: URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("GUI01-load-\(prefix).txt"),
                         atomically: true, encoding: .utf8)
-        // Erwartung laut StepButtonView-Equatable-Gating: höchstens 2 Zellen je Step-Spur und Update.
-        #expect(perUpdate <= Double(2 * stepTracks) + 0.5, "StepButton-Bodies je Update: \(perUpdate)")
+        // Erwartung: höchstens eine Playhead-LED je Step-Spur und Update (v1.20.16, Reserve 2).
+        #expect(perUpdate <= Double(2 * stepTracks) + 0.5, "Playhead-LED-Bodies je Update: \(perUpdate)")
     }
 }

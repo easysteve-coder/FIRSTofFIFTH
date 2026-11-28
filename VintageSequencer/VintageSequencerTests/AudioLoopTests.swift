@@ -169,6 +169,166 @@ private final class Feeder {
         #expect(l[10] == 0 && core.rateMismatch)
     }
 
+    /// Aufnahmezähler (v1.20.38, Codex R2-07): steigt nur bei einer Aufnahme, die geschrieben hat;
+    /// Scharfschalten und Abbrechen vor dem Taktbeginn zählt nicht.
+    @Test func takeSerialCountsOnlyWrittenTakes() throws {
+        let clock = BarClock(); clock.beginSession()
+        let core = AudioLoopCore(barClock: clock)
+        let st = try #require(AudioLoopStorage(bars: 1, sampleRate: sr, bpm: 120))
+        core.bind(st)
+        core.configure(AudioLoopSettings(), latencyFrames: 0, sampleRate: sr)
+        let f = Feeder(core: core, clock: clock, h0: 1_000_000_000)
+        core.setRecording(true)
+        f.feed(seconds: 0.5, value: 0.5)               // scharf, Takt 0 läuft noch
+        core.setRecording(false)                       // abgebrochen vor dem Schreiben
+        f.feed(seconds: 2.0, value: 0.5)
+        #expect(core.state == .idle && core.takeSerial == 0)
+        core.setRecording(true)
+        f.feed(seconds: 2.0, value: 0.5)               // Rest Takt 1 … in Takt 2 hinein
+        f.feed(seconds: 2.0, value: 0.5)
+        core.setRecording(false)
+        f.feed(seconds: 2.5, value: 0.5)
+        #expect(core.state == .idle && core.takeSerial == 1)
+    }
+
+    /// Abspielart im Kern (v1.20.30): Rückwärts liest von hinten, Pingpong wechselt je Durchlauf.
+    @Test func playModesMapThePlayPosition() throws {
+        let clock = BarClock(); clock.beginSession()
+        let core = AudioLoopCore(barClock: clock)
+        let st = try #require(AudioLoopStorage(bars: 2, sampleRate: sr, bpm: 120))
+        for i in 0..<st.frames { st.left[i] = Float(i); st.right[i] = Float(i) }
+        core.bind(st)
+        let h0: UInt64 = 5_000_000_000
+        for b in 0..<6 { clock.publish(bar: b, host: h0 + UInt64(b) * barTicks) }
+        core.markActive(tickTime: h0, spanTicks: 10 * barTicks, epoch: core.occupancyEpoch)
+        let l = UnsafeMutablePointer<Float>.allocate(capacity: 64); defer { l.deallocate() }
+        let r = UnsafeMutablePointer<Float>.allocate(capacity: 64); defer { r.deallocate() }
+        var s = AudioLoopSettings()
+        s.play.mode = .reverse
+        core.configure(s, latencyFrames: 0, sampleRate: sr)
+        // Takt 3 (Loop-Takt 1), 0,5 s hinein → Zeitposition 2500 → rückwärts 4000 − 1 − 2500.
+        // (Der Taktanker hält nur die jüngsten Takte, daher Takte 3 und 4.)
+        core.renderOutput(host: h0 + 3 * barTicks + UInt64(0.5 * tps), frames: 64, sampleRate: sr, l: l, r: r)
+        #expect(abs(l[0] - Float(st.frames - 1 - 2500)) <= 1)
+        #expect(l[10] < l[0], "läuft rückwärts")
+        s.play.mode = .pingpong
+        core.configure(s, latencyFrames: 0, sampleRate: sr)
+        core.renderOutput(host: h0 + 4 * barTicks + UInt64(0.5 * tps), frames: 64, sampleRate: sr, l: l, r: r)
+        #expect(abs(l[0] - 500) <= 1, "Durchlauf 2 vorwärts (Takt 4 = Loop-Takt 0)")
+        core.renderOutput(host: h0 + 3 * barTicks + UInt64(0.5 * tps), frames: 64, sampleRate: sr, l: l, r: r)
+        #expect(abs(l[0] - Float(st.frames - 1 - 2500)) <= 1, "Durchlauf 1 rückwärts (Takt 3 = Loop-Takt 1)")
+    }
+
+    /// Granular (v1.20.31): gleichmäßiges Material ergibt im eingeschwungenen Zustand etwa
+    /// den Originalpegel (vier überlappende Hann-Körner), höchstens 16 Körner, Wechsel räumt auf.
+    @Test func granularKeepsLevelAndBoundsGrains() throws {
+        let clock = BarClock(); clock.beginSession()
+        let core = AudioLoopCore(barClock: clock)
+        let st = try #require(AudioLoopStorage(bars: 2, sampleRate: sr, bpm: 120))
+        for i in 0..<st.frames { st.left[i] = 1; st.right[i] = 1 }
+        core.bind(st)
+        let h0: UInt64 = 5_000_000_000
+        for b in 0..<4 { clock.publish(bar: b, host: h0 + UInt64(b) * barTicks) }
+        core.markActive(tickTime: h0, spanTicks: 10 * barTicks, epoch: core.occupancyEpoch)
+        var s = AudioLoopSettings(); s.play.mode = .granular; s.play.slice = 4; s.play.amount = 0.5
+        core.configure(s, latencyFrames: 0, sampleRate: sr)
+        let n = 1_000
+        let l = UnsafeMutablePointer<Float>.allocate(capacity: n); defer { l.deallocate() }
+        let r = UnsafeMutablePointer<Float>.allocate(capacity: n); defer { r.deallocate() }
+        core.renderOutput(host: h0 + 2 * barTicks, frames: n, sampleRate: sr, l: l, r: r)
+        let tail = (n / 2..<n).map { l[$0] }
+        let mean = tail.reduce(0, +) / Float(tail.count)
+        #expect(mean > 0.6 && mean < 1.4, "Pegel ≈ Original (\(mean))")
+        #expect(tail.allSatisfy { $0.isFinite && $0 < 2 })
+        #expect(core._liveGrains > 0 && core._liveGrains <= LoopPlaybackDSP.maxGrains)
+        s.play.mode = .forward
+        core.configure(s, latencyFrames: 0, sampleRate: sr)
+        core.renderOutput(host: h0 + 2 * barTicks, frames: 64, sampleRate: sr, l: l, r: r)
+        #expect(core._liveGrains == 0)
+    }
+
+    /// Slice-Spur (v1.20.32): Note C1 spielt Stück 1, D1 Stück 3; Anschlag = Pegel; Off blendet aus.
+    @Test func sliceTrackTriggersSlices() throws {
+        let clock = BarClock(); clock.beginSession()
+        let core = AudioLoopCore(barClock: clock)
+        let st = try #require(AudioLoopStorage(bars: 2, sampleRate: sr, bpm: 120))   // 4000 Frames
+        for i in 0..<st.frames { st.left[i] = Float(i); st.right[i] = Float(i) }
+        core.bind(st)
+        var s = AudioLoopSettings(); s.play.mode = .steps; s.play.slice = 4          // Viertel = 500 Frames
+        core.configure(s, latencyFrames: 0, sampleRate: sr)
+        let n = 200
+        let l = UnsafeMutablePointer<Float>.allocate(capacity: n); defer { l.deallocate() }
+        let r = UnsafeMutablePointer<Float>.allocate(capacity: n); defer { r.deallocate() }
+        let h0: UInt64 = 9_000_000_000
+        core.pushTrigger(offset: 10, packed: AUEvent.pack(0x90, 36, 127))
+        core.renderOutput(host: h0, frames: n, sampleRate: sr, l: l, r: r)
+        #expect(l[5] == 0, "vor dem Auslöser still")
+        #expect(abs(l[10 + 100] - 100) < 0.01, "Stück 1 ab Frame 0, voll nach der Einblendung")
+        // D1 = 38 → Stück 3 = ab Frame 1000, halber Anschlag.
+        let h1 = h0 + UInt64(Double(n) * tpf)
+        core.pushTrigger(offset: 0, packed: AUEvent.pack(0x90, 38, 64))
+        core.renderOutput(host: h1, frames: n, sampleRate: sr, l: l, r: r)
+        let g = Float(64) / 127
+        #expect(abs(l[100] - Float(1_100) * g) < 0.5, "Stück 3, Anschlag 64 (\(l[100]))")
+        // Note-Off: nach der Ausblendung still.
+        let h2 = h1 + UInt64(Double(n) * tpf)
+        core.pushTrigger(offset: 0, packed: AUEvent.pack(0x80, 38, 0))
+        core.renderOutput(host: h2, frames: n, sampleRate: sr, l: l, r: r)
+        #expect(l[0] > 0 && l[100] == 0)
+        // Ohne Slice-Modus keine Wirkung von Auslösern.
+        s.play.mode = .forward
+        core.configure(s, latencyFrames: 0, sampleRate: sr)
+        core.pushTrigger(offset: 0, packed: AUEvent.pack(0x90, 36, 127))
+        core.renderOutput(host: h2, frames: n, sampleRate: sr, l: l, r: r)
+        #expect(l[100] == 0)
+    }
+
+    /// Eine Step-Spur kann einen Loop-Kanal als Ausgang wählen; der Loop schaltet auf Slice-Spur.
+    @MainActor @Test func stepTrackRoutesToLoopChannelAsSlices() throws {
+        let engine = SequencerEngine()
+        let loopID = try #require(engine.rack.addAudioLoopChannel(name: "Loop"))
+        let td = engine.currentPattern.tracks[0]
+        #expect(engine.rack.route(for: TrackOutput.instrument(loopID)) >= 0)
+        engine.setOutput(of: td, to: loopID)
+        #expect(td.output == .instrument(loopID))
+        #expect(engine.rack.channel(loopID)?.audioLoop?.play.mode == .steps)
+        #expect(LoopPlayMap.slice(forNote: 36, count: 8) == 0 && LoopPlayMap.slice(forNote: 45, count: 8) == 1)
+        #expect(LoopPlayMap.slice(forNote: 35, count: 8) == 7)
+    }
+
+    /// Verkürzung (v1.20.34): Loop mit ¾ seiner Länge läuft frei gegen den Takt.
+    @Test func trimmedLoopRunsInItsOwnLength() throws {
+        let clock = BarClock(); clock.beginSession()
+        let core = AudioLoopCore(barClock: clock)
+        let st = try #require(AudioLoopStorage(bars: 2, sampleRate: sr, bpm: 120))   // 4000 Frames
+        for i in 0..<st.frames { st.left[i] = Float(i); st.right[i] = Float(i) }
+        core.bind(st)
+        let h0: UInt64 = 5_000_000_000
+        for b in 0..<6 { clock.publish(bar: b, host: h0 + UInt64(b) * barTicks) }
+        core.markActive(tickTime: h0, spanTicks: 10 * barTicks, epoch: core.occupancyEpoch)
+        var s = AudioLoopSettings(); s.bars = 2; s.trim = LoopTrim(units: 24, perBar: 16)   // 3000 Frames
+        core.configure(s, latencyFrames: 0, sampleRate: sr)
+        let l = UnsafeMutablePointer<Float>.allocate(capacity: 64); defer { l.deallocate() }
+        let r = UnsafeMutablePointer<Float>.allocate(capacity: 64); defer { r.deallocate() }
+        // Takt 3, 0,5 s: absolut 6500 → 6500 − 2·3000 = 500.
+        core.renderOutput(host: h0 + 3 * barTicks + UInt64(0.5 * tps), frames: 64, sampleRate: sr, l: l, r: r)
+        #expect(abs(l[0] - 500) <= 1, "\(l[0])")
+        // Takt 4, 0,5 s: absolut 8500 → 2500 (ungekürzt wäre es 500).
+        core.renderOutput(host: h0 + 4 * barTicks + UInt64(0.5 * tps), frames: 64, sampleRate: sr, l: l, r: r)
+        #expect(abs(l[0] - 2500) <= 1, "\(l[0])")
+    }
+
+    @Test func trimSettingsDecodeAndClamp() throws {
+        var s = AudioLoopSettings(); s.bars = 1; s.trim = LoopTrim(units: 10, perBar: 12)   // 5/8 von 6/8
+        #expect(abs(s.playedFraction - 10.0 / 12) < 1e-9)
+        let back = try JSONDecoder().decode(AudioLoopSettings.self, from: JSONEncoder().encode(s))
+        #expect(back.trim == s.trim)
+        s.trim = LoopTrim(units: 12, perBar: 12); s.clamp()
+        #expect(s.trim == nil, "ganze Länge ist keine Verkürzung")
+        var odd = AudioLoopSettings(); odd.bars = 3; odd.clamp()
+        #expect(odd.bars == 3, "Taktzahl aus einer Datei bleibt")
+    }
+
     @Test func gateClosesBelowThresholdAndPassesAbove() {
         let control = GateControl()
         var g = GateSettings(); g.thresholdDB = -20; g.releaseMs = 10; g.holdMs = 0
@@ -244,8 +404,10 @@ private final class Feeder {
         s.bars = 8; s.monitor = true; s.gate.position = .postFader; s.gate.thresholdDB = -33
         let back = try JSONDecoder().decode(AudioLoopSettings.self, from: JSONEncoder().encode(s))
         #expect(back == s)
-        var bad = s; bad.bars = 5; bad.gate.thresholdDB = -500; bad.clamp()
+        var bad = s; bad.bars = 17; bad.gate.thresholdDB = -500; bad.clamp()
         #expect(bad.bars == 4 && bad.gate.thresholdDB == -80)
+        var five = s; five.bars = 5; five.clamp()
+        #expect(five.bars == 5, "ab v1.20.34: jede Taktzahl 1…16 (geladene Dateien)")
 
         let ch = UUID()
         let td = TrackData(name: "L"); td.output = .audioLoop(ch)
@@ -288,7 +450,7 @@ private final class Feeder {
         let engine = SequencerEngine()
         let loop = try #require(engine.rack.addAudioLoopChannel(name: "L"))
         let inst = try #require(engine.rack.addChannel(name: "I"))
-        #expect(engine.rack.route(for: .instrument(loop)) == -1, "Notenspur erreicht keinen Loop-Kanal")
+        #expect(engine.rack.route(for: .instrument(loop)) >= 0, "ab v1.20.32: Notenspur spielt Stücke des Loops (Slice-Spur)")
         #expect(engine.rack.route(for: .audioLoop(inst)) == -1, "Loop-Spur erreicht keinen Instrumentenkanal")
         #expect(engine.rack.route(for: .audioLoop(loop)) >= 0)
         #expect(engine.rack.route(for: .instrument(inst)) >= 0)
@@ -333,5 +495,88 @@ private final class Feeder {
         let before = core._activeWindow.1
         engine._rt3aDriveOneExternalTick(at: t0 + 20_000_000)
         #expect(core._activeWindow.1 == before)
+    }
+}
+
+// MARK: - Aufnahmeabschluss im Controller (v1.20.39, Codex R3-02/03/06)
+
+private final class TakeHost: AudioLoopHost {
+    let id = UUID()
+    var takes: [(before: AudioLoopStorage?, after: AudioLoopStorage)] = []
+    var settings: AudioLoopSettings = { var s = AudioLoopSettings(); s.bars = 1; return s }()
+    var loopChannels: [(id: UUID, settings: AudioLoopSettings)] { [(id, settings)] }
+    var loopSampleRate: Double? { sr }
+    var loopOutputRunning: Bool { false }
+    var loopOutputLatencyFrames: Int { 0 }
+    func loopConfigured(_ id: UUID, _ settings: AudioLoopSettings) {}
+    func loopSettingsMeasured(_ settings: AudioLoopSettings, for id: UUID) {}
+    func loopProjectChanged() {}
+    func loopTakeFinished(_ id: UUID, before: AudioLoopStorage?, after: AudioLoopStorage) { takes.append((before, after)) }
+}
+
+@MainActor @Suite(.serialized) struct LoopTakeTransactionTests {
+    private func make() throws -> (AudioLoopController, TakeHost, AudioLoopCore, Feeder) {
+        let host = TakeHost()
+        let c = AudioLoopController(count: 1)
+        c.host = host
+        c.occupy(slot: 0, epoch: 1, loop: (host.id, host.settings))
+        c.configure(host.id, host.settings)
+        c.barClock.beginSession()
+        let core = try #require(c.core(for: host.id))
+        return (c, host, core, Feeder(core: core, clock: c.barClock, h0: 1_000_000_000))
+    }
+
+    /// Eine Aufnahme: scharf, ab dem nächsten Takt einen Takt lang, dann ruhend.
+    private func take(_ c: AudioLoopController, _ h: TakeHost, _ f: Feeder, value: Float) {
+        c.setRecording(true, for: h.id, bpm: 120)
+        f.feed(seconds: 2.5, value: value)
+        c.setRecording(false, for: h.id, bpm: 120)
+        f.feed(seconds: 2.0, value: value)
+    }
+
+    @Test func takeThenImmediateRearmYieldsTwoSteps() throws {
+        let (c, h, core, f) = try make()
+        take(c, h, f, value: 0.5)
+        #expect(core.isQuiescent && h.takes.isEmpty, "noch nicht abgeholt")
+        take(c, h, f, value: 0.25)                      // neues Scharfschalten schließt A zuerst ab
+        c.refreshDisplays()
+        #expect(h.takes.count == 2)
+        let a = h.takes[0].after, b = h.takes[1].after
+        #expect(h.takes[0].before == nil && h.takes[1].before === a && a !== b)
+        #expect(abs(a.left[500] - 0.5) < 1e-6, "A unverändert")
+        #expect(abs(b.left[500] - 0.75) < 1e-6, "B = A + Overdub")
+        #expect(c.assets[h.id] === b)
+    }
+
+    @Test func clearRightAfterATakeKeepsTheTakeStep() throws {
+        let (c, h, _, f) = try make()
+        take(c, h, f, value: 0.5)
+        let gone = c.clear(h.id)
+        #expect(h.takes.count == 1 && gone === h.takes[0].after)
+    }
+
+    @Test func reoccupiedChannelDropsThePendingTake() throws {
+        let (c, h, _, f) = try make()
+        take(c, h, f, value: 0.5)
+        c.vacate(h.id, slot: 0, epoch: 2)               // Projekt neu / Kanal entfernt
+        c.occupy(slot: 0, epoch: 3, loop: (h.id, h.settings))
+        c.refreshDisplays()
+        #expect(h.takes.isEmpty)
+    }
+
+    @Test func armAndCancelRestoresMaterialAndPassUndo() throws {
+        let (c, h, core, f) = try make()
+        take(c, h, f, value: 0.5)
+        c.refreshDisplays()
+        let a = try #require(c.assets[h.id])
+        #expect(core.canUndo)
+        c.setRecording(true, for: h.id, bpm: 120)       // Kopie gebunden, UNDO aus
+        #expect(c.assets[h.id] !== a && !core.canUndo)
+        c.setRecording(false, for: h.id, bpm: 120)      // abgebrochen vor dem Taktbeginn
+        f.feed(seconds: 0.2, value: 0.5)
+        c.refreshDisplays()
+        #expect(c.assets[h.id] === a, "altes Material zurück")
+        #expect(core.canUndo, "UNDO-Taste wie vorher")
+        #expect(h.takes.count == 1)
     }
 }

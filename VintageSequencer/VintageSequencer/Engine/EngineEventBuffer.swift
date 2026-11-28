@@ -19,7 +19,8 @@ struct EngineEvent {
     }
 
     var tag:        Tag
-    var trackIdx:   UInt8    // notesFired: Track-Index
+    var slot:       UInt8    // notesFired: Runtime-Slot der Spur (v1.20.9, vorher Index)
+    var epoch:      UInt32   // notesFired: Epoche der Slot-Bindung (Codex AR-01)
     var patternIdx: UInt8    // patternSwitch: Ziel-Pattern-Index
     var noteCount:  UInt8    // notesFired: Anzahl aktiver Noten (0–8)
     var offDelayMs: UInt16   // notesFired: Gate-Dauer in ms → asyncAfter-Clear auf Main-Thread
@@ -57,7 +58,7 @@ final class EngineEventBuffer {
 
     private static let empty = EngineEvent(
         tag: .notesFired,
-        trackIdx: 0, patternIdx: 0,
+        slot: 0, epoch: 0, patternIdx: 0,
         noteCount: 0, offDelayMs: 0,
         note0: 0, note1: 0, note2: 0, note3: 0,
         note4: 0, note5: 0, note6: 0, note7: 0)
@@ -73,12 +74,14 @@ final class EngineEventBuffer {
     }
 
     @inline(__always)
-    private func push(_ ev: EngineEvent) {
+    @discardableResult
+    private func push(_ ev: EngineEvent) -> Bool {
         let t = tail.load(ordering: .relaxed)
         let h = head.load(ordering: .acquiring)
-        guard t &- h < Self.capacity else { return }   // voll → verwerfen
+        guard t &- h < Self.capacity else { return false }   // voll → verwerfen
         slots[t & mask] = ev
         tail.store(t &+ 1, ordering: .releasing)
+        return true
     }
 
     // MARK: - Producer (Tick-Thread)
@@ -86,10 +89,11 @@ final class EngineEventBuffer {
     /// Schreibt ein notesFired-Event. `notes` stammt aus dem unveränderlichen Snapshot;
     /// es werden nur Werte kopiert (max. 8, weitere entfallen).
     @inline(__always)
-    func pushNotesFired(trackIdx: UInt8, notes: [Int], offDelayMs: UInt16) {
+    func pushNotesFired(slot: UInt8, epoch: UInt32, notes: [Int], offDelayMs: UInt16) {
         let n = min(notes.count, 8)
         var ev = Self.empty
-        ev.trackIdx = trackIdx
+        ev.slot = slot
+        ev.epoch = epoch
         ev.noteCount = UInt8(n)
         ev.offDelayMs = offDelayMs
         if n > 0 { ev.note0 = UInt8(clamping: notes[0]) }
@@ -101,6 +105,27 @@ final class EngineEventBuffer {
         if n > 6 { ev.note6 = UInt8(clamping: notes[6]) }
         if n > 7 { ev.note7 = UInt8(clamping: notes[7]) }
         push(ev)
+    }
+
+    /// Bis zu acht Töne eines Pulses in einem Eintrag (R28-05, MIDI-Spur): ohne Array.
+    @inline(__always)
+    /// `continued`: weiterer Eintrag desselben Pulses (Main ergänzt statt zu ersetzen, R29-10).
+    /// `pulseTag` (R29c-05): Kennung des Pulses (1…127), damit ein Folgepaket nur an sein erstes
+    /// Paket anschließt; Bit 7 = Folgepaket. 0 = Step-Spur (einzelnes Paket).
+    /// Rückgabe: angenommen. Der Produzent markiert ein Paket nur dann als Folgepaket, wenn ein
+    /// früheres Paket desselben Pulses angenommen wurde (R29d-06) — Main beginnt sonst neu.
+    @discardableResult
+    func pushNotesFired(slot: UInt8, epoch: UInt32, batch: FiredNotes, offDelayMs: UInt16, continued: Bool = false,
+                        pulseTag: UInt8 = 0) -> Bool {
+        guard batch.count > 0 else { return true }
+        var ev = Self.empty
+        ev.patternIdx = (continued ? 0x80 : 0) | (pulseTag & 0x7F)
+        ev.slot = slot
+        ev.epoch = epoch
+        ev.noteCount = UInt8(batch.count)
+        ev.offDelayMs = offDelayMs
+        (ev.note0, ev.note1, ev.note2, ev.note3, ev.note4, ev.note5, ev.note6, ev.note7) = batch.p
+        return push(ev)
     }
 
     /// Schreibt ein patternSwitch-Event (Weckruf für den Main-seitigen Abgleich).
@@ -122,5 +147,27 @@ final class EngineEventBuffer {
             h &+= 1
         }
         head.store(h, ordering: .releasing)
+    }
+}
+
+/// Töne eines Pulses für die Anzeige (R28-05): feste Größe, im Tick auf dem Stack.
+struct FiredNotes {
+    var count = 0
+    var p: (UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8) = (0, 0, 0, 0, 0, 0, 0, 0)
+    @inline(__always) var isFull: Bool { count >= 8 }
+    @inline(__always) mutating func add(_ n: Int) {
+        let v = UInt8(clamping: n)
+        switch count {
+        case 0: p.0 = v
+        case 1: p.1 = v
+        case 2: p.2 = v
+        case 3: p.3 = v
+        case 4: p.4 = v
+        case 5: p.5 = v
+        case 6: p.6 = v
+        case 7: p.7 = v
+        default: return
+        }
+        count += 1
     }
 }

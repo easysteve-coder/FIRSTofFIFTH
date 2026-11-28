@@ -40,10 +40,21 @@ final class PluginLifecycle {
         #if DEBUG
         if let override = _instantiateOverride { override(ref, completion); return }
         #endif
-        let d = ref.componentDescription
-        // Nur out-of-process. Ein Rückfall auf das Laden im eigenen Prozess würde in der
-        // Sandbox den Systemdialog „Sicherheitseinstellungen senken" auslösen (v1.13.7).
-        AVAudioUnit.instantiate(with: d, options: .loadOutOfProcess) { [weak self] unit, error in
+        var d = ref.componentDescription
+        // Nicht installiert (v1.20.106): sofort „fehlt“, ohne Auftrag an den Hilfsprozess. Unter
+        // macOS 12 kam auf einen solchen Auftrag keine Antwort, und alle späteren Plug-ins des
+        // Projekts warteten dahinter (iMac, Projekt mit fehlendem UADx Lion 68).
+        guard Self.isInstalled(&d) else {
+            recorder.event("loadError", ["plugin": ref.name, "error": "not installed"])
+            DispatchQueue.main.async { completion(nil) }
+            return
+        }
+        // Standard: im Hilfsprozess von macOS (ein Absturz des Plug-ins reißt FoF nicht mit).
+        // Je Plug-in einstellbar im eigenen Prozess (v1.20.110): kein Prozessaustausch je
+        // Audioblock, dafür stürzt FoF mit, wenn das Plug-in abstürzt.
+        let inProcess = Self.runsInProcess(ref)
+        recorder.event("load", ["plugin": ref.name, "inProcess": inProcess])
+        AVAudioUnit.instantiate(with: d, options: inProcess ? [] : .loadOutOfProcess) { [weak self] unit, error in
             DispatchQueue.main.async {
                 if let error {
                     self?.recorder.event("loadError", ["plugin": ref.name, "error": "\(error)"])
@@ -51,6 +62,23 @@ final class PluginLifecycle {
                 completion(unit)
             }
         }
+    }
+
+    /// Plug-ins, die im eigenen Prozess laden (je Rechner, `componentKey`; v1.20.110).
+    static let inProcessKey = "pluginsInProcess"
+    static func runsInProcess(_ ref: PluginRef) -> Bool {
+        (UserDefaults.standard.stringArray(forKey: inProcessKey) ?? []).contains(ref.componentKey)
+    }
+    static func setRunsInProcess(_ on: Bool, _ ref: PluginRef) {
+        var set = Set(UserDefaults.standard.stringArray(forKey: inProcessKey) ?? [])
+        if on { set.insert(ref.componentKey) } else { set.remove(ref.componentKey) }
+        UserDefaults.standard.set(set.sorted(), forKey: inProcessKey)
+    }
+
+    /// Ist eine Komponente mit genau diesem Typ, Subtyp und Hersteller auf diesem Rechner registriert?
+    static func isInstalled(_ d: inout AudioComponentDescription) -> Bool {
+        d.componentFlags = 0; d.componentFlagsMask = 0
+        return AudioComponentFindNext(nil, &d) != nil
     }
 
     // MARK: Klangzustand
@@ -137,7 +165,7 @@ final class PluginLifecycle {
     /// (Atomics) und eine Konstante. Kein Heap, kein Lock, kein Zugriff auf Rack oder Engine.
     /// - Returns: Observer-Token, nil ohne MIDI-Eingang oder Abtastrate.
     func installInstrumentObserver(_ unit: AVAudioUnit, queue: Unmanaged<AUEventQueue>,
-                                   binding: HostBinding?) -> Int? {
+                                   binding: HostBinding?, occupancy: UInt32) -> Int? {
         guard let schedule = unit.auAudioUnit.scheduleMIDIEventBlock else { return nil }
         let scheduleParameter = unit.auAudioUnit.scheduleParameterBlock
         let sampleRate = unit.outputFormat(forBus: 0).sampleRate
@@ -145,8 +173,10 @@ final class PluginLifecycle {
         let ticksPerFrame = Self.hostTicksPerSecond / sampleRate
         let binding = binding ?? HostBinding()
         binding.ticksPerFrame.store(ticksPerFrame.bitPattern, ordering: .relaxed)
+        binding.resetCycle()        // neue Zeitbasis (z. B. offline ab 0), bevor der Observer hängt
         return unit.auAudioUnit.token(byAddingRenderObserver: { flags, timestamp, frameCount, _ in
             if flags.contains(.unitRenderAction_PostRender) {
+                binding.leaveRender()
                 // Diagnose: nur Zähler (Atomics), sonst nichts.
                 queue._withUnsafeGuaranteedRef { q in
                     q.postRenders.wrappingIncrement(ordering: .relaxed)
@@ -157,13 +187,21 @@ final class PluginLifecycle {
                 return
             }
             guard flags.contains(.unitRenderAction_PreRender) else { return }
+            binding.enterRender()
             let ts = timestamp.pointee
             // Host-Takt (v1.17.2): Blockzeit für `musicalContextBlock`/`transportStateBlock`.
             binding.renderHost.store(ts.mFlags.contains(.hostTimeValid) ? ts.mHostTime : 0, ordering: .relaxed)
             binding.renders.wrappingIncrement(ordering: .relaxed)
             queue._withUnsafeGuaranteedRef { q in
                 q.preRenders.wrappingIncrement(ordering: .relaxed)
-                q.render(hostStart: ts.mHostTime,
+                // Nullblock: nichts zustellen, nichts verbrauchen (v1.20.52, Codex R6-08).
+                guard frameCount > 0 else { q.zeroBlocks.wrappingIncrement(ordering: .relaxed); return }
+                // Mehrere Ausgangsbusse (v1.19.0): nur der erste Aufruf des Zyklus stellt zu.
+                guard binding.beginsCycle(ts, frames: frameCount) else { return }
+                // Klang aus dem Katalog (v1.20.75): SysEx vor den Ereignissen des Blocks.
+                q.deliverSysEx { bytes, count in schedule(AUEventSampleTimeImmediate, 0, count, bytes) }
+                // Feste Bindung an die Belegung dieser Instanz (R29v-02).
+                q.render(bound: occupancy, hostStart: ts.mHostTime,
                          hostValid: ts.mFlags.contains(.hostTimeValid),
                          frames: Int(frameCount),
                          ticksPerFrame: ticksPerFrame, emit: { offset, packed in
@@ -171,12 +209,14 @@ final class PluginLifecycle {
                                  UInt8(truncatingIfNeeded: packed >> 8),
                                  UInt8(truncatingIfNeeded: packed >> 16))
                     withUnsafeBytes(of: &bytes) { raw in
-                        schedule(AUEventSampleTimeImmediate + AUEventSampleTime(offset), 0, 3,
+                        // Programmwechsel/Kanaldruck haben zwei Bytes (v1.20.45: genaue Länge).
+                        let kind = UInt8(truncatingIfNeeded: packed) & 0xF0
+                        schedule(q.immediateOffset(offset), 0,
+                                 kind == 0xC0 || kind == 0xD0 ? 2 : 3,
                                  raw.bindMemory(to: UInt8.self).baseAddress!)
                     }
                 }, emitParameter: { offset, address, value in
-                    scheduleParameter(AUEventSampleTimeImmediate + AUEventSampleTime(offset), 0,
-                                      address, value)
+                    scheduleParameter(q.immediateOffset(offset), 0, address, value)
                 })
             }
         })
@@ -199,12 +239,13 @@ final class PluginLifecycle {
             binding.renderHost.store(ts.mFlags.contains(.hostTimeValid) ? ts.mHostTime : 0, ordering: .relaxed)
             binding.renders.wrappingIncrement(ordering: .relaxed)
             queue._withUnsafeGuaranteedRef { q in
+                guard frameCount > 0 else { q.zeroBlocks.wrappingIncrement(ordering: .relaxed); return }
                 q.render(hostStart: ts.mHostTime,
                          hostValid: ts.mFlags.contains(.hostTimeValid),
                          frames: Int(frameCount),
                          ticksPerFrame: ticksPerFrame, emit: { _, _ in },
                          emitParameter: { offset, address, value in
-                    scheduleParameter(AUEventSampleTimeImmediate + AUEventSampleTime(offset), 0, address, value)
+                    scheduleParameter(q.immediateOffset(offset), 0, address, value)
                 })
             }
         })
@@ -221,26 +262,64 @@ final class PluginLifecycle {
     enum Editor: Hashable { case instrument(UUID), effect(UUID) }
 
     private var windows: [Editor: NSWindow] = [:]
+    /// Größe des Editors beobachtet (v1.20.65, Stephan: „wird nur die Oberfläche des Plugins kleiner,
+    /// das Fenster bleibt gleich groß“): ändert das Plug-in seine Größe selbst, folgt das Fenster.
+    private var sizeObservers: [Editor: NSKeyValueObservation] = [:]
+    private var fullScreenObservers: [Editor: NSObjectProtocol] = [:]
+    deinit { fullScreenObservers.values.forEach(NotificationCenter.default.removeObserver) }
     /// Angefordert, Controller noch nicht da: ein zweiter Klick öffnet kein zweites Fenster,
     /// ein Schließen vorher verwirft das Fenster.
     private var pending: Set<Editor> = []
 
     /// Öffnet den Editor oder holt ein offenes Fenster nach vorn.
     func openEditor(_ key: Editor, unit: AVAudioUnit, title: String) {
-        if let w = windows[key] { w.makeKeyAndOrderFront(nil); return }
+        if let w = windows[key] {
+            // Beim Schließen verworfene Größenmeldungen nachholen (R21-06).
+            if let size = w.contentViewController?.preferredContentSize { Self.follow(w, size) }
+            w.makeKeyAndOrderFront(nil)
+            return
+        }
         guard pending.insert(key).inserted else { return }
         makeEditorWindow(for: unit, title: title) { [weak self] w in
             guard let self, self.pending.remove(key) != nil else { w?.close(); return }
-            if let w { self.windows[key] = w }
+            guard let w else { return }
+            self.windows[key] = w
+            if let vc = w.contentViewController {
+                self.sizeObservers[key] = vc.observe(\.preferredContentSize, options: [.new]) { [weak w] _, change in
+                    guard let size = change.newValue else { return }
+                    DispatchQueue.main.async { if let w, w.isVisible { Self.follow(w, size) } }
+                }
+                // Im Vollbild verworfene Meldungen beim Verlassen nachholen (R22-05).
+                self.fullScreenObservers[key] = NotificationCenter.default.addObserver(
+                    forName: NSWindow.didExitFullScreenNotification, object: w, queue: .main) { [weak w, weak vc] _ in
+                    if let w, let vc { Self.follow(w, vc.preferredContentSize) }
+                }
+            }
         }
     }
 
     func closeEditor(_ key: Editor) {
         pending.remove(key)
+        sizeObservers.removeValue(forKey: key)?.invalidate()
+        fullScreenObservers.removeValue(forKey: key).map(NotificationCenter.default.removeObserver)
         windows.removeValue(forKey: key)?.close()
     }
 
     func window(_ key: Editor) -> NSWindow? { windows[key] }
+
+    /// Fenster auf die gemeldete Editorgröße (endlich, mindestens 40 pt, höchstens 8000 pt);
+    /// obere linke Ecke bleibt stehen, wie bei Logic. Nicht im Vollbild.
+    /// Gemeinsame Grenze für Erstöffnung und Folgegrößen (R22-05).
+    static func validSize(_ size: NSSize) -> Bool {
+        size.width.isFinite && size.height.isFinite && (40...8000).contains(size.width) && (40...8000).contains(size.height)
+    }
+
+    private static func follow(_ w: NSWindow, _ size: NSSize) {
+        guard validSize(size), !w.styleMask.contains(.fullScreen), w.contentLayoutRect.size != size else { return }
+        var frame = w.frameRect(forContentRect: NSRect(origin: .zero, size: size))
+        frame.origin = NSPoint(x: w.frame.minX, y: w.frame.maxY - frame.height)
+        w.setFrame(frame, display: true, animate: false)
+    }
 
     /// Baut das Editor-Fenster eines Plug-ins.
     ///
@@ -257,9 +336,12 @@ final class PluginLifecycle {
                 if size == nil {
                     let generic = AUGenericView(audioUnit: unit.audioUnit)
                     var frame = generic.frame
+                    // Gleiche Prüfung wie für gelieferte Editoren (R23-05), dann die Ersatzgrenzen.
+                    if !Self.validSize(frame.size) { frame.size = NSSize(width: 520, height: 320) }
                     if frame.width < 200 { frame.size.width = 520 }
                     if frame.height < 80 { frame.size.height = 320 }
                     frame.size.height = min(frame.height, 640)
+                    frame.size.width = min(frame.width, 1600)
                     let scroll = NSScrollView(frame: NSRect(origin: .zero, size: frame.size))
                     scroll.hasVerticalScroller = true
                     scroll.drawsBackground = false
@@ -273,6 +355,11 @@ final class PluginLifecycle {
                 w.title = title
                 w.styleMask = [.titled, .closable, .miniaturizable, .resizable]
                 w.isReleasedWhenClosed = false
+                // Wie Logic (v1.20.41, Stephan: „AU-Fenster verschwinden, wenn man auf FoF klickt“):
+                // Plug-in-Fenster schweben über dem Hauptfenster und treten nur beim Wechsel in ein
+                // anderes Programm zurück (kommen beim Zurückwechseln wieder).
+                w.level = .floating
+                w.hidesOnDeactivate = true
                 // Vollbild (v1.17.10): unter macOS 12 öffnete der Editor sonst einen eigenen
                 // Schreibtisch. Hilfsfenster des Vollbild-Raums, über dem Hauptfenster.
                 w.collectionBehavior.insert([.fullScreenAuxiliary, .moveToActiveSpace])
@@ -290,8 +377,7 @@ final class PluginLifecycle {
     /// Brauchbare Größe eines gelieferten Editors, nil wenn er fehlt oder leer ist.
     private static func editorSize(of controller: NSViewController?) -> NSSize? {
         guard let controller else { return nil }
-        for size in [controller.preferredContentSize, controller.view.frame.size]
-        where size.width >= 40 && size.height >= 40 { return size }
+        for size in [controller.preferredContentSize, controller.view.frame.size] where validSize(size) { return size }
         return nil
     }
 }

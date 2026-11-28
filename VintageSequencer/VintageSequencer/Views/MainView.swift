@@ -12,7 +12,7 @@ struct MainView: View {
     // Subscription-Leak. DEBUG-Logging nutzt jetzt viewportController.scrollState.
     @EnvironmentObject var viewportController: ViewportController
     @EnvironmentObject private var stepWidthState: StepWidthState
-    @Environment(\.undoManager) private var undoManager
+    @Environment(\.documentUndo) private var undoManager
     @AppStorage("appLanguage") private var lang: String = "en"
     @AppStorage("showMixer") private var showMixer: Bool = false
     private var s: Str { Str(lang) }
@@ -38,7 +38,11 @@ struct MainView: View {
             // Ein globaler Pinch-Handler ersetzt N per-Lane-PinchZoomModifier-Instanzen.
             GeometryReader { geo in
                 ScrollView(.vertical, showsIndicators: true) {
-                    VStack(spacing: 8) {
+                    // Faul (v1.20.10): nur sichtbare Spurzeilen existieren. Messung 32 Spuren × 64 Steps:
+                    // Bild bei Wiedergabe 79 → 5 ms, Scrollbild 215 → 48 ms. Was Zeilen sonst global
+                    // melden mussten, kommt aus dem Modell (Lane-Topologie) bzw. aus der Reihenfolge
+                    // (Ziehen, `TrackDragState`).
+                    LazyVStack(spacing: 8) {
                         // Song-Lane über allen Patterns (v1.14.0).
                         SongLaneView(songState: engine.songState)
                         ForEach(
@@ -48,6 +52,7 @@ struct MainView: View {
                             TrackRowView(
                                 track:       engine.viewModel(for: td),
                                 trackIndex:  idx,
+                                trackCount:  engine.currentPattern.tracks.count,
                                 onRandomize: { engine.randomize(track: td) },
                                 onClear: {
                                     let lane = td.lane
@@ -65,6 +70,7 @@ struct MainView: View {
                                     ? { engine.removeTrackUndoable(at: idx, actionName: s.undoDeleteTrack) }
                                     : nil
                             )
+                            .equatable()
                             .trackDragOffset(td.id)
                         }
 
@@ -75,6 +81,8 @@ struct MainView: View {
                                     .with(image: "square.grid.3x2"),
                                 ClosureMenuItem(title: s.addCCTrack, checked: false) { addTrack(kind: .cc) }
                                     .with(image: "dial.min"),
+                                ClosureMenuItem(title: s.addMIDITrack, checked: false) { addTrack(kind: .midi) }
+                                    .with(image: "pianokeys"),
                                 ClosureMenuItem(title: s.addAudioLoopTrack, checked: false) {
                                     engine.addAudioLoopTrackUndoable(actionName: s.undoAddTrack)
                                 }
@@ -99,6 +107,13 @@ struct MainView: View {
                     }
                     .coordinateSpace(name: TrackDragState.space)
                     .onPreferenceChange(TrackRowFramesKey.self) { trackDrag.frames = $0 }
+                    .onAppear {
+                        // Nie gebaute Zeilen (faule Liste): Höhe aus dem Modell geschätzt.
+                        trackDrag.estimatedHeight = { [weak engine = engine] id in
+                            let td = engine?.currentPattern.tracks.first { $0.id == id }
+                            return td?.isCollapsed == true ? collapsedTrackRowHeight : 102
+                        }
+                    }
                     .environmentObject(trackDrag)
                     .padding(12)
                 }
@@ -119,12 +134,18 @@ struct MainView: View {
 
             // ── Status bar ───────────────────────────────────────────────
             StatusBar()
+                // Tastenbefehle der Step-Markierung, einmal je Fenster (v1.20.17).
+                .background(StepSelectionCommands())
         }
         // G01: Lane-Viewport/Inhaltsausdehnung kommen von den gerenderten Lanes (Preference), nicht aus
         // Fensterbreite minus Konstanten. Der Raum misst den Viewport-Beginn für die Scrollbar.
         .coordinateSpace(name: LaneGeometry.space)
         .onPreferenceChange(LaneViewportKey.self) { viewportController.reportLaneViewport($0) }
-        .onPreferenceChange(LaneShapesKey.self)   { viewportController.reportLaneShapes($0) }
+        // Lane-Topologien aus dem Modell (v1.20.10): Strukturänderung und Patternwechsel hier,
+        // Inhaltsänderungen meldet die Engine (`scheduleLaneShapes`).
+        .onValueChange(of: LaneShapes.of(engine.currentPattern.tracks), initial: true) {
+            viewportController.reportLaneShapes($0)
+        }
         // Wirksame WIDTH des Controllers == committeter Zustand (außer innerhalb des Pinch-Handlers, der sie vorab setzt).
         .onValueChange(of: stepWidthState.size, initial: true) { w in viewportController.setStepWidth(w) }
         // Liegt der Inhalt unter der Titelleiste des Fensters, rückt er um das gemessene Maß
@@ -134,6 +155,9 @@ struct MainView: View {
         .background(TitlebarOverlapReader(overlap: $titlebarOverlap))
         .background(VintageTheme.background)
         .frame(minWidth: 920, minHeight: 540)
+        // Engine für Aktionen in Spur-/Step-Views, ohne deren Beobachtung (EngineEnvironment.swift).
+        .environment(\.sequencerEngine, engine)
+        .environment(\.projectMeter, engine.timeSignature)
 #if DEBUG
         // Handle-drag / scroll analysis overlay — remove this block to disable.
         .overlay(alignment: .bottomTrailing) {
@@ -149,14 +173,15 @@ struct MainView: View {
                 .padding(.leading, 12)
         }
 #endif
-        // Die Engine registriert Struktur-, Paste- und Learn-Undo selbst und leert den
-        // Stack bei Load/New — dafür braucht sie den Undo-Manager des Fensters.
-        .onValueChange(of: undoManager, initial: true) { um in engine.undoManager = um }
         .onAppear {
+            // Projektverlauf mit Transportvertrag statt des Fensterverlaufs (v1.20.65).
+            engine.useDocumentUndo()
             // NSEvent-Monitor: zwei-Finger-Trackpad-Wischen → viewportController
             // Arch-Slice-6: replaces direct scrollState.hScrollOffset write.
             // Wird nur ausgelöst wenn horizontal dominiert (abs(dx) > abs(dy)).
             scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { event in
+                // Die Piano Roll scrollt selbst (v1.20.93).
+                if event.window?.identifier == PianoRollWindow.identifier { return event }
                 let dx = event.scrollingDeltaX
                 let dy = event.scrollingDeltaY
                 guard abs(dx) > abs(dy), abs(dx) > 0.5 else { return event }
@@ -175,8 +200,8 @@ struct MainView: View {
         }
         .onDisappear {
             if let m = scrollMonitor { NSEvent.removeMonitor(m); scrollMonitor = nil }
+            // Fenster weg: nur anhalten. MIDI baut das Beenden der App ab (R23-03).
             engine.stop()
-            engine.midi.cleanup()
         }
     }
 }
@@ -354,6 +379,14 @@ struct StatusBar: View {
                 .font(VintageTheme.monoSmall)
                 .foregroundColor(ts.isPlaying ? VintageTheme.textAmber : VintageTheme.textSecondary)
 
+            if let hint = ts.transportHint {
+                Text(hint)
+                    .font(VintageTheme.monoSmall)
+                    .foregroundColor(.orange)
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+
             Text("•")
                 .foregroundColor(VintageTheme.textDim)
 
@@ -397,6 +430,10 @@ struct StatusBar: View {
             Text("PATTERN \(Pattern.slotNames[ts.currentPatternIndex])")
                 .font(VintageTheme.monoSmall)
                 .foregroundColor(VintageTheme.textSecondary)
+
+            // Markierte Steps: Zahl und Kürzel (v1.20.17, vorher Leiste über den Steps).
+            StepSelectionStatus()
+                .padding(.leading, 6)
 
             Spacer()
 

@@ -32,7 +32,41 @@ final class TrackViewModel: ObservableObject, Identifiable {
     /// Main Thread and read only there (Note-Offs bei Stop/Remove/Patternwechsel).
     /// Bewusst NICHT @Published: keine View liest das Feld; als @Published invalidierte
     /// jede gespielte Note zweimal die gesamte Track-Zeile samt aller Step-Buttons.
-    var lastFiredNotes: [Int] = []
+    var lastFiredNotes: [Int] = [] { didSet { firedGeneration &+= 1 } }
+    /// Zählt jede Änderung von `lastFiredNotes` (Codex AR-02): ein später fälliger Clear
+    /// trifft nur den Anschlag, der ihn geplant hat — auch über Stop/Play hinweg.
+    private(set) var firedGeneration: UInt64 = 0
+
+    /// Setzt die Noten eines Anschlags; gibt dessen Generation zurück.
+    func setFiredNotes(_ notes: [Int]) -> UInt64 {
+        lastFiredNotes = notes
+        return firedGeneration
+    }
+
+    /// Ergänzt die Noten desselben Pulses (MIDI-Spur, mehr als acht Töne; R29-10).
+    func addFiredNotes(_ notes: [Int]) -> UInt64 {
+        lastFiredNotes += notes.filter { !lastFiredNotes.contains($0) }
+        return firedGeneration
+    }
+    /// Spätestes Ende der angezeigten Noten eines Pulses (R29b-10): jedes weitere Paket desselben
+    /// Pulses verschiebt die Frist nur nach hinten.
+    var firedDeadline = DispatchTime.now()
+    /// Pulskennung des zuletzt begonnenen Pakets (R29c-05).
+    var firedPulseTag: UInt8 = 0
+
+    /// Leert die Noten, wenn seit `generation` nichts Neues kam.
+    func clearFiredNotes(generation: UInt64) {
+        if firedGeneration == generation { lastFiredNotes = [] }
+    }
+
+    /// Akkordnamen im Zusammenhang des Patterns (v1.20.89, `ChordNamer`): Step → Name. Nicht
+    /// @Published — die Engine meldet eine Änderung nur dieser Spur (eine Zeile zeichnet neu).
+    private(set) var chordLabels: [Int: String] = [:]
+    func setChordLabels(_ labels: [Int: String]) {
+        guard labels != chordLabels else { return }
+        objectWillChange.send()
+        chordLabels = labels
+    }
 
     // MARK: - Subscriptions
 

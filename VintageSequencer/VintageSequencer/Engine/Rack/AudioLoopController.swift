@@ -29,11 +29,34 @@ protocol AudioLoopHost: AnyObject {
     func loopSettingsMeasured(_ settings: AudioLoopSettings, for id: UUID)
     /// Material oder Aufnahmezustand hat das Projekt verändert.
     func loopProjectChanged()
+    /// Eine Aufnahme ist zu Ende und hat geschrieben (v1.20.37/38): Dokument-Undo anlegen.
+    /// `before` = Material vor der Aufnahme (unverändert, weil die Aufnahme in eine Kopie
+    /// schreibt; nil = leer), `after` = Ergebnis.
+    func loopTakeFinished(_ id: UUID, before: AudioLoopStorage?, after: AudioLoopStorage)
 }
 
 final class AudioLoopController {
 
     weak var host: AudioLoopHost?
+    /// Laufende Aufnahme je Kanal (v1.20.38/39): Material davor, Aufnahmezähler und Belegung beim
+    /// Scharfschalten, gebundene Kopie, Stand der UNDO-Taste davor.
+    private struct TakeWatch {
+        var before: AudioLoopStorage?
+        var serial: Int
+        var copy: AudioLoopStorage?
+        var slot: Int
+        var occupancy: UInt32
+        var passUndo: (available: Bool, pass: UInt32)
+    }
+    private var takeWatch: [UUID: TakeWatch] = [:]
+    /// Eine Aufnahme läuft oder schließt noch ab (noch nicht im Verlauf).
+    #if DEBUG
+    var hasUnsettledTakes: Bool { !takeWatch.isEmpty || _holdTakeUnsettled }
+    /// Nur Tests (Debug): hält eine Aufnahme als „schließt noch ab“ (R24-03, R25-02).
+    var _holdTakeUnsettled = false
+    #else
+    var hasUnsettledTakes: Bool { !takeWatch.isEmpty }
+    #endif
 
     /// Taktanker vom Tick-Thread für die Loop-Kerne.
     let barClock = BarClock()
@@ -104,13 +127,16 @@ final class AudioLoopController {
         c.beginOccupancy(epoch)
         guard let loop else { return }
         slots[loop.id] = slot
-        displays[loop.id] = AudioLoopDisplay(channelID: loop.id, core: c, settings: loop.settings)
+        let display = AudioLoopDisplay(channelID: loop.id, core: c, settings: loop.settings)
+        display.requestRefresh = { [weak self] in self?.kickDisplays() }
+        displays[loop.id] = display
     }
 
     /// Slot freigegeben: alte Tick-Meldungen und Audio-Zustände entwerten, Material lösen.
     func vacate(_ id: UUID, slot: Int, epoch: UInt32) {
         let c = core(slot)
         c.beginOccupancy(epoch)
+        takeWatch[id] = nil          // Aufnahme gehört zur alten Belegung (Codex R3-03)
         c.bind(nil)
         c.configure(AudioLoopSettings(), latencyFrames: 0, sampleRate: 0)
         assets.remove(id)
@@ -120,6 +146,7 @@ final class AudioLoopController {
 
     /// Material eines Kanals auf eine Kopie übertragen (Kanal duplizieren).
     func copyMaterial(from src: UUID, to dst: UUID) {
+        settleTake(src); settleTake(dst)
         guard let c = core(for: dst), let st0 = assets[src],
               AudioLoopStorage.fits(frames: st0.frames), let st = st0.copy() else { return }
         assets.set(st, for: dst)
@@ -129,6 +156,7 @@ final class AudioLoopController {
 
     /// Entnommenes Material wieder einsetzen (Redo „Audio-Loop-Spur hinzufügen").
     func put(_ storage: AudioLoopStorage?, for id: UUID) {
+        settleTake(id)
         if let st = storage, let c = core(for: id) {
             assets.set(st, for: id)
             c.bind(st)
@@ -148,12 +176,40 @@ final class AudioLoopController {
         host?.loopConfigured(id, s)
     }
 
+    /// Puffergröße geändert (v1.20.41): Eingang neu, Latenzen neu bestimmen. Main.
+    func ioBufferChanged() {
+        configureAll()
+        kickDisplays()
+    }
+
+    /// Gerät des laufenden Eingangs (Puffergröße, Codex R8-04).
+    var inputDevice: AudioDeviceID? {
+        inputEngine.isRunning ? AudioDevices.current(of: inputEngine.inputUnit) : nil
+    }
+    private var inputSuspended = false
+    /// Eingang für die Umstellung anhalten (Main).
+    func suspendInputForReconfigure() {
+        inputSuspended = inputEngine.isRunning
+        if inputSuspended { inputEngine.stop() }
+    }
+    /// Eingang wieder starten; beim Start wird die gewählte Puffergröße angewandt.
+    func resumeInputAfterReconfigure() {
+        if inputSuspended { inputSuspended = false; updateInputNeeded() }
+    }
+
     private func configureAll() {
         for c in host?.loopChannels ?? [] { configure(c.id, c.settings) }
     }
 
+    /// Gerätelatenz Ein- plus Ausgang in Frames der Ausgangsrate (v1.20.44, Codex R5-07: die
+    /// Eingangslatenz zählt in Eingangsframes und wird über Sekunden umgerechnet).
     private func automaticLatencyFrames() -> Int {
-        (inputEngine.isRunning ? inputEngine.latencyFrames : 0) + (host?.loopOutputLatencyFrames ?? 0)
+        let outRate = host?.loopSampleRate ?? 0
+        var input = 0.0
+        if inputEngine.isRunning, inputEngine.sampleRate > 0 {
+            input = Double(inputEngine.latencyFrames) / inputEngine.sampleRate * (outRate > 0 ? outRate : inputEngine.sampleRate)
+        }
+        return Int(input.rounded()) + (host?.loopOutputLatencyFrames ?? 0)
     }
 
     private func settings(_ id: UUID) -> AudioLoopSettings? {
@@ -166,6 +222,8 @@ final class AudioLoopController {
     /// an (Länge aus Takten, Tempo `bpm` und Abtastrate des Ausgangs) und startet den Eingang.
     func setRecording(_ on: Bool, for id: UUID, bpm: Double, quartersPerBar: Double = 4) {
         guard let settings = settings(id), let core = core(for: id) else { return }
+        // Eine schon beendete Aufnahme zuerst als eigenen Schritt abschließen (Codex R3-02).
+        settleTake(id)
         if on {
             let sr = host?.loopSampleRate ?? 0
             guard sr > 0 else { setError(id, "noOutput"); return }
@@ -189,6 +247,23 @@ final class AudioLoopController {
                 assets.set(st, for: id)
                 core.bind(st)
             }
+            var armedCopy: AudioLoopStorage?
+            let passUndo = core.passUndoState
+            if let current, core.hasMaterial, takeWatch[id] == nil, assets[id] === current {
+                // Aufnahmerevision (v1.20.38, Codex R2-01/02): neue Aufnahme schreibt in eine Kopie;
+                // das bisherige Material bleibt unverändert und ist der Stand für Undo.
+                guard AudioLoopStorage.fits(frames: current.frames), let c = current.copy() else {
+                    setError(id, "budget"); return
+                }
+                assets.set(c, for: id)
+                core.bind(c, keepUndo: false)
+                armedCopy = c
+            }
+            if takeWatch[id] == nil, let slot = slots[id] {
+                takeWatch[id] = TakeWatch(before: armedCopy != nil ? current : nil, serial: core.takeSerial,
+                                          copy: armedCopy, slot: slot, occupancy: core.occupancyEpoch,
+                                          passUndo: passUndo)
+            }
             setError(id, nil)
             core.setRecording(true)
             host?.loopProjectChanged()
@@ -203,6 +278,7 @@ final class AudioLoopController {
     /// Durchlauf (v1.15.1) — Main schreibt nie in veröffentlichtes PCM. Rückgabe: (vorher,
     /// nachher) für den versionsgebundenen Dokument-Undo (v1.15.2, Codex M2).
     func undo(_ id: UUID) -> (old: AudioLoopStorage, new: AudioLoopStorage)? {
+        settleTake(id)
         guard let core = core(for: id), let cur = assets[id] else { return nil }
         // Die Undo-Kopie ist eine volle Kopie: vorher ins Budget (Codex R5).
         guard AudioLoopStorage.fits(frames: cur.frames) else { setError(id, "budget"); return nil }
@@ -216,6 +292,7 @@ final class AudioLoopController {
 
     /// Löscht das Material (nur im Ruhezustand): Speicher lösen, nicht überschreiben.
     func clear(_ id: UUID) -> AudioLoopStorage? {
+        settleTake(id)
         guard let core = core(for: id), core.isQuiescent, let old = assets[id] else { return nil }
         assets.set(nil, for: id)
         core.bind(nil)
@@ -226,6 +303,7 @@ final class AudioLoopController {
     /// Versionsgebundener Tausch (Dokument-Undo, Codex M2): nur wenn der Kanal noch genau
     /// `expected` trägt und der Kern ruht.
     func exchange(_ id: UUID, expected: AudioLoopStorage?, with new: AudioLoopStorage?, keepUndo: Bool) -> Bool {
+        settleTake(id)
         guard let core = core(for: id), core.isQuiescent, assets[id] === expected else { return false }
         assets.set(new, for: id)
         core.bind(new, keepUndo: keepUndo)
@@ -295,7 +373,9 @@ final class AudioLoopController {
         guard !transportRunning, let t = stretchTarget else { return }
         for c in host?.loopChannels ?? [] {
             guard let core = core(for: c.id), let st = core.storage, core.hasMaterial, core.isQuiescent else { continue }
-            guard let bf = AudioLoopCore.prerenderBarFrames(st, bpm: t.bpm, quartersPerBar: t.quarters) else {
+            // Verkürzt (feste Länge, v1.20.38): nur nach Tempo dehnen, in der Taktart des Materials.
+            let q = c.settings.trim != nil ? Double(st.sixteenthsPerBar) / 4 : t.quarters
+            guard let bf = AudioLoopCore.prerenderBarFrames(st, bpm: t.bpm, quartersPerBar: q) else {
                 core.bindRendered(nil); continue
             }
             let version = core.materialVersion, source = AudioLoopCore.identity(st), starts = transportStarts
@@ -430,16 +510,46 @@ final class AudioLoopController {
         }
     }
 
+    /// Aufnahme abschließen (v1.20.37–39, Codex R3-02/03): ruht der Kern, genau einmal melden —
+    /// mit dem Material, in das diese Aufnahme geschrieben hat (`copy`, bzw. bei leerem Start das
+    /// gebundene). Jeder Material-/Aufnahmebefehl ruft das zuerst auf; die Anzeige-Abfrage ist nur
+    /// der Nachzügler. Andere Belegung (Abbau, Projekt neu): verwerfen. Rückgabe: erledigt.
+    @discardableResult
+    func settleTake(_ id: UUID) -> Bool {
+        guard let w = takeWatch[id] else { return true }
+        guard slots[id] == w.slot, let core = core(for: id), core.occupancyEpoch == w.occupancy else {
+            takeWatch[id] = nil; return true
+        }
+        guard core.isQuiescent else { return false }
+        takeWatch[id] = nil
+        let written = w.copy ?? assets[id]
+        if core.takeSerial != w.serial, let after = written, assets[id] === after {
+            host?.loopTakeFinished(id, before: w.before, after: after)
+        } else if let copy = w.copy, let before = w.before, assets[id] === copy {
+            // Abgebrochen ohne zu schreiben: wieder das alte Material binden (ältere Schritte
+            // erwarten genau diesen Stand) und die UNDO-Taste wie vorher.
+            assets.set(before, for: id)
+            core.bind(before, keepUndo: true)
+            core.restorePassUndo(w.passUndo)
+            materialChanged()
+        }
+        return true
+    }
+
+    /// Alle beendeten Aufnahmen abschließen (vor Dokument-Undo/Redo).
+    func settleTakes() { for id in Array(takeWatch.keys) { settleTake(id) } }
+
     /// Kernzustand und Wellenform aller Loop-Kanäle in ihre Anzeigen übernehmen.
     /// Rückgabe: weitere Abfragen nötig.
     @discardableResult
     func refreshDisplays() -> Bool {
         var busy = false
+        for id in Array(takeWatch.keys) where !settleTake(id) { busy = true }
         for c in host?.loopChannels ?? [] {
             guard let d = displays[c.id] else { continue }
             let id = c.id
             if d._refresh(frames: frames(id), inputActive: needsInput(id, c.settings),
-                          waveform: { self.waveform(id, buckets: 400) }) { busy = true }
+                          waveform: { self.waveform(id, buckets: d.wantedBuckets) }) { busy = true }
             if transportRunning, d.status.hasMaterial { busy = true }
         }
         return busy

@@ -19,11 +19,9 @@ import Combine
 //   - StepButtonView (learnMode + learnTarget — Highlight-Ring, Tap-Handler).
 //   - SettingsView (patternSwitchCC, trackMuteCCs — Stepper-Anzeige + Bindings).
 //
-// learnTarget ist bewusst NICHT @Published:
-//   Beim schrittweisen Advance im Learn-Session-Pfad (handleLearnNoteOn) soll
-//   kein objectWillChange gefeuert werden — identisch zum bisherigen Verhalten
-//   (learnTarget war auch in SequencerEngine plain var). Nur learnMode-Änderungen
-//   (Aktivieren/Deaktivieren) lösen StepButton-Re-Renders aus.
+// learnTarget ist seit v1.12.20 @Published (der Ring folgt dem Ziel). Jede Step-Taste
+//   beobachtet dieses Objekt; deshalb schreibt `SequencerEngine.learnTarget` nur bei echter
+//   Änderung (v1.20.8 — ein gleichbleibendes nil bei jeder Strukturänderung weckte alle Tasten).
 //
 // Analog zu TransportState, PlaybackDisplayState, ScrollState, StepWidthState,
 // ClockDiagnosticsState, PresetEditorState, MIDIManager (direkt).

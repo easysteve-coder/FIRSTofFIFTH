@@ -371,6 +371,8 @@ struct S01ErrorDeliveryTests {
             .environmentObject(engine.transportState)
             .environmentObject(diagnostics)
             .environmentObject(engine.midi)
+            .environmentObject(engine.stepSelection)
+            .environmentObject(engine.presetEditorState)
             .frame(width: width)
         let host = NSHostingView(rootView: root)
         let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: 30),

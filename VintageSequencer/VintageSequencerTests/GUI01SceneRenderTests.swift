@@ -53,7 +53,7 @@ struct GUI01SceneRenderTests {
             .environmentObject(engine)
             .environmentObject(engine.transportState)
             .environmentObject(engine.presetEditorState)
-            .environmentObject(engine.midiLearnState)
+            .environmentObject(engine.midiLearnState).environmentObject(engine.stepSelection)
             .environmentObject(engine.playbackDisplay)
             .environmentObject(engine.scrollState)
             .environmentObject(engine.stepWidthState)
@@ -149,7 +149,7 @@ struct GUI01SceneRenderTests {
             }
         }
         .padding(16).background(VintageTheme.panel)
-        .environmentObject(engine).environmentObject(engine.midiLearnState)
+        .environmentObject(engine).environmentObject(engine.midiLearnState).environmentObject(engine.stepSelection)
         #expect(await render(row, size: CGSize(width: 420, height: 90), name: "steps"), "Render steps")
         UserDefaults.standard.removeObject(forKey: "appLanguage")
     }

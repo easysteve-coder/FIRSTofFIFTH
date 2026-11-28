@@ -20,13 +20,13 @@ struct DisplayEventBufferTests {
     @Test func singlePushDrain() {
         let buffer = DisplayEventBuffer()
 
-        buffer.push(trackIdx: 2, stepIdx: 7, hostTime: 0)
+        buffer.push(slot: 2, stepIdx: 7, epoch: 0, hostTime: 0)
 
         var received: [DisplayEvent] = []
         buffer.drain { received.append($0) }
 
         #expect(received.count       == 1)
-        #expect(received[0].trackIdx == 2)
+        #expect(received[0].slot == 2)
         #expect(received[0].stepIdx  == 7)
 
         // Buffer muss nach dem Drain leer sein
@@ -43,11 +43,11 @@ struct DisplayEventBufferTests {
 
         let input: [(UInt8, UInt8)] = [(0,0), (1,5), (2,10), (3,15), (0,1)]
         for (t, s) in input {
-            buffer.push(trackIdx: t, stepIdx: s, hostTime: 0)
+            buffer.push(slot: t, stepIdx: s, epoch: 0, hostTime: 0)
         }
 
         var received: [(UInt8, UInt8)] = []
-        buffer.drain { received.append(($0.trackIdx, $0.stepIdx)) }
+        buffer.drain { received.append(($0.slot, $0.stepIdx)) }
 
         #expect(received.count == input.count)
         for i in input.indices {
@@ -90,7 +90,7 @@ struct DisplayEventBufferTests {
 
         // Mehr Events einfügen, als der Ring fasst — der Überschuss wird verworfen
         for i in 0..<(maxUsable + 7) {
-            buffer.push(trackIdx: 0, stepIdx: UInt8(i % 63), hostTime: 0)
+            buffer.push(slot: 0, stepIdx: UInt8(i % 63), epoch: 0, hostTime: 0)
         }
 
         var received: [DisplayEvent] = []
@@ -107,7 +107,7 @@ struct DisplayEventBufferTests {
 
         // Buffer füllen (Überlauf erzeugen)
         for _ in 0..<(DisplayEventBuffer.capacity + 7) {
-            buffer.push(trackIdx: 1, stepIdx: 0, hostTime: 0)
+            buffer.push(slot: 1, stepIdx: 0, epoch: 0, hostTime: 0)
         }
 
         // Leeren
@@ -116,16 +116,16 @@ struct DisplayEventBufferTests {
         #expect(firstBatch.count == DisplayEventBuffer.capacity)
 
         // Erneut befüllen und drainen
-        buffer.push(trackIdx: 3, stepIdx: 9, hostTime: 0)
-        buffer.push(trackIdx: 4, stepIdx: 11, hostTime: 0)
+        buffer.push(slot: 3, stepIdx: 9, epoch: 0, hostTime: 0)
+        buffer.push(slot: 4, stepIdx: 11, epoch: 0, hostTime: 0)
 
         var secondBatch: [DisplayEvent] = []
         buffer.drain { secondBatch.append($0) }
 
         #expect(secondBatch.count       == 2)
-        #expect(secondBatch[0].trackIdx == 3)
+        #expect(secondBatch[0].slot == 3)
         #expect(secondBatch[0].stepIdx  == 9)
-        #expect(secondBatch[1].trackIdx == 4)
+        #expect(secondBatch[1].slot == 4)
         #expect(secondBatch[1].stepIdx  == 11)
     }
 
@@ -136,8 +136,8 @@ struct DisplayEventBufferTests {
         let buffer = DisplayEventBuffer()
 
         // Zyklus 1
-        buffer.push(trackIdx: 0, stepIdx: 1, hostTime: 0)
-        buffer.push(trackIdx: 0, stepIdx: 2, hostTime: 0)
+        buffer.push(slot: 0, stepIdx: 1, epoch: 0, hostTime: 0)
+        buffer.push(slot: 0, stepIdx: 2, epoch: 0, hostTime: 0)
 
         var cycle1: [DisplayEvent] = []
         buffer.drain { cycle1.append($0) }
@@ -147,13 +147,13 @@ struct DisplayEventBufferTests {
         #expect(cycle1[1].stepIdx  == 2)
 
         // Zyklus 2 — unterschiedliche Werte
-        buffer.push(trackIdx: 1, stepIdx: 10, hostTime: 0)
+        buffer.push(slot: 1, stepIdx: 10, epoch: 0, hostTime: 0)
 
         var cycle2: [DisplayEvent] = []
         buffer.drain { cycle2.append($0) }
 
         #expect(cycle2.count       == 1)
-        #expect(cycle2[0].trackIdx == 1)
+        #expect(cycle2[0].slot == 1)
         #expect(cycle2[0].stepIdx  == 10)
 
         // Zyklus 3 — leer
@@ -169,7 +169,7 @@ struct DisplayEventBufferTests {
         for cycle in 0..<10 {
             let batchSize = cycle + 1   // 1, 2, 3, ... 10
             for step in 0..<batchSize {
-                buffer.push(trackIdx: UInt8(cycle), stepIdx: UInt8(step), hostTime: 0)
+                buffer.push(slot: UInt8(cycle), stepIdx: UInt8(step), epoch: 0, hostTime: 0)
             }
 
             var received: [DisplayEvent] = []
@@ -177,7 +177,7 @@ struct DisplayEventBufferTests {
 
             #expect(received.count == batchSize, "Zyklus \(cycle): falsche Anzahl Events")
             for (i, event) in received.enumerated() {
-                #expect(event.trackIdx == UInt8(cycle), "Zyklus \(cycle), Index \(i): trackIdx falsch")
+                #expect(event.slot == UInt8(cycle), "Zyklus \(cycle), Index \(i): trackIdx falsch")
                 #expect(event.stepIdx  == UInt8(i),     "Zyklus \(cycle), Index \(i): stepIdx falsch")
             }
         }
@@ -189,18 +189,18 @@ struct DisplayEventBufferTests {
     @Test func uint8BoundaryValuesRoundtrip() {
         let buffer = DisplayEventBuffer()
 
-        buffer.push(trackIdx: 0,   stepIdx: 0, hostTime: 0)
-        buffer.push(trackIdx: 255, stepIdx: 255, hostTime: 0)
-        buffer.push(trackIdx: 0,   stepIdx: 255, hostTime: 0)
-        buffer.push(trackIdx: 255, stepIdx: 0, hostTime: 0)
+        buffer.push(slot: 0, stepIdx: 0, epoch: 0, hostTime: 0)
+        buffer.push(slot: 255, stepIdx: 255, epoch: 0, hostTime: 0)
+        buffer.push(slot: 0, stepIdx: 255, epoch: 0, hostTime: 0)
+        buffer.push(slot: 255, stepIdx: 0, epoch: 0, hostTime: 0)
 
         var received: [DisplayEvent] = []
         buffer.drain { received.append($0) }
 
         #expect(received.count == 4)
-        #expect(received[0].trackIdx == 0   && received[0].stepIdx == 0)
-        #expect(received[1].trackIdx == 255 && received[1].stepIdx == 255)
-        #expect(received[2].trackIdx == 0   && received[2].stepIdx == 255)
-        #expect(received[3].trackIdx == 255 && received[3].stepIdx == 0)
+        #expect(received[0].slot == 0   && received[0].stepIdx == 0)
+        #expect(received[1].slot == 255 && received[1].stepIdx == 255)
+        #expect(received[2].slot == 0   && received[2].stepIdx == 255)
+        #expect(received[3].slot == 255 && received[3].stepIdx == 0)
     }
 }

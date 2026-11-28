@@ -230,7 +230,73 @@ struct PlasticKeyBackground: View {
 
 /// Gemeinsames Face für KnobView/GateKnobView: geriffelter Rand, Metallkappe, klarer Zeiger.
 /// Zeichnet nur — Geste, Wertlogik und Skalen bleiben in den aufrufenden Views.
+/// Drehknopf-Gesicht: geriffelter Rand, Metallkappe, Zeiger, Schatten (GUI-01).
+///
+/// Ab v1.20.15 in einem Durchgang gezeichnet. Vorher fünf SwiftUI-Formen mit gemeinsamem
+/// `.shadow`; SwiftUI rechnete den Schatten je Form nach, auch die Umrisse des gestrichelten
+/// Randes, und zwar bei jedem Scrollbild neu (Messung 16 CC-Spuren: Scrollbild ~60 ms, davon der
+/// größte Einzelposten). `KnobFaceTests` vergleicht mit `KnobFaceReference`.
 struct KnobFace: View {
+    var size: CGFloat
+    var indicatorDeg: Double
+    var accent: Color
+    var dragging: Bool
+
+    /// Rand für den Schatten (Radius 3, Versatz 1/2) — gezeichnet wird über den Rahmen hinaus.
+    private static let bleed: CGFloat = 8
+
+    var body: some View {
+        let size = self.size, deg = indicatorDeg
+        let pointer = dragging ? VintageTheme.amberGlow : accent
+        Canvas { ctx, canvas in
+            ctx.translateBy(x: Self.bleed, y: Self.bleed)
+            Self.draw(in: &ctx, size: size, indicatorDeg: deg, pointer: pointer)
+        }
+        .frame(width: size + 2 * Self.bleed, height: size + 2 * Self.bleed)
+        .padding(-Self.bleed)
+        .allowsHitTesting(false)
+    }
+
+    static func draw(in ctx: inout GraphicsContext, size: CGFloat, indicatorDeg: Double, pointer: Color) {
+        let c = CGPoint(x: size / 2, y: size / 2)
+        func square(_ d: CGFloat) -> CGRect { CGRect(x: c.x - d / 2, y: c.y - d / 2, width: d, height: d) }
+        let full = square(size)
+        ctx.drawLayer { l in
+            l.addFilter(.shadow(color: .black.opacity(0.55), radius: 3, x: 1, y: 2))
+            // Geriffelter Rand: gestrichelter Kreis.
+            l.stroke(Path(ellipseIn: square(size - size * 0.045)), with: .color(.black.opacity(0.85)),
+                     style: StrokeStyle(lineWidth: size * 0.09, dash: [1.3, 1.7]))
+            // Körper mit Kante (strokeBorder = innen).
+            l.fill(Path(ellipseIn: full), with: .linearGradient(
+                Gradient(colors: [Color(white: 0.30), Color(white: 0.08)]),
+                startPoint: full.origin, endPoint: CGPoint(x: full.maxX, y: full.maxY)))
+            l.stroke(Path(ellipseIn: full.insetBy(dx: 0.5, dy: 0.5)), with: .linearGradient(
+                Gradient(colors: [Color.white.opacity(0.35), Color.black.opacity(0.7)]),
+                startPoint: full.origin, endPoint: CGPoint(x: full.maxX, y: full.maxY)), lineWidth: 1)
+            // Kappe mit gerichtetem Glanz links oben.
+            let cap = square(size * 0.70)
+            l.fill(Path(ellipseIn: cap), with: .radialGradient(
+                Gradient(colors: [Color(white: 0.44), Color(white: 0.20), Color(white: 0.11)]),
+                center: CGPoint(x: cap.minX + cap.width * 0.30, y: cap.minY + cap.height * 0.26),
+                startRadius: 0, endRadius: size * 0.55))
+            l.stroke(Path(ellipseIn: cap.insetBy(dx: 0.375, dy: 0.375)), with: .color(.black.opacity(0.55)),
+                     lineWidth: 0.75)
+            // Zeiger, um die Knopfmitte gedreht.
+            var p = l
+            p.translateBy(x: c.x, y: c.y)
+            p.rotate(by: .degrees(indicatorDeg))
+            let w = max(2.5, size * 0.07), h = size * 0.30
+            let r = CGRect(x: -w / 2, y: -size * 0.27 - h / 2, width: w, height: h)
+            p.fill(Path(roundedRect: r, cornerRadius: w / 2, style: .continuous), with: .color(pointer))
+            p.stroke(Path(roundedRect: r.insetBy(dx: 0.25, dy: 0.25), cornerRadius: w / 2 - 0.25, style: .continuous),
+                     with: .color(.black.opacity(0.5)), lineWidth: 0.5)
+        }
+    }
+}
+
+#if DEBUG
+/// Das bisherige Bild aus SwiftUI-Formen (bis v1.20.14) — nur als Vergleich in Tests.
+struct KnobFaceReference: View {
     var size: CGFloat
     var indicatorDeg: Double
     var accent: Color
@@ -267,6 +333,8 @@ struct KnobFace: View {
         .shadow(color: .black.opacity(0.55), radius: 3, x: 1, y: 2)
     }
 }
+
+#endif
 
 // MARK: - Fader (horizontal, WIDTH)
 

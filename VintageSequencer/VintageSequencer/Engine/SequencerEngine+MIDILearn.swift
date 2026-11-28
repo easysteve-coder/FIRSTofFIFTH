@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import Atomics
 
 // MARK: - CC Remote Control
 
@@ -31,16 +32,73 @@ extension SequencerEngine {
     func setLearnTarget(track: Int, step: Int) {
         guard learnMode else { return }
         learnTarget = (track, step)
+        bindLearnTarget()
+        bumpLearnGeneration()        // neues Ziel: laufende Sammlung und ausstehende Ereignisse verwerfen
     }
 
-    /// Verarbeitet eingehende Note-On-Nachrichten im MIDI-Learn-Modus.
-    /// Wird via midi.onNoteOn aus dem Main-Thread aufgerufen.
-    func handleLearnNoteOn(_ note: Int) {
+    /// Sitzung neu (v1.20.38, Codex R2-04/08): Sammlung leeren, ausstehende Ereignisse veralten.
+    func bumpLearnGeneration() {
+        midi.learnGeneration.wrappingIncrement(ordering: .relaxed)
+        resetLearnCollection()
+    }
+
+    func resetLearnCollection() { learnHeld = [:]; learnChord = []; learnVelocity = 0 }
+
+    /// Ziel an Pattern und Spur binden (Identität statt nur Indizes).
+    func bindLearnTarget() {
+        guard let t = learnTarget, currentPattern.tracks.indices.contains(t.track) else {
+            learnTargetPattern = nil; learnTargetTrackID = nil; return
+        }
+        learnTargetPattern = currentPattern
+        learnTargetTrackID = currentPattern.tracks[t.track].id
+    }
+
+    /// Learn (ab v1.20.37): Tasten, die zusammen gehalten werden, bilden einen Akkord; beim
+    /// Loslassen der letzten wird er in den Ziel-Step geschrieben, der Step eingeschaltet, der
+    /// stärkste Anschlag übernommen, und das Ziel rückt einen Step weiter. Seit v1.20.38 je Gerät,
+    /// Kanal und Ton gezählt; Panik (CC 120/123), Geräteverlust, Überlauf, Ziel-, Pattern- und
+    /// Learn-Wechsel verwerfen die Sammlung. Main.
+    func handleLearnEvent(_ e: LearnKeyEvent) {
+        // Überlauf der Übergabe: Sitzung beenden, Ziel bleibt (Codex R3-04).
+        if e.kind == .abort { bumpLearnGeneration(); return }
+        guard e.generation == Int(Int32(truncatingIfNeeded: midi.learnGeneration.load(ordering: .relaxed))) else { return }
+        if e.kind == .panic { resetLearnCollection(); return }   // nur Panik dieser Sitzung (R3-09)
+        guard learnMode, learnTarget != nil else { resetLearnCollection(); return }
+        // Pattern gewechselt, seit das Ziel gesetzt wurde: nicht ins neue Pattern schreiben.
+        if learnTargetPattern !== currentPattern { learnTarget = nil; resetLearnCollection(); return }
+        let key = LearnKey(source: e.source, channel: e.channel, note: e.note)
+        if e.kind == .on {
+            learnHeld[key, default: 0] += 1
+            if !learnChord.contains(e.note) { learnChord.append(e.note) }
+            learnVelocity = max(learnVelocity, e.velocity)
+            return
+        }
+        guard let n = learnHeld[key] else { return }       // Off ohne On dieser Sitzung
+        if n > 1 { learnHeld[key] = n - 1 } else { learnHeld[key] = nil }
+        guard learnHeld.isEmpty, !learnChord.isEmpty else { return }
+        let chord = learnChord, vel = learnVelocity
+        resetLearnCollection()
+        commitLearn(notes: chord, velocity: vel)
+    }
+
+    /// Kurzform für Tests: ein Gerät, Kanal 1, aktuelle Sitzung.
+    func handleLearnKey(_ note: Int, velocity: Int, on: Bool, source: UInt32 = 1, channel: Int = 0) {
+        if learnTargetPattern == nil { bindLearnTarget() }
+        handleLearnEvent(LearnKeyEvent(kind: on ? .on : .off, source: source, channel: channel, note: note,
+                                       velocity: velocity,
+                                       generation: Int(Int32(truncatingIfNeeded: midi.learnGeneration.load(ordering: .relaxed)))))
+    }
+
+    /// Einzelton wie bisher (Tests, ältere Aufrufer).
+    func handleLearnNoteOn(_ note: Int) { commitLearn(notes: [note], velocity: nil) }
+
+    private func commitLearn(notes: [Int], velocity: Int?) {
         guard learnMode, let target = learnTarget else { return }
-        // Das Learn-Ziel ist positionsbasiert; nach Strukturänderungen wird es gelöscht.
-        // Der Guard fängt jeden verbleibenden veralteten Index ab.
+        // Ziel über Identität prüfen (v1.20.38): dasselbe Pattern, dieselbe Spur an diesem Platz.
         let tracks = currentPattern.tracks
         guard tracks.indices.contains(target.track),
+              learnTargetPattern == nil || learnTargetPattern === currentPattern,
+              learnTargetTrackID == nil || tracks[target.track].id == learnTargetTrackID,
               tracks[target.track].lane.steps.indices.contains(target.step) else {
             learnTarget = nil
             return
@@ -49,12 +107,15 @@ extension SequencerEngine {
         let td  = tracks[target.track]
         let old = td.lane.steps
         var steps = old
-        steps[target.step].note = td.quantizedNote(note)   // Quantize to track's scale if active
+        let q = Array(Set(notes.map { td.quantizedNote($0) })).sorted()
+        // Drum-Spur: ein Ton — die zuerst gedrückte Taste (v1.20.38, bewusst festgelegt).
+        steps[target.step].notes = td.isDrum ? [td.quantizedNote(notes[0])] : q
+        steps[target.step].isActive = true
+        if let velocity { steps[target.step].velocity = max(1, min(127, velocity)) }
         let s = Str(UserDefaults.standard.string(forKey: "appLanguage") ?? "en")
         ModelWriter().apply(.setSteps(trackID: td.id, oldSteps: old, newSteps: steps,
                                       actionName: s.undoLearnNote),
                             to: td, undoManager: undoManager)
-        // Advance to next step automatically
         let nextStep = target.step + 1
         if nextStep < td.lane.stepCount {
             learnTarget = (target.track, nextStep)
@@ -208,6 +269,7 @@ extension SequencerEngine {
     /// `route`: −1 = externe MIDI-Ausgabe, sonst Slot eines gehosteten Instruments.
     func previewPlay(notes: [Int], channel: Int, velocity: Int = 90, route: Int = -1) {
         stopPreview()
+        guard !midiShuttingDown else { return }
         let channel = route >= 0 ? TrackData.instrumentChannel : channel
         previewChannel = channel
         previewRoute   = route
@@ -215,7 +277,7 @@ extension SequencerEngine {
         previewNotes   = notes
         let ch = UInt8((channel - 1) & 0x0F)
         for n in notes {
-            if route < 0 { midi.noteOn(channel: channel, note: n, velocity: velocity) }
+            if route < 0 { previewOutput = midi.previewOn(channel: channel, note: n, velocity: velocity) }
             else { rack.sendFromMain(route: route, 0x90 | ch, UInt8(n & 0x7F), UInt8(velocity & 0x7F)) }
         }
     }
@@ -224,7 +286,7 @@ extension SequencerEngine {
     func stopPreview() {
         let ch = UInt8((previewChannel - 1) & 0x0F)
         for n in previewNotes {
-            if previewRoute < 0 { midi.noteOff(channel: previewChannel, note: n) }
+            if previewRoute < 0 { midi.previewOff(channel: previewChannel, note: n, to: previewOutput) }
             else { rack.sendFromMain(route: previewRoute, epoch: previewEpoch, 0x80 | ch, UInt8(n & 0x7F), 0) }
         }
         previewNotes = []

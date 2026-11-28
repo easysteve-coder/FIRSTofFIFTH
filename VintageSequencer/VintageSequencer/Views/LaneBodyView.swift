@@ -58,6 +58,8 @@ struct LaneBodyView: View {
                 trackIndex:  trackIndex,
                 drawMode:    $ccLaneDrawMode
             )
+        case .midi:
+            MIDIRegionLaneView(track: track, accentColor: accentColor)
         }
     }
 }

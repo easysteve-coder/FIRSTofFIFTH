@@ -7,7 +7,7 @@ import Foundation
 
 private func makeEngine() -> (SequencerEngine, UndoManager) {
     let engine = SequencerEngine()
-    let um = UndoManager()
+    let um = DocumentUndoManager()
     um.groupsByEvent = false
     engine.undoManager = um
     return (engine, um)

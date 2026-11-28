@@ -14,7 +14,8 @@ import AppKit
 // FoF-Ausgabe, nicht die Position des Masters. Nach Stop bleibt die Endposition stehen.
 //
 // Nur die Positionsziffern laufen mit 30 Hz neu (TimelineView, nur bei laufendem Transport);
-// sie lesen Atomics, kein `@Published` der Engine.
+// sie lesen Atomics, kein `@Published` der Engine. Seit v1.20.10 als Textebenen am Anzeigetakt
+// des Fensters (`PositionReadoutLayer.swift`): eine TimelineView weckte jedes Bild das ganze Fenster.
 
 struct PositionDisplayView: View {
     let hostSync: HostSync
@@ -31,14 +32,10 @@ struct PositionDisplayView: View {
         HStack(alignment: .center, spacing: 10) {
             VStack(alignment: .leading, spacing: 4) {
                 Button { showsTime.toggle() } label: {
-                    TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !ts.isPlaying)) { _ in
-                        let st = hostSync.state(at: mach_absolute_time())
-                        HStack(alignment: .top, spacing: 10) {
-                            position(st)
-                            section(st)
-                        }
-                    }
-                    .contentShape(Rectangle())
+                    PositionReadoutHost(hostSync: hostSync, transport: ts, showsTime: showsTime, lang: lang)
+                        .frame(width: PositionReadoutView.contentSize.width,
+                               height: PositionReadoutView.contentSize.height)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.fullArea)
                 .help(tip(showsTime ? s.positionTimeHelp : s.positionBarsHelp))
@@ -66,77 +63,16 @@ struct PositionDisplayView: View {
         .background(GlassDisplayBackground())
     }
 
-    // MARK: Position
-
-    private func position(_ st: HostSync.State) -> some View {
-        // Takt, Taktbeginn und Taktart aus demselben Anker (Abschnitt, v1.18.23).
-        let meter = TimeSignature(numerator: st.numerator, denominator: st.denominator)
-        let f = showsTime ? timeFields(st.seconds) : barFields(st, meter)
-        let legend = (showsTime ? s.positionTimeLegend : s.positionBarsLegend)
-            .split(separator: " ").map(String.init)
-        return HStack(alignment: .top, spacing: 1) {
-            ForEach(f.indices, id: \.self) { i in
-                if i > 0 { Text(showsTime && i < 3 ? ":" : ".").font(Self.digits) }
-                VStack(spacing: 0) {
-                    Text(f[i]).font(Self.digits)
-                    Text(i < legend.count ? legend[i] : "")
-                        .font(.system(size: 7, design: .monospaced))
-                        .foregroundColor(VintageTheme.textSecondary)
-                }
-                .fixedSize()
-            }
-        }
-        .foregroundColor(VintageTheme.textAmber)
-        .monospacedDigit()
-    }
-
-    /// Laufendes Pattern und nächster Wechsel — aus demselben Anker wie die Position, nicht aus
-    /// Main-Zustand (Codex KT-04). Im Stillstand: das gewählte bzw. vorgemerkte Pattern.
-    private func section(_ st: HostSync.State) -> some View {
-        let running = st.moving && st.pattern >= 0
-        let current = running ? st.pattern : ts.currentPatternIndex
-        let next = running ? st.nextPattern : (ts.queuedPatternIndex ?? -1)
-        let bars = running ? TimingInfo.barsUntil(pulse: st.nextSwitchPulse, from: st.pulse,
-                                                  pulsesPerBar: st.pulsesPerBar) : nil
-        return VStack(alignment: .leading, spacing: 0) {
-            Text(name(current)).font(Self.digits)
-            if next >= 0, next != current || bars != nil {
-                Text("▸ " + name(next) + (bars.map { " · \($0)" } ?? ""))
-                    .font(.system(size: 9, weight: .semibold, design: .monospaced))
-            } else {
-                Text(s.positionPatternLegend)
-                    .font(.system(size: 7, design: .monospaced))
-                    .foregroundColor(VintageTheme.textSecondary)
-            }
-        }
-        .foregroundColor(VintageTheme.textAmber)
-        .fixedSize()
-        .help(s.positionPatternHelp)
-    }
-
-    private func name(_ i: Int) -> String { Pattern.slotNames.indices.contains(i) ? Pattern.slotNames[i] : "–" }
-
-    private static let digits = Font.system(size: 19, weight: .semibold, design: .monospaced)
-
-    private func barFields(_ st: HostSync.State, _ m: TimeSignature) -> [String] {
-        let p = TimingInfo.position(bar: st.bar, quartersIntoBar: st.beat - st.barStart, meter: m)
-        return [String(format: "%3d", p.bar), "\(p.beat)", "\(p.division)", String(format: "%3d", p.tick)]
-    }
-
-    private func timeFields(_ seconds: Double) -> [String] {
-        let c = TimingInfo.clock(seconds: seconds)
-        return ["\(c.h)", String(format: "%02d", c.m), String(format: "%02d", c.s), String(format: "%03d", c.ms)]
-    }
-
     // MARK: Taktart
 
-    /// Taktart des aktuellen Patterns (v1.18.24). Während der Wiedergabe wird eine Änderung am
-    /// laufenden Pattern vorgemerkt und gilt beim nächsten Start dieses Patterns (E2).
+    /// Taktart des aktuellen Patterns (v1.18.24). Ab v1.20.62 nur im Stillstand änderbar
+    /// (Entscheidung Stephan); während der Wiedergabe zeigt das Menü nur den Hinweis.
     private var meterKey: some View {
         let pending = ts.pendingTimeSignature
         let base = pending ?? ts.timeSignature
-        func set(_ m: TimeSignature) { engine.setTimeSignatureUndoable(m, actionName: s.undoTimeSignature) }
+        @discardableResult func set(_ m: TimeSignature) -> Bool { engine.setTimeSignatureUndoable(m, actionName: s.undoTimeSignature) }
         return MenuKey(menu: {
+            guard engine.canChangeMeter else { return .of([.note(s.meterStopFirst)]) }
             var items: [NSMenuItem] = TimeSignature.choices.map { m in
                 ClosureMenuItem(title: m.label,
                                 checked: m.numerator == base.numerator && m.denominator == base.denominator) { set(m) }
@@ -172,7 +108,7 @@ struct PositionDisplayView: View {
         }
         .fixedSize()
         .popover(isPresented: $showGrouping, arrowEdge: .bottom) {
-            GroupingPopover(meter: base, s: s) { g in var m = base; m.grouping = g; set(m) }
+            GroupingPopover(meter: base, s: s) { g in var m = base; m.grouping = g; return set(m) }
         }
         .help(tip(pending.map { s.timeSignaturePending(ts.timeSignature, $0) }
                   ?? s.timeSignatureHelp + " — " + s.meterBeatUnit(ts.timeSignature)))
@@ -188,9 +124,10 @@ struct PositionDisplayView: View {
 private struct GroupingPopover: View {
     let meter: TimeSignature
     let s: Str
-    let apply: ([Int]) -> Void
+    let apply: ([Int]) -> Bool
     @State private var text = ""
     @State private var invalid = false
+    @State private var refused = false
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -201,9 +138,9 @@ private struct GroupingPopover: View {
                 .font(.system(size: 13, design: .monospaced))
                 .frame(width: 160)
                 .onSubmit(commit)
-            Text(invalid ? s.groupingInvalid(meter.numerator) : s.groupingHint(meter.numerator))
+            Text(refused ? s.meterStopFirst : invalid ? s.groupingInvalid(meter.numerator) : s.groupingHint(meter.numerator))
                 .font(VintageTheme.monoSmall)
-                .foregroundColor(invalid ? .red : VintageTheme.textSecondary)
+                .foregroundColor(invalid || refused ? .red : VintageTheme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(width: 200, alignment: .leading)
             HStack {
@@ -217,8 +154,10 @@ private struct GroupingPopover: View {
 
     private func commit() {
         guard let g = TimeSignature.parseGrouping(text),
-              TimeSignature.isValidGrouping(g, numerator: meter.numerator) else { invalid = true; return }
-        apply(g)
+              TimeSignature.isValidGrouping(g, numerator: meter.numerator) else { invalid = true; refused = false; return }
+        invalid = false
+        // Abgelehnt (Wiedergabe läuft): Text bleibt stehen, Hinweis im Feld (R18-03).
+        guard apply(g) else { refused = true; return }
         dismiss()
     }
 }

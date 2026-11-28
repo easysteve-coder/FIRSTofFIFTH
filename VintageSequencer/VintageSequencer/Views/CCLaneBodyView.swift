@@ -16,9 +16,8 @@ import AppKit
 //     stabiler rechter Griff für Ratio- und Step-Length-Anpassung.
 //   - `StepBeatLinesView` als Hintergrund — dieselben Beat-Linien wie Step-Lane
 //     machen Raster, Ratio und Step-Count visuell erfahrbar.
-//   - Playback-Highlight ist pro Zelle als LED oberhalb des Knobs realisiert
-//     (amberBright + Glow, identisches Muster zu `StepButtonView`).
-//     Kein springendes Overlay-Rechteck mehr.
+//   - Playback-Highlight als LED oberhalb des Knobs (amberBright + Glow); ab v1.20.15
+//     zeichnet `CCKnobRowCanvas` die Reihe, nur die LED des laufenden Steps folgt dem Playhead.
 //
 // Unverändert aus Slice 1:
 //   - Kein Rubber-Band / kein Pitch-Drag / kein Step-Swap (CC-Lanes senden keine Notes).
@@ -31,15 +30,31 @@ struct CCLaneBodyView: View {
     var trackIndex:  Int
     @Binding var drawMode: Bool
 
-    @EnvironmentObject private var engine:          SequencerEngine
+    // Nur Aktionsziel, nicht beobachtet (EngineEnvironment.swift, v1.20.8).
+    @Environment(\.sequencerEngine) private var engineRef
+    private var engine: SequencerEngine {
+        guard let engineRef else { fatalError("\\.sequencerEngine fehlt in der Umgebung (MainView setzt sie)") }
+        return engineRef
+    }
+    @Environment(\.projectMeter) private var projectMeter
     @EnvironmentObject private var stepWidthState:  StepWidthState
     // v1.12.20: Playhead und Scroll werden nur in Blatt-Views beobachtet (LaneLeafViews.swift).
-    @Environment(\.undoManager) private var undoManager
+    @Environment(\.documentUndo) private var undoManager
     @AppStorage("appLanguage") private var lang:        String = "en"
     @AppStorage("showCCCurve") private var showCCCurve: Bool   = true
     private var s: Str { Str(lang) }
+    /// Einzelne Elemente für VoiceOver nur, wenn es läuft (Codex R15-04, `LaneAccessibility.swift`).
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.laneAccessibilityForced) private var a11yForced
     private let writer = ModelWriter()
 
+    /// Sichtbarer Knopf-Ausschnitt (v1.20.15, wie die Step-Lane); nil = ungemessen → alle.
+    @State private var stepWindow: Range<Int>?
+    /// Laufendes Drehen eines Knopfs (v1.20.15, zentral statt je Knopf); index −1 = Druck daneben.
+    /// `start` kennzeichnet die Geste (ein neuer Startpunkt = neuer Druck, auch wenn der alte nie
+    /// endete); `clicks` = Klickzahl des Systems beim Drücken (Doppelklick, Codex R15-02).
+    private struct KnobDrag { var start: CGPoint; var index: Int; var startValue: Double; var clicks: Int }
+    @State private var knobDrag: KnobDrag?
     @State private var drawSnapshot: [Int]? = nil
     @State private var lastDrawLoc:  CGPoint? = nil
 
@@ -80,7 +95,7 @@ struct CCLaneBodyView: View {
                     Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)
 
                     // ── Beat-Linien (lane-neutral, identisch zur Step-Lane) ──
-                    StepBeatLinesView(stepWidthSize: stepWidthState.size, meter: engine.timeSignature)
+                    StepBeatLinesView(stepWidthSize: stepWidthState.size, meter: projectMeter)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .laneScrollShift()
                         .allowsHitTesting(false)
@@ -88,6 +103,8 @@ struct CCLaneBodyView: View {
                     // ── Knob-Reihe + LEDs + CornerHandles (gescrollt) ───────
                     knobRow
                         .laneScrollShift()
+                        .background(StepWindowReader(viewport: geo.size.width, count: track.lane.stepCount,
+                                                     slot: slot, window: $stepWindow))
 
                     // ── CC-Kurve (gescrollt, nicht hittestbar) ──────────────
                     if showCCCurve {
@@ -135,16 +152,32 @@ struct CCLaneBodyView: View {
                 .frame(width: StretchHandleView.width)
                 .frame(height: rowHeight)
         }
-        // G01-R1: Topologie dieser Lane (Stepzahl, Ratio) — die Ausdehnung folgt exakt aus WIDTH + Topologie.
-        .preference(key: LaneShapesKey.self, value: [LaneShape(track: track.data)])
+        // Topologie aus dem Modell (v1.20.10, `SequencerEngine.modelLaneShapes`).
     }
 
     // MARK: - Knob row (inkl. zellbasierter LED und Corner-Handles)
 
+    private var slot: CGFloat {
+        StepWindow.slot(num: track.lane.stepLengthNumerator, den: track.lane.stepLengthDenominator,
+                        stepWidthSize: stepWidthState.size)
+    }
+
     private var knobRow: some View {
         HStack(spacing: VintageTheme.stepSpacing) {
-            ForEach(0..<track.lane.stepCount, id: \.self) { i in
-                knobCell(index: i)
+            // Nur der sichtbare Ausschnitt (v1.20.15); Platzhalter halten die Breite.
+            let n = track.lane.stepCount
+            let slot = self.slot
+            let win = (stepWindow ?? 0..<n).clamped(to: 0..<n)
+            if win.lowerBound > 0 {
+                Color.clear.frame(width: max(0, StepWindow.x(win.lowerBound, slot: slot) - VintageTheme.stepSpacing),
+                                  height: 1)
+            }
+            if !win.isEmpty {
+                knobCanvas(win: win, slot: slot)
+            }
+            if win.upperBound < n {
+                Color.clear.frame(width: max(0, StepWindow.x(n, slot: slot) - StepWindow.x(win.upperBound, slot: slot)
+                                             - VintageTheme.stepSpacing), height: 1)
             }
 
             // CornerHandles im Content-Fluss — wandern mit Scroll und Step-Count.
@@ -163,48 +196,81 @@ struct CCLaneBodyView: View {
         #endif
     }
 
+    /// Sichtbare Knöpfe als eine Zeichnung (`CCKnobRowCanvas`); LED des laufenden Steps darüber,
+    /// eine Geste für Drehen und Doppelklick.
     @ViewBuilder
-    private func knobCell(index i: Int) -> some View {
-        let binding = Binding<Double>(
-            get: { Double(track.lane.ccValues[safe: i] ?? 0) },
-            set: { v in
-                let old = track.lane.ccValues[safe: i] ?? 0
-                let new = max(0, min(127, Int(v)))
-                guard new != old else { return }
-                writer.apply(.setCCLaneValue(trackID: track.id,
-                                              index: i,
-                                              old: old,
-                                              new: new),
-                             to: track.data,
-                             undoManager: nil)
-            }
-        )
-
-        VStack(spacing: 3) {
-            // LED-Farben/Glow identisch zu StepButtonView; nur die LED folgt dem Playhead.
-            PlayheadGate(trackIndex: trackIndex, stepIndex: i) { isCurrent in
-                let ledColor: Color = isCurrent
-                    ? VintageTheme.amberBright
-                    : VintageTheme.amberDim.opacity(0.4)
-                Circle()
-                    .fill(ledColor)
-                    .frame(width: 7, height: 7)
-                    .shadow(color: ledColor.opacity(isCurrent ? 1.0 : 0), radius: isCurrent ? 8 : 4)
-            }
-
-            KnobView(
-                label: "\(i + 1)",
-                value: binding,
-                range: 0...127,
-                size:  knobSize,
-                accentColor: accentColor
-            )
+    private func knobCanvas(win: Range<Int>, slot: CGFloat) -> some View {
+        let originX = StepWindow.x(win.lowerBound, slot: slot)
+        let layout = CCKnobLayout(knobSize: knobSize, height: rowHeight - 10)
+        let num = track.lane.stepLengthNumerator, den = track.lane.stepLengthDenominator
+        let size = stepWidthState.size
+        let cells: [CCKnobCell] = win.map { i in
+            CCKnobCell(x: StepWindow.x(i, slot: slot) - originX,
+                       width: VintageTheme.distributedStepWidth(index: i, num: num, den: den, stepWidthSize: size),
+                       value: track.lane.ccValues[safe: i] ?? 0, label: "\(i + 1)")
         }
-        .frame(width: VintageTheme.distributedStepWidth(
-            index: i,
-            num:   track.lane.stepLengthNumerator,
-            den:   track.lane.stepLengthDenominator,
-            stepWidthSize: stepWidthState.size))
+        CCKnobRowCanvas(cells: cells, layout: layout, accent: accentColor,
+                        dragging: knobDrag.flatMap { $0.index >= 0 ? $0.index : nil }, firstIndex: win.lowerBound)
+            .equatable()
+            .frame(width: max(0, StepWindow.x(win.upperBound, slot: slot) - originX - VintageTheme.stepSpacing),
+                   height: layout.height)
+            .overlay(alignment: .topLeading) {
+                if voiceOver || a11yForced {
+                    // Wert in Achterschritten (sonst 127 Tastendrücke); Standardaktion = Mitte wie Doppelklick.
+                    LaneA11yElements(
+                        items: LaneA11yItem.knobs(cells, first: win.lowerBound, s: s),
+                        height: layout.height,
+                        activate: { setKnob($0, 63) },
+                        adjust: { i, d in setKnob(i, (track.lane.ccValues[safe: i] ?? 0) + d * 8) })
+                }
+            }
+            .overlay {
+                // Nur die LED des laufenden Steps folgt dem Playhead.
+                PlayheadReader(trackID: track.id) { hit in
+                    if let step = hit?.step, win.contains(step), let c = cells[safe: step - win.lowerBound] {
+                        Canvas { ctx, _ in
+                            CCKnobRowCanvas.drawLED(in: &ctx, center: CGPoint(x: c.x + c.width / 2, y: layout.ledCenterY),
+                                                    current: true)
+                        }
+                    }
+                }
+                .allowsHitTesting(false)
+            }
+            .contentShape(Rectangle())
+            .onDisappear { knobDrag = nil }
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { g in
+                        if knobDrag?.start != g.startLocation {
+                            let hit = zip(win, cells).first { layout.hitsKnob(g.startLocation, centerX: $1.x + $1.width / 2) }
+                            knobDrag = KnobDrag(start: g.startLocation, index: hit?.0 ?? -1,
+                                                startValue: Double(hit?.1.value ?? 0),
+                                                clicks: NSApp.currentEvent?.clickCount ?? 1)
+                        }
+                        guard let d = knobDrag, d.index >= 0 else { return }
+                        // Wie `KnobView`: 140 pt Weg = ganzer Bereich.
+                        let v = (d.startValue + (d.start.y - g.location.y) / 140 * 127).clamped(to: 0...127)
+                        setKnob(d.index, Int(v))
+                    }
+                    .onEnded { g in
+                        defer { knobDrag = nil }
+                        guard let d = knobDrag, d.index >= 0 else { return }
+                        // Doppelklick (Klickzahl des Systems beim zweiten Drücken), ohne Drehen:
+                        // Bereichsmitte wie `KnobView` (Int(63,5) = 63).
+                        if d.clicks >= 2, abs(g.translation.height) < 2, abs(g.translation.width) < 2 {
+                            setKnob(d.index, Int((0.0 + 127.0) / 2))
+                        }
+                    }
+            )
+    }
+
+    /// Knopfwert schreiben (live, ohne Undo — wie bisher `KnobView` in der CC-Lane).
+    private func setKnob(_ i: Int, _ value: Int) {
+        let old = track.lane.ccValues[safe: i] ?? 0
+        let new = max(0, min(127, value))
+        guard new != old else { return }
+        writer.apply(.setCCLaneValue(trackID: track.id, index: i, old: old, new: new),
+                     to: track.data, undoManager: nil)
     }
 
     // MARK: - CC Curve

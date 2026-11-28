@@ -18,7 +18,7 @@ import Combine
 
     @Test func customColorWinsAndUndoes() {
         let td = TrackData(name: "T", stepCount: 16, midiChannel: 1, colorIndex: 2)
-        let um = UndoManager(); um.groupsByEvent = false
+        let um = DocumentUndoManager(); um.groupsByEvent = false
         um.beginUndoGrouping()
         ModelWriter().apply(.setTrackColor(trackID: td.id, oldIndex: 2, oldCustom: nil, newIndex: 2, newCustom: "#336699"),
                             to: td, undoManager: um)

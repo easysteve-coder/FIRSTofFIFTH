@@ -28,10 +28,16 @@ struct CornerHandlesView: View {
     var stepWidthSize:   CGFloat
     var stepDisplaySize: CGFloat
 
-    @EnvironmentObject private var engine: SequencerEngine
+    // Nur Aktionsziel, nicht beobachtet (EngineEnvironment.swift, v1.20.8).
+    @Environment(\.sequencerEngine) private var engineRef
+    private var engine: SequencerEngine {
+        guard let engineRef else { fatalError("\\.sequencerEngine fehlt in der Umgebung (MainView setzt sie)") }
+        return engineRef
+    }
+    @Environment(\.projectMeter) private var projectMeter
     /// Nur Aufrufe, keine Darstellung → einfache Referenz statt Beobachtung.
     private var interactionController: InteractionController { engine.interactionController }
-    @Environment(\.undoManager) private var undoManager
+    @Environment(\.documentUndo) private var undoManager
     @AppStorage("appLanguage") private var lang: String = "en"
     private var s: Str { Str(lang) }
 
@@ -40,7 +46,7 @@ struct CornerHandlesView: View {
     @State private var isDraggingLength = false
 
     private var currentRatioIndex: Int {
-        let options = track.lane.ratioOptions(engine.timeSignature)
+        let options = track.lane.ratioOptions(projectMeter)
         // Nächstliegender Wert (v1.18.31: eigene Brüche stehen nicht in der Liste).
         let v = track.lane.stepSixteenths
         return options.indices.min(by: {
@@ -116,7 +122,7 @@ struct CornerHandlesView: View {
                         track:          track.data,
                         contentUnit:    contentUnit,
                         baseRatioIndex: currentRatioIndex,
-                        ratios:         track.lane.ratioOptions(engine.timeSignature)
+                        ratios:         track.lane.ratioOptions(projectMeter)
                     )
                 },
                 onDrag: { totalX in
@@ -135,7 +141,7 @@ struct CornerHandlesView: View {
             )
             .overlay(alignment: .bottomTrailing) {
                 if isDraggingLength && track.lane.isLongStep {
-                    Text(s.laneLength(track.lane, meter: engine.timeSignature))
+                    Text(s.laneLength(track.lane, meter: projectMeter))
                         .font(.system(size: 12, weight: .bold, design: .monospaced))
                         .foregroundColor(.black)
                         .padding(.horizontal, 5)

@@ -64,7 +64,7 @@ private final class NoteLog: @unchecked Sendable {
 
     @MainActor @Test func engineRoundTripAndPadConversionWithUndo() throws {
         let engine = SequencerEngine()
-        let um = UndoManager(); engine.undoManager = um
+        let um = DocumentUndoManager(); engine.undoManager = um
         let pad = engine.patterns[0].tracks[0].lane
         pad.stepLengthNumerator = 32; pad.stepLengthDenominator = 1  // 2 Takte
         let other = engine.patterns[1].tracks[0].lane
@@ -90,19 +90,19 @@ private final class NoteLog: @unchecked Sendable {
     /// Seit v1.18.24 (E2): während der Wiedergabe für das laufende Pattern vorgemerkt, beim Stop
     /// übernommen (mit Undo).
     @MainActor @Test func pendingWhilePlayingAppliesOnStop() {
+        // Ab v1.20.62 (Entscheidung Stephan): Taktart nur im Stillstand — im Lauf keine Wirkung.
         let engine = SequencerEngine()
-        let um = UndoManager(); engine.undoManager = um
+        let um = DocumentUndoManager(); engine.undoManager = um
         engine.setClockMode(.external)
         engine.play()
         let five = TimeSignature(numerator: 5, denominator: 4)
         engine.setTimeSignatureUndoable(five, actionName: "T")
         #expect(engine.timeSignature == .common && engine.patterns[0].timeSignature == .common)
-        #expect(engine.transportState.pendingTimeSignature == five)
-        engine.stop()
-        #expect(engine.patterns[0].timeSignature == five && engine.timeSignature == five)
         #expect(engine.transportState.pendingTimeSignature == nil)
-        um.undo()
+        engine.stop()
         #expect(engine.patterns[0].timeSignature == .common)
+        engine.setTimeSignatureUndoable(five, actionName: "T")
+        #expect(engine.patterns[0].timeSignature == five && engine.timeSignature == five)
     }
 
     /// Song in 7/8: der Wechsel fällt auf Puls 84, der Taktanker zählt dort Takt 1.

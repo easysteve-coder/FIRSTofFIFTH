@@ -42,12 +42,13 @@ final class ClockSource {
 
     // MARK: - Öffentliche API
 
-    /// Wird einmal pro 24-PPQ-Tick vom Clock-Thread aufgerufen, mit dem geplanten
-    /// Zeitpunkt des Ticks als CoreMIDI-Zeitstempel (liegt in der Zukunft).
+    /// Wird einmal pro 24-PPQ-Tick vom Clock-Thread aufgerufen, mit dem Aktivierungstoken des
+    /// Laufs (`start(token:)`, unverändert durchgereicht — v1.20.0, Transportbesitz) und dem
+    /// geplanten Zeitpunkt des Ticks als CoreMIDI-Zeitstempel (liegt in der Zukunft).
     ///
     /// Vor `start()` setzen; während `isRunning` nicht ändern.
     /// RT-Pflicht der Implementierung: kein Heap, kein blockierender Lock, kein Logging.
-    var onTick: ((MIDITimeStamp) -> Void)? {
+    var onTick: ((UInt32, MIDITimeStamp) -> Void)? {
         get { state.onTick }
         set {
             assert(!isRunning, "[ClockSource] onTick während isRunning gesetzt")
@@ -79,9 +80,17 @@ final class ClockSource {
         /// seine Generation aktuell ist.
         let generation = ManagedAtomic<Int>(0)
         let running    = ManagedAtomic<Bool>(false)
-        var onTick: ((MIDITimeStamp) -> Void)?
+        var onTick: ((UInt32, MIDITimeStamp) -> Void)?
         /// Größte beobachtete Verspätung beim Aufwachen (mach-Einheiten) — Diagnose.
         let maxWakeLateness = ManagedAtomic<UInt64>(0)
+        /// Neuverankerungen des Rasters (Diagnose R5-03).
+        let reanchors = ManagedAtomic<Int>(0)
+    }
+
+    /// Diagnose: Neuverankerungen und größte Weckverspätung (ms) seit dem Start.
+    var reanchorCount: Int { state.reanchors.load(ordering: .relaxed) }
+    var maxWakeLatenessMs: Double {
+        Double(state.maxWakeLateness.load(ordering: .relaxed)) / ClockSource.nsToMach / 1_000_000
     }
 
     private let state = State()
@@ -95,13 +104,15 @@ final class ClockSource {
 
     // MARK: - Start / Stop (Main-Thread)
 
-    func start() {
+    /// Startet einen Lauf mit dem Aktivierungstoken des Transports. Die eigene Generation beendet
+    /// nur alte Threads; welche Ticks gelten, entscheidet der Empfänger über das Token.
+    func start(token: UInt32) {
         guard !isRunning else { return }
         state.running.store(true, ordering: .releasing)
         state.maxWakeLateness.store(0, ordering: .relaxed)
         let generation = state.generation.wrappingIncrementThenLoad(ordering: .acquiringAndReleasing)
         let state = self.state
-        let thread = Thread { ClockSource.run(state: state, generation: generation) }
+        let thread = Thread { ClockSource.run(state: state, generation: generation, token: token) }
         thread.name = "com.vintageseq.clock"
         thread.qualityOfService = .userInteractive   // Rückfall, falls die RT-Policy abgelehnt wird
         thread.start()
@@ -145,7 +156,7 @@ final class ClockSource {
         }
     }
 
-    private static func run(state: State, generation: Int) {
+    private static func run(state: State, generation: Int, token: UInt32) {
         requestRealtime(periodMach: tickIntervalMach(state))
         func margin() -> Double {
             (emitMarginNs + Double(bitPattern: state.extraLeadBits.load(ordering: .relaxed))) * nsToMach
@@ -176,8 +187,9 @@ final class ClockSource {
             } else if now - emitAt > 2 * interval {
                 // Weit zurück (Rechner/Prozess war angehalten): neu verankern statt nachholen.
                 tickTime = now + interval + margin
+                state.reanchors.wrappingIncrement(ordering: .relaxed)
             }
-            onTick?(MIDITimeStamp(tickTime.rounded()))
+            onTick?(token, MIDITimeStamp(tickTime.rounded()))
             tickTime += interval
         }
     }

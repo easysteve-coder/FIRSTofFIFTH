@@ -18,6 +18,8 @@ final class AudioLoopDisplay: ObservableObject {
         var hasMaterial = false
         var canUndo = false
         var rateMismatch = false
+        /// Tempo außerhalb des Dehnbereichs (½…2×): Loop schweigt (v1.20.35).
+        var tempoOutOfRange = false
         /// Der Kern gibt gerade Material wieder (Wiedergabeort ≥ 0).
         var playing = false
         /// Eingang wird für diesen Kanal gebraucht (Mithören, scharf, Aufnahme).
@@ -53,6 +55,21 @@ final class AudioLoopDisplay: ObservableObject {
     fileprivate var waveVersion = -1
     fileprivate var waveAt: TimeInterval = 0
 
+    /// Abschnitte der Wellenform (v1.20.28): so viele wie die Anzeige Bildpunkte breit ist,
+    /// statt fest 400 (auf dem 5K-iMac grob). Setzt die Ansicht bei Größenänderung.
+    private(set) var wantedBuckets = 400
+    static let bucketRange = 100...4096
+    /// Vom Rack gesetzt: Anzeigen neu abgleichen (auch wenn gerade nichts läuft).
+    var requestRefresh: (() -> Void)?
+
+    func setWantedBuckets(_ n: Int) {
+        let c = min(Self.bucketRange.upperBound, max(Self.bucketRange.lowerBound, n))
+        guard c != wantedBuckets else { return }
+        wantedBuckets = c
+        waveVersion = -1                     // neu rechnen
+        requestRefresh?()
+    }
+
     init(channelID: UUID, core: AudioLoopCore, settings: AudioLoopSettings) {
         self.channelID = channelID
         self.core = core
@@ -72,7 +89,7 @@ extension AudioLoopDisplay {
     func _refresh(frames: Int, inputActive: Bool, waveform: () -> [WaveBucket]) -> Bool {
         let c = core
         let s = Status(state: c.state, requested: c.isRecordRequested, hasMaterial: c.hasMaterial,
-                       canUndo: c.canUndo, rateMismatch: c.rateMismatch, playing: c.playFrame >= 0,
+                       canUndo: c.canUndo, rateMismatch: c.rateMismatch, tempoOutOfRange: c.tempoOutOfRange, playing: c.playFrame >= 0,
                        inputActive: inputActive, frames: frames)
         if s != status { status = s }
         let version = c.materialVersion

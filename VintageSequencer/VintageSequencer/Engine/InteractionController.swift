@@ -156,6 +156,8 @@ final class InteractionController: ObservableObject {
             break
         case .cc:
             preconditionFailure("step-lane-only session opened on cc lane")
+        case .midi:
+            preconditionFailure("step-lane-only session opened on midi lane")
         }
     }
 

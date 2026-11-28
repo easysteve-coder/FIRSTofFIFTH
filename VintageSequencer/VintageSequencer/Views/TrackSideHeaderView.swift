@@ -23,6 +23,8 @@ struct TrackSideHeaderView: View {
     var onClear:      (() -> Void)?
     var onDelete:     (() -> Void)?
     var headerContextMenu: () -> AnyView
+    @Environment(\.sequencerEngine) private var engineRef
+    private var recordState: MIDIRecordState { engineRef?.midiRecorder.state ?? MIDIRecordState() }
 
     var body: some View {
         switch track.lane.kind {
@@ -50,6 +52,12 @@ struct TrackSideHeaderView: View {
             )
             .contentShape(Rectangle())
             .contextMenu { headerContextMenu() }
+
+        case .midi:
+            MIDITrackHeaderView(track: track, record: recordState, accentColor: accentColor, onDelete: onDelete)
+                .frame(height: stepRowHeight)
+                .contentShape(Rectangle())
+                .contextMenu { headerContextMenu() }
         }
     }
 }

@@ -1,11 +1,1059 @@
 # FIRSTofFIFTH — Engineering
 
-Stand: v1.18.38 (15. November 2026). Aktuelle Verträge stehen oben, je Abschnitt mit der
+Stand: v1.20.138 (28. November 2026). Aktuelle Verträge stehen oben, je Abschnitt mit der
 Version, ab der sie gelten; ältere Abschnitte sind historische Nachweise ihrer Version.
 Prinzip: evolutionär, kein Big Bang. Für neue Echtzeitpfade gilt keine pauschale Freigabe aus
 früheren Läufen — jeder Pfad braucht seinen eigenen Nachweis (Test bzw. Messung).
 
 ---
+
+## Eingangsgrenzen und Anzeigezeit (ab v1.20.94–97, Codex R28-01/02, Nachprüfungen 28b–28d)
+
+- **Anzeigezeit aus Ereigniszeiten.** Die Verzögerung, nach der Main die gespielten Noten einer
+  Spur wieder löscht (`EngineEvent.offDelayMs`), entsteht im Tick als
+  `HostTime.displayDelayMs(from: basis, to: offTime)`: ganzzahlige Differenz der Hostzeiten,
+  Umrechnung über das sättigende `machToNanos`, 0 wenn das Off vor der Basis liegt, höchstens
+  `UInt16.max`. Basis ist `exactStepTime` (Step) bzw. `outTime` (MIDI). Keine Umwandlung
+  vorzeichenbehafteter Sekunden in vorzeichenlose Ganzzahlen im Tick-Pfad.
+- **Zahlenraum von `HostTime`.** `shifted` begrenzt auf ±`maxShiftSeconds` (10^6 s), lässt nicht
+  endliche Werte unverändert und sättigt bei 0 bzw. `UInt64.max`; `machToNanos` und
+  `nanosToMachTime` rechnen über `scaled` exakt mit 128-Bit-Zwischenprodukt und sättigen erst
+  am Ergebnis (ab v1.20.96; vorher `Double` bzw. Teilen vor dem Multiplizieren).
+- **Tempo und Swing am Projekteingang.** `PresetManager.validTempo`: 20…300 BPM (wie `setBPM`),
+  Swing in der gespeicherten Einheit `PresetManager.swingRange` 50…75 (der Regler zeigt
+  0…100 % = 50 + Anzeige/4, der KI-Eingang rechnet ebenso), nicht endlich → 120 bzw. 50. Vorher
+  ließ BPM 0 aus einer Datei die Pulsdauer unendlich werden.
+- **Längenvertrag** (`TrackData.isValidLength`/`normalizedLength`, gemeinsam für Bedienung, KI,
+  Datei): mindestens ein Puls (6 · Zähler ≥ Nenner), höchstens `maxLongSixteenths` Sechzehntel,
+  Nenner 1…`LaneData.maxLengthDenominator` (2^20). Gültige Brüche bleiben exakt, auch ungekürzt
+  (z. B. 112/97 aus „7/97“, 160016/10007 aus dem bis v1.20.93 tippbaren „10001/10007“); nur
+  Werte außerhalb werden gekürzt, dann auf den größten Nenner gerundet; was danach kürzer als ein
+  Puls ist, wird genau 1/6 Sechzehntel (ein Puls, unabhängig vom gespeicherten Nenner). Das freie Notenwertfeld (`parseFraction`) nimmt höchstens vier Ziffern je Teil und
+  prüft vor jeder Multiplikation.
+- **Wertgrenzen am Eingang.** `LaneData.init(from:)` endet mit `clampToValidRanges()`; eine
+  dekodierte Lane ist damit in Grenzen, gleich über welchen Weg sie kommt. MIDI: Lage/Länge von
+  Region und Note ≤ `MIDITime.maxLoopTicks`, Region ≥ ein Sechzehntel. `replaceProject` klemmt
+  zusätzlich vor `patterns = …` (der erste Snapshot entsteht in `pendingMetersReset`).
+- **Mengen werden nie still gekürzt.** Höchstens `maxRegionsPerLane` (1024 = alles, was „Schleife
+  füllen“ über 64 Takte erzeugt) Regionen je Spur und `maxNotesPerRegion` (16384) Noten je Region.
+  Eine Datei darüber wird beim Dekodieren abgelehnt — das offene Projekt bleibt. `.setRegions`
+  schreibt eine Überfüllung nicht. Jede Geste der Regionsspur und der Piano Roll prüft vorher
+  (`MIDIRegion.fitsLimits`); Auswahl, Kopie, Drag-Basis und Vorschau folgen nur einem
+  angenommenen Schritt; Hinweis „MIDI-Spur voll“ höchstens alle 2 s. „Schleife füllen“ fügt
+  bewusst bis zur Grenze ein und meldet dann (vorhandenes Material bleibt); ohne eine einzige
+  Ergänzung ruft es den Schreibweg nicht auf (kein Undo-Schritt, keine Änderungsmarke). Die Aufnahme verwirft
+  Noten über der Grenze (`MIDIRecordFull`), auch gehaltene am Take-Ende, und meldet das einmal je
+  Take. Abgelehnte Dateien nennen den Grund samt Grenze (`PresetManager.describe` gibt bei
+  `dataCorrupted` die Beschreibung mit); Pattern-Kopieren/Einfügen leert bei einem Fehler die
+  Ablage bzw. zeigt den Grund statt still den alten Stand zu behalten.
+- **Spurzähler** `Pattern.nextTrackOrdinal` ≤ `Pattern.maxTrackOrdinal` (999.999), auch aus
+  Spurnamen alter Dateien; ausgeschöpft gilt die kleinste freie Nummer
+  (`Pattern.ordinalForNewTrack`), für die Spur wie für den Mixer-Kanal einer Audio-Loop-Spur.
+- Neue Eingangswege für Lanes dekodieren über `LaneData` oder klemmen und prüfen selbst, bevor
+  das Modell sie zeigt. `freshCopy` klemmt Regionen (`MIDIRegion.clamped`); der Recorder schreibt
+  nur über den Aufnahmevertrag (unten, v1.20.102). Automatische Namen neuer Audio-Loop-Zeilen sind
+  über Rack und alle Patterns eindeutig (R28e-01). Offen als eigenes
+  Gate (R28-05): Mengengrenzen sind kein Budget je Puls für Tick und Decoder.
+
+## MIDI-Aufnahme: Pulseinträge, veröffentlichter Fortschritt, Grenzen, Schreibautorität (ab v1.20.102/105, Codex R28-03/04, R28b-05, R28f, R28g, R28h, R28i, R28j)
+
+- **Tick als Quelle der Zeit:** Solange eine Spur scharf ist, schreibt der Tick je Puls genau einen
+  `MIDIPulseRecord` in `MIDIRecordLink.records` (SPSC, 4096): laufende Nummer `seq` (je Versuch,
+  auch verworfene), Schlüssel, Sitzung, Aktivierung, Transportzeit, Klangzeit der Spur, Pulsdauer,
+  Lage, Schleifenlänge — oder „spielt nicht“; am Songende ein Schlusseintrag auf T. Erkennung über
+  die volle Track-UUID (`TrackSnapshot.recordHi/Lo`). Je Tick zusätzlich `tickStarted` (vor dem
+  Lesen des Schlüssels) und `tickDone` (nach allen Einträgen, im `defer`). Kein Heap, kein Lock.
+- **Veröffentlichter Fortschritt statt Uhr (v1.20.104, R28i-01):** Ein Eingang wird erst
+  eingeordnet, wenn der nächste Pulseintrag da ist; der Zeitraum eines Pulses reicht bis zur
+  Klangzeit des nächsten (tatsächlicher Abstand, R28i-05; zu einem nicht zusammenhängenden
+  Folgepuls höchstens Nenndauer). Ohne nächsten Puls nur an fester Kante mit Nenndauer: Transport
+  ruht (`stopped`/`armed`) und alle Sitzungen mit Pulsen sind abgeschlossen; Schlüssel
+  zurückgezogen und ein danach begonnener Tick beendet; 500 ms ohne Tick nach dem Ausschalten
+  (ausbleibende externe Clock). `tickDone` wird vor dem Abholen gelesen (v1.20.105, R28j-04): die
+  belegten Ticks haben ihre Pulse dann schon veröffentlicht. Die Kante eines abgeschlossenen
+  Schlüssels arbeitet nur Eingänge der Generationen abgeschlossener Schlüssel ab; Eingänge einer neu
+  scharf geschalteten Spur warten auf deren Pulse (R28j-01). Die Uhr gilt nur für Tasten (Empfangszeit ≈ Veröffentlichung): ein
+  Puls wird angewandt, wenn seine Klangzeit 30 ms zurückliegt. Nummernlücke oder rückläufige
+  Klangzeit: Lauf endet am letzten Puls davor, „unvollständig“ (R28i-04). Spät eintreffendes Off
+  zählt noch bis zum Abschluss seines Laufs, später Anschlag in aufgenommener Zeit: „unvollständig“.
+- **Lauf:** ununterbrochene Pulse derselben Sitzung, Aktivierung und Schleifenlänge (R28i-06);
+  beginnt an der Klangzeit seines ersten Pulses (Spurversatz, R28i-07); hält nur den letzten Puls,
+  dessen fortlaufende Nummer und die Klangzeit des Folgepulses.
+- **Beginn:** Aufnahme ab dem hörbaren Beginn der Spur (Stephan). Anschläge bis 2 s vor dem ersten
+  Puls einer neuen Sitzung melden „vor dem hörbaren Beginn“.
+- **Grenzen:** Stopp je Sitzung (Abschluss erst nach `transportDidStop`), Empfangsgrenze je
+  Schlüssel beim Ausschalten (`closedAt`). Gehaltene Tasten je Lauf; Off zum jüngsten Anschlag.
+  Abgeholt wird, bis Eingänge, Pulse, Läufe und Takes erledigt sind (R28i-02).
+- **Takes:** beim Öffnen des Laufs angelegt (Reihenfolge reserviert); je Lane schreibt nur der
+  älteste offene; ein Abschluss je Durchgang; höchstens 64 offen. Schreibautorität `regionsOwner`.
+- **Projekt-Undo/Redo** (`prepareDocumentUndo`): Geste auf einer MIDI-Lane → unterbleibt. Stopp
+  unterwegs — Transportwert `stopping` (auch externer vor `reconcileTransport`, R28i-03) oder
+  Stoppgrenze ohne Abschluss — → unterbleibt mit Hinweis. Sonst Undo-Schnitt als ausdrückliche
+  Ausnahme: alles Veröffentlichte einordnen (letzter Puls mit Nenndauer), bei „jetzt“ schneiden,
+  eintragen, Aufnahme läuft in neuem Lauf weiter.
+- **Aufräumen:** Schlüssel nach ihrer festen Kante, Sitzungen nach Abschluss im Ruhezustand —
+  Stoppeinträge erst, wenn keine Pulse der Sitzung mehr warten (R28j-02); Pulse nach dem Stopp
+  öffnen keinen Lauf.
+- Grenzen: externer Stopp nutzt die Zeit auf Main; beim Undo-Schnitt mehrere fertige Takes in einer
+  Gruppe; scheitert das Lesen des Schlüssels im Tick (nur beim Ein-/Ausschalten möglich), fehlt
+  dieser Puls ohne Nummernlücke.
+- Bekannte Grenzen nach Abschluss Paket 2 (v1.20.105, Stephan: Reste dokumentieren):
+  - Pulsverlust (R28j-03): Die Nummernlücke wird erst am ersten Puls nach der Lücke erkannt; Eingänge
+    in der Lücke können noch dem Lauf davor zugeordnet werden. Der Hinweis „unvollständig“ erscheint,
+    die Zuordnung am Rand der Lücke ist bestmöglich, nicht garantiert.
+  - 500-ms-Ausweg (R28j-04): Er misst die Zeit seit dem Ausschalten, nicht einen laufenden Tick; ein
+    über 500 ms angehaltener Tick-Thread kann einen letzten Puls danach liefern (dann „unvollständig“).
+  - Spurversatz (R28j-05): Stoppbefehl und Ausschaltgrenze gelten in Transportzeit, die Lage in
+    Klangzeit. Bei negativem Versatz kann ein Anschlag im Versatzfenster vor dem Stopp fehlen. Bei
+    abgebrochenem Start ohne angewandten Puls bleibt der Hinweis „vor dem hörbaren Beginn“ aus.
+
+## MIDI-Spuren mit Regionen, Piano Roll, Aufnahme (ab v1.20.93)
+
+- Modell: `LaneKind.midi`, `LaneData.regions: [MIDIRegion]`, Noten `MIDINote` in Ticks (960 je Viertel,
+  `MIDITime`). Regionslage relativ zur Schleife, Notenlage relativ zur Region. Schleife = ein Step mit
+  `stepLengthNumerator` Sechzehnteln (Nenner 1, `stepCount` 1, vorwärts) — alle Längenrechnungen
+  (Song, Spur-1-Ende, `join`, `LaneShape`) gelten unverändert. `displayNumerator/-Denominator` sind
+  für MIDI immer zeitgetreu.
+- Snapshot (Main, `buildPatternSnapshot`): `LaneData.midiEvents()` — nur nicht stumme Regionen, Noten
+  auf Regionsende und Schleife gekürzt, nach (Puls, Bruchteil) sortiert; `pulsesPerStep = loopPulses`.
+- Tick (`advanceSteps`, MIDI-Zweig nach Epoche/`join`, vor dem Step-Weg): Akkumulator = Lage des
+  aktuellen Pulses (armed → 0, sonst +1 modulo Schleife). `MIDIEventSnapshot.firstIndex` (binäre
+  Suche) findet die Noten dieses Pulses; On = `outTime + timingOffset + Bruchteil·Puls`, Off = On +
+  Dauer (mindestens 5 ms), Notenbuch wie Steps. Mute/Solo wie Steps. Kein Swing. Anzeige: `displayBuffer`
+  je Viertel (Stepnummer = Viertel in der Schleife, ≤ 255); die Oberfläche interpoliert dazwischen
+  nach Uhr (`MIDIPlayheadLine.tick`). Keine Allokation, keine Locks.
+- Aufnahme: `LiveKeys.receive` schreibt Note-On/-Off mit `mach_absolute_time` in `MIDIRecordRing`
+  (SPSC, 1024, voll → verworfen und gezählt), nur solange offen. Der Tick schreibt für die Spur mit
+  `slot == midiRecordSlot` je Puls `midiRecordLoopStart = Klangzeitpunkt − Lage·Pulsdauer`. Main
+  (`MIDIRecorder`, 20 ms) ordnet jede abgeschlossene Note über diesen Beginn modulo Schleife ein:
+  erste nicht stumme Region an der Stelle, sonst die Region des Takes (wächst taktweise, auch nach
+  vorn) bzw. eine neue Region über den Takt. Schreiben und Abschluss seit v1.20.98 nach dem
+  Take-Vertrag (oben), Abschluss als ein `setRegions`-Undo-Schritt. Gehaltene Tasten enden beim
+  Abschluss. Bekannte Grenze: Tempowechsel mitten in der Aufnahme verschiebt die Einordnung bis zum
+  nächsten Puls; externe MIDI-Ausgänge hören das Keyboard nicht mit (Live-Spiel nur an Instrumenten).
+- Taste R (v1.20.99): MIDI-Spur im Fokus → Aufnahme ein/aus (`toggleRecordingForFocus`), sonst
+  Audio-Loop. Keyboard-Ziel (`updateLiveKeys`) folgt Fokus, Veröffentlichung und im Stillstand
+  `rack.onRoutingChange`; die Ausgangswahl setzt den Fokus auf die Spur.
+- Oberfläche: Regionsspur als ein Canvas, Maus über `MIDIMouseCatcher` (AppKit: Klickzahl, ⌥/⌘,
+  Rechtsklickmenü, ⌫). Piano Roll als eigenes Fenster (`PianoRollWindow`, ein Fenster, folgt der
+  Spur über `lane.changed`), Zeichnung und Gesten in `PianoRollNSView`; der Scroll-Monitor des
+  Hauptfensters lässt sie aus. Gesten: Start-Stand merken, live `setRegions` ohne Undo, Loslassen
+  ein Undo-Schritt.
+
+## Plan und Bauschritte des KI-Assistenten (ab v1.20.92)
+
+- Ablauf: Planungsanfrage → `AssistantPlan` (Karte) → Änderungen im selben Gespräch → `buildFromPlan`:
+  in einem Zug (`request(plan:)`) oder je Pattern (`request(plan:step:)`). Jedes Stück wird als
+  zusammengesetztes Rezept (Kopf aus Schritt 1 + alle bisherigen Patterns + Stück) geprüft; erst der
+  letzte Schritt bekommt den Ablauf und liefert den Vorschlag. Übernahme unverändert über den Vorschlag.
+- Anfragen zählen je Stück (eine plus zwei Reparaturen). `endSession` verwirft Plan und Bauzustand.
+
+- Antwort auf einen offenen Vorschlag (v1.20.100): `AssistantModel.reviseProposal` — keine neue
+  Sitzung mit Planung, sondern eine Rezeptanfrage mit dem bisherigen Wunsch plus
+  „Change your previous recipe …“ und dem letzten Rezept als `previous`. Ein offener Plan geht
+  weiter über `revisePlan`.
+
+## Kanäle eines neuen KI-Projekts (ab v1.20.91)
+
+- Vorgabe: nur der gewählte Drum-Kanal bleibt (`keepChannels`), sonst keiner. Anfrage, Prüfung, Fingerabdruck
+  und Übernahme sehen dieselbe gefilterte Kanalliste (`AssistantContext.keepingChannels`).
+
+## Akkordfolgen in der KI-Anleitung (ab v1.20.90)
+
+- `PadChords.guideText` wird aus `PadChords.families` erzeugt und hängt an `AssistantGuide.text`. Neue
+  oder geänderte Folgen landen so automatisch in der Anleitung; `guideVersion` dabei erhöhen.
+
+## Akkordnamen im Zusammenhang (ab v1.20.89)
+
+- `ChordNamer.labels(for: Pattern)` ist rein; die Engine ruft es nach `publishSnapshot` einmal je
+  Main-Durchlauf für das aktuelle Pattern. Ergebnis liegt nicht-@Published in `TrackViewModel.chordLabels`;
+  `setChordLabels` schickt `objectWillChange` nur bei Änderung, also zeichnet nur die betroffene Zeile neu.
+- Step-Taste und Step-Karte nehmen den Namen von dort, sonst wie bisher `shortChordName`/`chordName`.
+
+## Modellwahl der Programme (ab v1.20.87)
+
+- Claude Code `--model`, Codex `-m` und `model_reasoning_effort` kommen aus den Einstellungen; leer oder
+  ungültig (`isValidModel`) = Vorgabe des Programms, Denktiefe außerhalb minimal…xhigh = medium.
+- Codex standardmäßig mit der eigenen Einstellung des Macs (ab v1.20.88): nur `model` und
+  `model_reasoning_effort` vor dem ersten TOML-Abschnitt; der Rest der config.toml bleibt ignoriert.
+
+## Spurausgang in drei Fällen (ab v1.20.86, Codex R27-01/R27-02)
+
+- `InstrumentRack.resolve(_ output:)` → `.external` (nur `.midi`), `.rack(slot)`, `.missing`. Externes
+  MIDI senden ausschließlich `.external`-Spuren: Tick (verwaist = stumm und nicht in der Solo-Menge),
+  Stopp (All Notes Off), sofortige Note-Offs, Vorhören, Tonhöhen-Ziehen (`previewRoute`).
+- KI-Belegung eines Kanals nur über `assignAssistantInstrument`: gleiche Komponente → `PluginRef`
+  (Zustand) bleibt; Klang sofort, am laufenden Ladeauftrag oder als nicht angewandt gemeldet.
+
+## Eigenschaften der Zeile (ab v1.20.85)
+
+- Ausgang (`instrumentID`, bei externem MIDI auch `midiChannel`), Name und Farbe gehören zur
+  Zeile: geschrieben nur über `SequencerEngine.changeRow` (bzw. `setOutput`, `setMIDIOutput`,
+  `renameRow`, `setRowColor`), nie mehr per `ModelWriter` an einer einzelnen Spur aus Views.
+  Ein Undo-Schritt, der jede Spur auf ihren eigenen Altwert zurücksetzt.
+- Verbunden: `rowMates` = gleiche `row`, gleiche Spurart, gleicher Name (ohne Groß/Klein).
+- Alle Spuren aller Patterns sind abonniert: Änderungen an nicht sichtbaren Patterns erreichen
+  den Snapshot (Song-Modus) wie bisher.
+- KI: Zeilen nach Name+Spurart (`Pattern.assignRowsByName`), nicht nach Position.
+
+## Mistral Vibe als Weg des Assistenten (ab v1.20.80)
+
+- Gleicher Prozessvertrag wie Claude Code/Codex (`AssistantChildProcess`, leerer Ordner, neu
+  gebaute Umgebung ohne Schlüsselvariablen), zusätzlich `AssistantCLIAdapter.vibeOverrides`.
+  Vibe liest den Schlüssel selbst aus dem Schlüsselbund; FoF fragt nur dessen Merkmale ab.
+- Ohne Statusbefehl gibt es keine Abo-Prüfung wie bei Claude/Codex: der Schlüssel gehört dem
+  Konto des Benutzers. Weg nur auf ausdrücklichen Wunsch (Stephan, Mistral-Abo).
+- Antwort nur aus der letzten Assistenten-Nachricht des Stroms; dieselbe Prüfung wie überall.
+
+## Fader-Glättung und Mitlesen der KI (ab v1.20.79)
+
+- **Fader:** Pegel nie über `AVAudioUnitEQ.globalGain` (springt probengenau = Knacksen), sondern
+  über `AVAudioMixerNode.outputVolume` (gleitet ~20 ms). Gain-Stufe von Kanal und Summe steht fest
+  auf `maxGainDecibels`, die Mischstufe bekommt `mixerVolume(fader)` ≤ 1. Stumm/Solo = Mischstufe 0.
+  Test `FaderRampTests` hält die Annahme über das Verhalten der beiden Knoten fest.
+- **KI ohne Frist:** `deadline = .infinity` für Programme und Server; nur „Abbrechen“ beendet.
+  Anmeldeprüfung und Modellliste behalten ihre kurzen Fristen (keine KI-Arbeit).
+- **Mitlesen:** Leser im Hintergrund melden an die `AssistantLiveSink` der Anfrage (TaskLocal);
+  sie bündelt höchstens alle 150 ms einen Stand auf Main in `AssistantLiveState`. Nur die
+  Warteanzeige beobachtet ihn. Die Antwort kommt weiter nur aus dem Endergebnis (Claude:
+  `result`-Zeile, Codex: Antwortdatei, Server: zusammengesetzter Text mit `finish_reason: stop`).
+
+## Versionen und Pattern erweitern (ab v1.20.78)
+
+- **Versionen:** dieselben Bytes wie Speichern (`saveDataAsync`), abgelegt im Hintergrund unter
+  `Application Support/FIRSTofFIFTH/Versionen` mit `index.json`; höchstens 100, älteste zuerst
+  gelöscht. Der Assistent übernimmt erst, wenn die Version geschrieben ist; scheitert sie, wird
+  nichts übernommen. Wiederherstellen sichert zuerst den jetzigen Stand und lädt dann über
+  `loadData` (Transportbesitz wie beim Öffnen); danach „geändert“, die Datei der Version bleibt
+  zugeordnet, wenn es sie gibt. Unter Tests ein eigener Ordner auf Zeit.
+- **Erweitern:** Die KI liest das Pattern in Rezeptform (nur Anzeige); übernommen werden die
+  bestehenden Spuren aus dem Modell (`freshCopy`, eigene Zeile), nie aus dem Text. Neue Spur →
+  hinten, gleichnamige (genau eine) → an ihrer Stelle mit ihrer Zeile, `remove` → entfällt. Der
+  Fingerabdruck enthält den Inhaltskennwert des Patterns: jede Änderung danach → `.changed`.
+
+## Klangkatalog und SysEx an Instrumente (ab v1.20.75)
+
+- **Katalog** (`SoundCatalog`): optionaler Ordner außerhalb des Repos, nur gelesen. Fehlt er,
+  erscheinen keine Menüeinträge und der Assistent bekommt keine Kandidaten. Lesen im
+  Hintergrund, Suche und „ähnliche Klänge“ auf Main (≤ ~13 000 Einträge, linear). Ladepfade nur
+  relativ ohne „..“; ein Paket wird vor dem Senden auf vollständige F0 … F7-Nachrichten geprüft.
+- **Suche (ab v1.20.76):** `CatalogIndex` ist der unveränderliche Stand (Klänge, Abdrücke, Längen,
+  Suchwörter); die Klangsuche rechnet im Hintergrund, nur das jüngste Ergebnis gilt. Suchwörter:
+  eingebaut plus `begriffe.json` (eingebaute gehen vor). Ein Wort ohne genaue Bedeutung bekommt die
+  des nächsten Suchworts innerhalb der Vertippergrenze (unter 4 Zeichen keine, bis 6 eine, ab 7 zwei
+  Änderungen); Synth und Gruppe grenzen hart ein, übrige Wörter zählen über Eigenschaft oder Name.
+- **Zustellung** (`AUEventQueue.offerSysEx`/`deliverSysEx`): ein Paket zur Zeit je Instrument.
+  Main legt einen eigenen Puffer mit Kopf (Länge, Belegung, Generation) ab und bietet die
+  Adresse atomar an; der Render-Observer nimmt sie per Austausch gegen 0 (vor `render`, nur im
+  ersten Aufruf eines Zyklus), stellt jede Nachricht mit `AUEventSampleTimeImmediate` zu und
+  meldet die Adresse zurück (Bit 0 = verworfen, wenn inaktiv oder andere Belegung/Generation).
+  Nur Main gibt frei: nach der Rückmeldung oder nach erfolgreichem Zurückziehen
+  (`withdrawSysEx`, Vergleich-Austausch). Kein Heap, kein Lock, Arbeit ≤ Paketlänge (≤ 64 KB).
+- **Rack** (`deliverCatalogSound`): wartet bis 3 s (150 × 20 ms) auf die Zustellung, dann 0,3 s
+  für das Plug-in, erst dann übrige Parameter, `keepState` und Bericht. Gilt nur für dieselbe
+  Live-Instanz und Instrument-Generation. Beim Laden eines Plug-ins mit Katalogklang wird das
+  Paket erst nach `ready` (Warteschlange aktiv, Observer hängt) angeboten.
+- **Ladepakete** (vom Katalogwerkzeug erzeugt, nicht von FoF): Virus A–C/TI Einzelklang an den
+  Single-Puffer (Bank 0, 0x40) und Part 1 der Multi (Bank 0, Programm 0) mit neuer Prüfsumme;
+  microQ 10 20 00 und 10 30 00; XT und JP-8000 der ganze gesicherte Zustand.
+
+## KI-Assistent (ab v1.20.54)
+
+**Ab v1.20.70 — Chat und Instrumente:**
+- Ansicht: `AssistantPanel` im `MixerDock` (`@AppStorage("showAssistant")`), Modell über `AssistantHub` (eins je
+  App-Lauf). Kein Bestätigungsschritt vor dem Senden. Jede Nachricht ist eine eigene Sitzung (Generation, höchstens drei
+  Anfragen, Reparaturen selbsttätig); das letzte gültige Rezept geht als `previous` mit. Übernehmen bleibt ein Klick.
+- Rezeptschlüssel `instruments`: Plug-ins nur aus der installierten Liste (Compiler prüft), Preset/Regler werden erst
+  nach dem Laden zugeordnet (`AssistantSoundApplier`, Bericht `soundReports`). Klang beim Laden: `pendingSounds` nach
+  `restoreState`, vor `attach`/erstem Rendern; vor `setInstrument` vorgemerkt. Nur Main.
+- Neues Projekt: Belegungen gehen in `file.instruments` (anderes Plug-in ohne Zustand, gleiches behält ihn). Pattern:
+  `applyAssistantInstruments` direkt nach erfolgreichem `installPattern` im Stillstand und selben Main-Durchlauf — kein
+  Tick sieht eine Spur ohne ihren neuen Kanal. Rack-Änderungen haben kein Undo (Schreibwege-Vertrag: Rack).
+- CC-Spur `parameter`: bindet `ccParameter` mit Adresse und `componentKey` nur an ein geladenes Instrument, das im
+  selben Rezept nicht ersetzt wird.
+- Ab v1.20.71 (Codex R26): Pattern-Ziel setzt Kanäle über `installPattern(prepare:)` im selben Transportbesitz vor
+  Tausch und Snapshot, nach Vorprüfung (`canApplyAssistantInstruments`). Eine Spur mit Ausgang ≠ `.midi` ohne Route ist
+  im Snapshot stumm (nie Rückfall auf externes MIDI). KI-Klang lebt nur im Ladeauftrag (`Live.pendingSound`), stirbt mit
+  Austausch/Abbau; nach Einhängen Bericht und Zustand ins Modell. Fingerabdruck: Komponente, Reglerkatalog, Dokument.
+
+**Ab v1.20.62 (Codex R17, Entscheidung Stephan) — Taktvertrag „nur im Stillstand“, ersetzt die Regeln darunter:**
+- Eine Taktart (mit Umrechnung langer Steps) ändert sich nur, während Main den ruhenden Transport besitzt
+  (`withQuiescentTransport(rearmExternal: true)` in `setMeter`). Modell, Snapshot, Raster, Laufbalken, Host-Takt und
+  Datei tragen immer denselben Stand; `pendingTimeSignature` bleibt nil.
+- Taktmenü: `canChangeMeter` (kein Lauf, Kernphase weder `running` noch `stopping`), sonst nur Hinweis `meterStopFirst`.
+  Verliert die Wahl das Startrennen, ändert sich nichts und es entsteht kein Undo-Schritt.
+- Undo/Redo (ab v1.20.65): Das Projekt hat einen eigenen Verlauf `DocumentUndoManager` (Engine erzeugt ihn, App setzt
+  ihn mit `useDocumentUndo()`, Ansichten lesen `@Environment(\.documentUndo)`). Menü und ⌘Z/⇧⌘Z: `UndoMenuItems`
+  (Textfeld im Fokus → dessen Verlauf über `undo:`/`redo:`, sonst der Projektverlauf). Schritte mit Transportvertrag
+  (`registerReversibleUndo(tag: .quiet)`: Taktart, ganzes Pattern) kennzeichnen die ganze offene Gruppe; spätere
+  `setActionName` derselben Gruppe behalten das Kennzeichen. In einem anderen Undo-Manager werden sie nicht registriert.
+  `undo()`/`redo()` schließen zuerst Loop-Aufnahmen ab und entscheiden dann VOR dem Ausführen über die ganze Gruppe
+  (`performTransportUndo`): bei Lauf `stop()`, dann unter `withQuiescentTransport(rearmExternal: true)`; ohne Besitz
+  nichts (beide Stapel unverändert, Hinweis `undoTransportBusy`). Ab v1.20.66: Aufnahmen werden genau einmal vor der
+  Entscheidung abgeschlossen (und nach dem Undo-Stopp erneut), Menütitel nachgelagert, Kennzeichen-Reset beim Öffnen
+  der obersten Gruppe; Produktivcode öffnet keine eigenen (verschachtelten) Gruppen. Hosting-Wurzeln mit
+  Projektschreibzugriff übergeben den Verlauf ausdrücklich (kein globaler Rückfall). Ab v1.20.67: Menütitel nur nach
+  Änderungen (eigene Abfragen planen nichts nach); beendet der Undo-Stopp eine Aufnahme, endet der Befehl mit Hinweis.
+- MIDI-Abbau (ab v1.20.68): nur beim Beenden der App (`applicationShouldTerminate` → `shutdownMIDI`). Sperrt Play,
+  hält an, beansprucht dann den ruhenden Transport dauerhaft (`mainBusy`, nie verlassen) und baut erst mit diesem Besitz
+  ohne aktiven Tick ab — keine Frist für den Abbau; das Prozessende nach 3 s ist davon getrennt. Danach sind
+  Konfigurationswege, Haupt-Handler und Sendepfad wirkungslos. Fenster schließen hält nur an. Ab v1.20.69: jede
+  Antwort an AppKit erst im nächsten Main-Durchlauf nach `.terminateLater`, genau eine; externe Vorhörnoten
+  (`pendingPreviewOffs`, `stopPreview`) bekommen ihr Off vor `cleanup()`, danach kein Vorhören und keine
+  EXT-Tempo-Schätzung mehr. Undo/Redo mit Transportmarke warten, solange `hasUnsettledTakes` gilt — auch im Stillstand.
+  Ab v1.20.70: Vorhörnoten merken sich den Ausgang ihres Ons (`previewOn`); Off und Abschluss gehen dorthin.
+- Ganzes Pattern einsetzen (`installPattern`: Paste, Assistent, deren Undo) nur unter Besitz des ruhenden Transports.
+- Patternwahl im Stillstand (`switchPattern`) unter `withQuiescentTransport(rearmExternal: true)`; startet oder stoppt
+  der Transport gerade, wird nichts gewählt.
+- Ablehnungen: `TransportState.transportHint` (Statusleiste, 4 s); Gruppierungsdialog bleibt offen. Abgelehnte Eingaben
+  registrieren nichts im Undo-Stapel.
+
+**Ab v1.20.61 (Codex R16) — überholt durch v1.20.62:**
+- Das Modell ist immer der Editorstand: Taktwahl (mit exakter Umrechnung und Undo wie im Stillstand), Pattern
+  einsetzen/Assistent (`installPattern`) und jedes Undo/Redo wirken sofort. Speichern und Kopieren lesen das Modell.
+- Ohne gewonnenen Ruhebesitz (`withQuiescentTransport`) legt Main VOR der Modelländerung ein Spielgedächtnis an:
+  `playMeters[Pattern]` (gespielte Taktart, schwache Referenz) und `playLengths[Lane]` (gespielter Zähler, gilt nur,
+  solange die Lane genau den `LengthState` der Umrechnung trägt — eine eigene Längenwahl spielt sofort). Snapshot,
+  Song-Pulse, Raster und Plug-in-Takt lesen `playingMeter`/`playingNumerator`; `pendingTimeSignature` zeigt die
+  gewählte Taktart, solange sie von der gespielten abweicht.
+- `completeStop` verwirft das Gedächtnis unter Besitz (`releasePlaybackMeters`) vor `rack.transportStopped`; das
+  Modell ändert sich dabei nicht (keine Revision, kein Undo-Schritt). Laden/Neu leeren es.
+
+**Ab v1.20.60 (Codex R15) — überholt durch v1.20.61:**
+- Eine Taktänderung ist `MeterChange` (Pattern, Ziel, `convertsLengths`). Eingesetzt (`execute`) wird nur mit
+  gewonnenem `withQuiescentTransport` oder im Stopp-Abschluss; sonst hält `meterOps[slot]` eine Folge `MeterOp`
+  (vorwärts/rückwärts) in Eingabereihenfolge. Längen langer Steps werden beim Einsetzen aus dem DANN gültigen Stand
+  umgerechnet (begrenzt auf `maxLongSixteenths`); eine spätere eigene Längenwahl gewinnt. Rückwärts setzt nur
+  Längen zurück, die seit dem Einsetzen unverändert sind.
+- Undo/Redo bei der Eingabe registriert; im Lauf stellen sie die gehaltene Folge über `opsBefore`/`opsAfter` her
+  oder hängen einen Schritt an. Rückkehr zur gültigen Taktart mit nur offenen Eingaben verwirft die Folge.
+- `installPattern(p, ops:)`: ohne Besitz bekommt `p` VOR dem Tausch die gespielte Platz-Taktart, die eigene wird als
+  Schritt gehalten — kein Snapshot trägt je eine andere. Paste/Assistent: `installOps(for:)`; Undo: `heldMeterOps`.
+- Stopp: `commitHeldMeters` unter Besitz mit `committingMeters` (keine Dokumentrevision, kein Undo-Schritt).
+- Speichern und „Pattern kopieren“: `intendedPattern(at:)` (Kopie mit simulierten Schritten; misslingt sie, ist es
+  ein Speicherfehler).
+
+**Ab v1.20.59 (Codex R14) — überholt durch v1.20.60:**
+- Läuft der Transport (`sectionRuns`), ändert keine Aktion die Taktart eines Patterns: eigene Wahl, Pattern
+  einsetzen (`replacePatternUndoable` → `installPattern`), Assistent und alle Undo/Redo setzen nur den Zielzustand
+  `HeldMeter` (Pattern-Identität, Meter, Ziel-Numeratoren langer Steps) über `setMeterState`. Der Snapshot spielt
+  den gültigen Stand. `completeStop` setzt unter Besitz ein (`commitHeldMeters`): ohne Undo-Schritt, ohne
+  `hasUnsavedChanges` zu ändern, vor `rack.transportStopped`; danach Loop-Ziel. Kein Einsetzen beim Publish.
+- Undo/Redo werden bei der Eingabe registriert und tragen Zielwerte (nicht Differenzen): sie stimmen vor und nach
+  dem Stopp. `setPattern` verwirft den gehaltenen Zustand des abgelösten Patterns; Undo eines Tauschs gibt ihn über
+  `intendedMeterState` zurück.
+- Speichern: `patternsForSave` kodiert für gehaltene Plätze eine Kopie mit Zielwerten; die gespielte Instanz bleibt.
+- „Neu“ (`resetToNewProject`) wie `loadData` nur unter Besitz, sonst abgelehnt.
+
+**Ab v1.20.58 (Codex R13):**
+- Projektwechsel (`loadData`) nur unter `withQuiescentTransport(rearmExternal: true)`; gelingt der Besitz nicht
+  (Abschluss wartet auf einen Tick, Master startete im Fenster), wird abgelehnt (`errTransportBusy`, Assistent
+  `.busy`). Bekannte Grenze: Plug-ins laden nach `replaceAll` asynchron; ein EXT-Start direkt danach spielt die
+  Spuren, noch ladende Instrumente schweigen bis zur Bereitschaft (keine eigene Anzeige; offen).
+- Taktart beim Tausch während des Transports (`installPattern` ohne Besitz): Spuren sofort, Taktart des Platzes
+  unverändert; `installMeters[slot] = (Pattern-Identität, Meter)` wird erst in `completeStop` unter Besitz
+  eingesetzt (`applyQuiescentMeters`, ohne Umrechnung), danach eigene Vormerkungen (`applyPendingMeters`). Kein
+  Meter-Wechsel am Publish, keine Abhängigkeit vom RT-Aktivierungsstand.
+- `setPattern` verwirft Vormerkungen des abgelösten Patterns; Undo des Tauschs gibt `intendedMeter` und
+  `manualPending` (eigene Taktwahl mit ihrer Herkunft) zurück.
+- `finishWrite` prüft `documentEpoch` vor Schreiben und Fehleranzeige. `confirmDiscardOrSave` geht nach „Sichern“
+  nur weiter bei gleichem Dokument und ohne neue Änderungen.
+- Server: Sitzung je Anfrage, `invalidateAndCancel` am Ende; `role == "assistant"` Pflicht.
+
+**Ab v1.20.57 (Codex R12):**
+- Gruppierung: `TimeSignature.isValidGrouping` prüft jede Gruppe auf 1…Zähler vor der Summe; `parseGrouping`
+  lehnt leere Teile ab (gilt auch für Dateien).
+- Speichern: `documentEpoch` zählt Dokumentwechsel (Laden, Neu); `finishWrite` meldet bei anderem Dokument
+  `false` und rührt weder `hasUnsavedChanges` noch Dateiadresse an. Übernahme fragt `isWanted` vor Rückfrage und
+  vor dem Ersetzen; Verwerfen und Sitzungswechsel erhöhen die Generation.
+- `withQuiescentTransport(rearmExternal:)`: nach dem Rumpf unter demselben Besitz `prepareSession` (EXT); ein
+  0xFA im Fenster startet genau diese Sitzung. Genutzt von `installPattern` (Tausch + Wahl) und `loadData`
+  (`startPattern`). Ohne Besitz (Abschluss läuft, Master gestartet): wie bisher, danach Publish/`armExternalStart`.
+- `installPattern` ohne Besitz: `reconcilePatternSwitch`, dann Vormerkung bei anderer Taktart (auch für einen
+  nicht laufenden Platz), immer `publishSnapshot`. Vormerken statt Übernehmen richtet sich nach `sectionRuns`
+  (UI läuft oder Transportwert `running`). Vormerkungen aus einem Tausch tragen die Pattern-Identität
+  (`pendingMetersKeepLengths`); Undo/Redo sichern `intendedMeter(at:)`.
+- Server: `URLSession.bytes(for:)`, Status und `Content-Length` vor dem Körper, Bytes beim Empfang gezählt, Abbruch
+  über der Grenze. Nur `role == assistant` ohne `tool_calls`/`function_call`. Die Loopback-Ausnahme gilt der
+  eingegebenen Adresse; Weiterleitungen werden abgelehnt.
+
+**Ab v1.20.56 (Codex R11):**
+- Zahlen nur über `RecipeCompiler.exactInt` (endlich, ganzzahlig, |x| ≤ 10⁹), Oktaven −1…9 vor der Rechnung,
+  Brüche über `fraction` (genau ein „/“, keine leeren Teile, Zähler/Nenner 1…128), Steplänge 1/96…128 Sechzehntel.
+  Ein Event je Step, Akkordnoten verschieden. Text außerhalb des einen Codeblocks wird ignoriert; doppelte
+  JSON-Schlüssel kann `JSONSerialization` nicht melden (letzter gilt), die Anleitung verbietet sie.
+- Fingerabdruck `AssistantContext.fingerprint(for:)`: Kanal-ID, Name, Plug-in, Drum-Kennung und beim Pattern-Ziel
+  dessen Taktart. Ein Pattern-Ziel ohne Angabe bekommt die Taktart seines Platzes.
+- Übernahme: Zustand `adopting`, Ausgang `AssistantAdoptOutcome` genau einmal, nur bei gleicher Generation wirksam.
+  Neues Projekt: eigene Rückfrage; nach „Sichern“ nur weiter, wenn danach nichts Neues ungesichert ist; direkt vor
+  dem Ersetzen erneut Fingerabdruck. `changed` verwirft die eingefrorene Anfrage.
+- Pattern: `SequencerEngine.installPattern(_:meter:at:)` für Übernahme, Undo und Redo. Spielt der Platz, laufen die
+  Spuren sofort und die Taktart wird vorgemerkt (E2) ohne Umrechnung langer Steps (`pendingMetersKeepLengths`); im
+  Stillstand Tausch unter `withQuiescentTransport`, danach `armExternalStart`; verliert Main den Besitz, gilt „spielt“.
+- Prüfung/Vorschau im Hintergrund (`Task.detached`, Ergebnis nur bei gleicher Generation). Prozessstart prüft alle
+  `posix_spawn`-Vorbereitungen und `fcntl`, Abbruch und Frist vor dem Start; neue Statusprüfung beendet die alte.
+- Grenze (R11-04): verwaltete Einstellungen von Claude Code (z. B. verwaltete Hooks) gelten trotz `--safe-mode`;
+  FoF isoliert das Programm nicht auf OS-Ebene. Abo zählt nur bei `subscriptionType` pro/max/team/enterprise.
+
+**Wege ab v1.20.55:** Claude Code (macOS 13+), Codex (`codex exec` mit ChatGPT-Anmeldung aus `codex login
+status`, abgeschaltete Funktionen `AssistantCLIAdapter.codexDisabledFeatures`, `--sandbox read-only --ephemeral
+--ignore-user-config --ignore-rules`, Antwort aus `--output-last-message`; ab macOS 12), eigener Server
+(`AssistantEndpoint.parse`: Basis `…/v1`, HTTPS, HTTP nur 127.0.0.1/::1/localhost, kein Benutzer/Passwort/Query;
+`AssistantServer`: flüchtige Sitzung, keine Weiterleitung, keine Zugangsdaten, kein Schlüssel, Systemtext als
+`system`-Nachricht, `max_tokens` 8192, Frist 300 s, nur `finish_reason == stop` mit reinem Text, führender
+`<think>`-Block entfernt) und Kopieren. Einwilligung je Empfänger (`program|claudeCode`, `program|codex`,
+`openAICompatible|<URL>`; Loopback ohne).
+`AssistantChildProcess` läuft seit v1.20.54 auf eigenem Thread (im Volllauf lief die Frist in der belegten
+globalen Warteschlange ab, bevor das Programm startete).
+
+- **Weg:** `ClaudeCodeAdapter` startet das Programm `claude` des Benutzers (gesucht in festen Pfaden, nie installiert)
+  in einem frischen Ordner (0700) mit neu gebauter Umgebung (HOME, USER, LOGNAME, LANG, TMPDIR, PATH), mit
+  `-p --safe-mode --tools "" --strict-mcp-config --disable-slash-commands --no-session-persistence` und eigenem
+  Systemtext. Vor jedem Senden `claude auth status --json`; nur `authMethod == claude.ai`, `apiProvider ==
+  firstParty` und ein Abo zählen, sonst wird nichts gesendet. Eine Frist (180 s) für Status und Lauf;
+  `AssistantChildProcess` eigene Prozessgruppe, SIGTERM/SIGKILL bei Abbruch, Ausgaben begrenzt. Nur Hintergrund,
+  nie Tick-/Audiopfad. macOS 12: Codex, eigener Server, Kopieren (Claude Code braucht macOS 13).
+- **Daten an die KI:** Wunsch, Tempo, Swing, Taktart, Namen der Instrumentenkanäle und ihrer Plug-ins. Keine Pfade,
+  keine Klangzustände. Einwilligung einmal je Empfänger (`assistantConsents`, Profil `program|claudeCode`).
+- **Rezept v1** (`AssistantGuide`, `RecipeCompiler`): unbekannte Schlüssel, falsche Typen und Bereiche sind Fehler
+  mit Pfad, nichts wird still geklemmt. Ausgaben nach exaktem Kanalnamen (eindeutig) oder `midi`. Werte als
+  Notenwerte (Steplänge über `RecipeCompiler.stepLength`, Gate in Steps 0,001…8). Pattern-Ziel: genau ein Pattern,
+  ohne Tempo/Swing/Song. Die Beispiele der Anleitung werden in den Tests gebaut.
+- **Prüfung:** Rezept → `Pattern` → Kodieren → strikter Decoder (`PresetManager.decode` bzw. `Pattern`) → Vorschlag
+  mit eingefrorenen Bytes und Kanal-Fingerabdruck. Antwort: genau ein JSON-Objekt, allein oder in genau einem
+  Codeblock. Höchstens 3 Anfragen je Wunsch; lokale Ablehnungen (Programm fehlt, nicht angemeldet, kein Abo,
+  zu groß) zählen nicht. Wunsch-, Ziel- oder Wegwechsel beendet die Sitzung; Generation verwirft späte Antworten.
+- **Übernahme:** nur per Klick und nur bei unverändertem Fingerabdruck. Neues Projekt: Rückfrage bei ungesicherten
+  Änderungen, Instrumentenkanäle samt zugehörigen Aux mit aktuellem Zustand (`captureStates`), keine Loop-Kanäle;
+  danach ungesichert ohne Datei. Pattern: frische Identitäten (`freshCopy`), Spur n übernimmt die Zeile der Spur n
+  des Ziels (sonst eines anderen Patterns, sonst neu), ein Undo-Schritt „KI-Pattern“; im Stillstand folgt die
+  Taktanzeige sofort und der Platz wird gewählt.
+- **Schreibwege:** Neues Projekt wie Laden (kein Undo, leert den Stapel); Pattern über `installPattern` mit Undo (siehe „Ab v1.20.57“).
+
+## Abspielarten der Loop-Spur (ab v1.20.30)
+
+`LoopPlayMap.map(pos:total:cycle:mode:sliceFrames:amount:seed:)` bildet die drift-gelockte
+Zeitposition (`outLock`) auf eine Leseposition ab; `cycle` = absoluter Takt / Loop-Takte. Rein
+funktional (Hash aus Durchlauf, Stück, Kanal-Seed) — kein Zustand, keine Zufallszahlen im
+Render. Angewandt in `renderExact` (Material und Vorberechnung), nicht in der Echtzeit-
+Zeitdehnung (dort vorwärts, bis die Vorberechnung greift). Hüllkurve 48 Frames an versetzten
+Stückrändern. Einstellung als Atomics (`configure`), Presetschlüssel `play` optional.
+Granular (ab v1.20.31) ist keine Abbildung, sondern ein eigener Weg in `renderExact`: 16 feste
+Kornplätze (Start, Alter, Länge, Richtung), alle ¼ Kornlänge ein neues, Hann-Fenster × 0,5.
+Tests: `LoopPlayModeTests`, `AudioLoopTests.playModesMapThePlayPosition`, `granularKeepsLevelAndBoundsGrains`.
+
+Slice-Spur (ab v1.20.32): `route(for: .instrument(id))` akzeptiert auch Loop-Kanäle; die
+`AUEventQueue` des Loop-Slots ist aktiv. Der Quellknoten des Kanals leert sie vor
+`renderOutput` (`render(hostStart:…)`) und gibt jedes Ereignis mit Host-Zeit an
+`AudioLoopCore.pushTrigger` (128 feste Plätze, nur derselbe Renderaufruf). Modus `.steps`
+rendert über `renderTriggered`: eine laufende und eine ausblendende Stimme, 48 Frames Ein-/
+Ausblendung, Stück = (Note − 36) mod Stückzahl, Originaltempo. `setOutput` einer Notenspur auf
+einen Loop-Kanal setzt `play.mode = .steps` über `rack.setAudioLoopSettings` (Rack-Schreibweg,
+ohne Undo; das Ziel selbst hat Undo wie jede Ausgangswahl). Test:
+`sliceTrackTriggersSlices`, `stepTrackRoutesToLoopChannelAsSlices`.
+
+Audiodatei (ab v1.20.33): `AudioLoopFileIO.load` (Main) liest, wandelt auf Stereo und die Rate der
+Anlage, legt einen neuen Speicher an (Budget vor Allokation); `importAudioLoopUndoable` tauscht
+ihn über `exchangeLoop` ein und registriert denselben versionsgebundenen Undo wie Löschen.
+`exchangeLoop` gleicht `settings.bars` an die Taktzahl des neuen Materials an (Kanalvertrag,
+kein eigener Undo). `exportWAV` schreibt das Originalmaterial (nicht die Vorberechnung).
+Tests: `AudioLoopFileIOTests`.
+
+Verkürzung (ab v1.20.34): `AudioLoopSettings.trim` (Sechzehntel/Sechzehntel je Takt) → Anteil →
+Atomic `trimPPMA` (configure). `renderExact` nimmt dann `total` = Anteil × Material und den Ort
+aus `bar × barFrames + eF` modulo `total`, Durchlauf = Quotient (für die Abspielarten); Naht
+über `LoopPlayMap.envelope`. Vorberechnung skaliert mit (Anteil auf ihre Frames). Slice-Spur und
+Echtzeitdehnung ignorieren die Verkürzung. Tests: `trimmedLoopRunsInItsOwnLength`,
+`trimSettingsDecodeAndClamp`.
+
+### Loop-Playback-Vertrag (ab v1.20.35, Codex-Prüfung LR-01…LR-10)
+
+- **Besitz:** `LoopPlaybackDSP` (Körner, Slice-Stimmen, Auslöser) wird nur vom Ausgangs-Render
+  verändert; Main legt an und belegt vor (`prefault`). `enter(material:mode:)` je Block setzt bei
+  Material- oder Artwechsel zurück, `reset()` bei neuer Belegung.
+- **Auslöser:** Frame-Offsets der `AUEventQueue` ab Aufrufbeginn (Kettenlatenz dort schon
+  abgezogen; `outputAdvance` gilt nur für die Materialposition), stabil nach Offset sortiert,
+  Kapazität = `AUEventQueue.pendingCapacity`; Überlauf → Stimme endet am Aufrufende, Zähler
+  `triggerOverflows`. Identität Kanal + Ton.
+- **Metrik:** `AudioLoopStorage.sixteenthsPerBar` aus Taktlänge und Aufnahmetempo, von der
+  Vorberechnung übernommen; Stücklänge = Sechzehntel des Materials.
+- **Verkürzung, feste Länge:** `BarClock.Anchor` trägt `pulse` (seit Sitzungsbeginn) und
+  `barPulses`; verkürzt: Ort = (Puls mod Länge in Pulsen) / Länge × gekürzte Frames.
+- **Dehnung:** Bereich 0,5…2,0 (`stretchRatioRange`); außerhalb schweigt der Loop
+  (`tempoOutOfRange`). Echtzeitdehnung: Abspielarten über `gather` (Durchlauf `stCycle` aus dem
+  Host-Takt); Granular ohne Stretcher über `renderGranularTimeline`. Verkürzung gilt in der
+  Echtzeitdehnung nicht (bis die Vorberechnung greift).
+- **Undo:** Ausgangswahl auf Loop-Kanal registriert die Rückschaltung der Abspielart; Import
+  stellt Material und Kanaleinstellungen versionsgebunden her.
+- **Import:** Hintergrund, Einsetzen auf Main nur bei unverändertem, ruhendem Material;
+  Arbeitspuffer vorher reserviert.
+Tests: `LoopPlaybackContractTests`.
+
+### Nachprüfung 2 (ab v1.20.38, Codex R2-01…R2-10)
+
+- **Aufnahmerevisionen:** `AudioLoopController.setRecording(true)` bindet bei vorhandenem Material
+  eine Kopie (Budget vorher); veröffentlichtes Material wird danach nie mehr beschrieben. Der Kern
+  zählt geschriebene Aufnahmen (`takeSerial`); Main meldet je Anstieg `loopTakeFinished(before:
+  after:)`, die Engine registriert einen Austausch (Identität). Abbruch ohne Schreiben bindet
+  `before` zurück. Historientiefe = Loop-Speicherbudget.
+- **Import:** Einsetzen nur bei gleicher Materialidentität und Ausgaberate wie beim Start.
+- **Feste Länge:** `BarClock.Anchor.pulseTicks` (Tempo am Taktbeginn); verkürzt: Länge =
+  Sechzehntel × `sixteenthFrames` des gespielten Speichers, Ort = (Puls mod Länge) mit echter
+  Pulsdauer; Dehnung verkürzter Loops nur nach Tempo (Taktart des Materials) in `stretchRatio`
+  und der Vorberechnung; `materialPosition`/`gather`/Granular verwenden dieselbe Länge.
+  `LoopPlaybackDSP.enter(…variant:)` meldet Wechsel → Stretcher neu (`stCursor = -1`).
+- **Learn:** `LearnKeyRing` (Keyboard-Port als einziger Produzent, Main über
+  `DispatchSourceUserDataOr`), Ereignisse mit Quelle (Verbindungskontext), Kanal und
+  `learnGeneration`; Engine zählt je (Quelle, Kanal, Ton), bindet das Ziel an Pattern/Spur.
+- **Effekttransfer:** `transact` lädt neue Instanzen (Warten über `effectLoadWaiters`, vor dem
+  Laden registriert) und entfernt Originale erst bei Erfolg aller, sonst die neuen.
+Tests: `LoopHeaderAndLearnTests`, `AudioLoopTests.takeSerialCountsOnlyWrittenTakes`,
+`LoopPlaybackContractTests.trimKeepsFixedMusicalLengthAcrossMeterChange`.
+
+### Nachprüfung 3 (ab v1.20.39, Codex R3-01…R3-10)
+
+- **Blockparameter:** `renderBlock` liest Art, Verkürzung, Stück und Stärke einmal in `bp`;
+  `renderExact`, `stretchRatio`, `materialPosition`, `gather`, Granular und Stretcher lesen nur
+  `bp`. `gather` begrenzt den Startpunkt zusätzlich.
+- **Durchlauf/Zeit verkürzt:** `materialPosition` liefert (Ort, Durchlauf) aus derselben Lage;
+  `renderExact` nimmt bei vorhandenem HostSync die Viertel am Blockanfang/-ende (stückweise nach
+  Tempoveröffentlichungen), sonst die Pulsdauer des Taktankers.
+- **Take-Abschluss:** `AudioLoopController.settleTake` ist der einzige Abschluss; aufgerufen vor
+  `setRecording`, `undo`, `clear`, `exchange`, `put`, `copyMaterial`, vor Dokument-Undo/Redo
+  (`NSUndoManagerWillUndo/RedoChange`, nur Main) und von der Anzeige-Abfrage. Watch trägt Slot
+  und Belegungsepoche; `vacate` verwirft. Abbruch ohne Schreiben: `before` binden,
+  `restorePassUndo`.
+- **UNDO-Taste:** letzter Durchlauf der zuletzt aufgenommenen Fassung, solange sie gebunden ist;
+  Materialtausch schaltet sie ab.
+- **Learn:** `LearnKeyRing` als gebundene MPMC-Warteschlange (Vyukov, Sequenz je Platz, CAS auf
+  den Kopf); Überlauf → `abort` (alles Anstehende verworfen) → neue Generation; Panik nach
+  Generation geprüft; Quellenwechsel → neue Generation. Abruf begrenzt auf eine Füllung je Weckung.
+- **Effekttransfer:** `EffectTransfer` besitzt die neuen Tokens bis zu genau einem Abschluss;
+  Fehlschlag, Entfernen einer neuen Instanz oder Kanalabbau → Abbruch; vor dem Commit Prüfung
+  aller neuen Instanzen.
+- **Mithören (bis v1.20.39, ersetzt):** Sollwert = Eingangsblock + Ausgangsblock + 32; beim Start/grobem Überschuss
+  `AudioSampleRing.skip(keepingFrames:)` und 64 Frames Einblenden.
+Tests: `LoopTakeTransactionTests`, `LoopHeaderAndLearnTests`,
+`AudioLoopStretchTests.trimAndModeChangesWhileStretchingNeverTrap`,
+`AudioLoopDriftTests.monitorStartsWithMinimalDelay`.
+
+**v1.20.40 Mithören (ab v1.20.41 max statt Summe, ab v1.20.44 siehe unten):** Vorrat = `inMaxBlock` + größter Ausgangsaufruf (`outMaxCall`) + `monExtra`
+(Start 64, +256 je Leerlaufen, höchstens 4096, Render-Thread); Stau erst über Vorrat +
+`inMaxBlock` + max(4 × Ausgang, 2048). Sprung: Interpolation neu, 64 Frames Überblendung vom
+letzten Ausgabewert. Diagnose `recResyncs`/`recSkipped`/`monSkips`/`monExtra`.
+Test `monitorWithLargeInputPacketsDoesNotClick`.
+
+### Audio-Zeitachse (ab v1.20.41)
+
+- **DeviceClock** (`Engine/AudioLoop/DeviceClock.swift`): DLL 2. Ordnung (Adriaensen) je
+  Callback-Ort (Eingangs-Senke, Loop-Quelle), Bandbreite 0,25 Hz, Ratengrenze ±1 %; Reset bei
+  Lücke in `mSampleTime` oder > 2 ms Abweichung. Kern bekommt geglättete Hostzeit und Rate.
+- **Aufnahme:** `record` schreibt alle ganzen Positionen in (vorige Lage, jetzige Lage] mit
+  linearer Interpolation; Neuansatz bei Lücke ≥ `recordJumpFrames` (64) oder Rückschritt ≥ 1
+  (Zähler `recResyncs`, Einblenden); kleiner Rückschritt < 1 wird übergangen.
+- **Wiedergabe:** `ChaseIndex` — Totband [0, 1) Frame ganzzahlig; außerhalb Korrektur mit
+  Zeitkonstante 1000 Frames, höchstens 0,1 % je Frame; Bruchteil linear gelesen (nur Vorwärts);
+  Neuansatz ab 192 Frames (`driftSlips`).
+- **Puffergröße:** `AudioDevices.applyIOBuffer` (im Gerätebereich), angewandt bei jedem Start der
+  Ausgabe-Engine (`AudioGraph.start`) und der Eingangs-Engine; Einstellung `audioIOBufferFrames`.
+Tests: `AudioLoopDriftTests` (ChaseIndex, DeviceClock, Aufnahme/Wiedergabe unter Drift).
+
+### Codex-Prüfung 5 (ab v1.20.44, R5-01…R5-08)
+
+- **Geräteuhr stetig (R5-02):** `DeviceClock.smooth` liefert `Mapping(host, ticksPerFrame,
+  discontinuity)`. Blockbeginn = vorhergesagtes Ende des vorigen Blocks; Phasenkorrektur
+  √2·ω·e geht in die Steigung des laufenden Blocks (ω je Blocklänge). Aufeinanderfolgende
+  Blöcke grenzen lückenlos aneinander. Ungültige Werte (Rate, Hostzeit, Sample-Zähler) setzen
+  neu auf; `discontinuity` geht an `consumeInput` (Aufnahme interpoliert nicht über die Lücke)
+  und `renderOutput` (Lesepunkt neu). Zähler `inClockResets`/`outClockResets`.
+- **Durchlaufnaht (R5-01):** `record` teilt das Interpolationsintervall am Taktbeginn: Positionen
+  davor schreibt der alte Durchlauf (seine Undo-Epoche, Ausblenden beim Beenden), dann wechselt
+  der Zustand (neuer Durchlauf, Ende, Beginn), danach die Positionen ab dem Taktbeginn.
+  `passWrote` wird beim Schreiben selbst gesetzt, nicht am Blockende. Schreibbudget je Block
+  `2n + recordJumpFrames`, zusätzlich zum Kopierbudget. Schreiben über `recPut`/`recSpan`
+  (Methoden mit `inout RecordBudget`, keine eingefangenen lokalen Funktionen — im Debug-Build
+  sonst Boxen und 3× Renderkosten).
+- **Taktanker (R5-03):** Liegt ein Frame hinter dem Materialtakt, bevor der nächste Anker da
+  ist, rechnet Aufnahme und Wiedergabe fortlaufend im nächsten Takt weiter (höchstens ein
+  Takt). Kommt der Anker später als die fortlaufende Lage (Rückschritt < `recordJumpFrames`),
+  hält die Aufnahme die Lage, bis der Eingang sie überholt (`recHeld`); früher → die
+  Interpolation füllt. Diagnose: `recGap`, `recHeld`, `barJumpMax` (größte Abweichung eines
+  Taktbeginns von der fortlaufenden Lage je Probe), `tick.lateTicks`/`reanchors`/`maxWakeMs`
+  (`ClockSource.reanchorCount`).
+- **Puffergröße (R5-04):** `InstrumentRack.setIOBuffer(_:transportRunning:)` nur bei stehendem
+  Transport: Ausgabe- und Eingangs-Engine anhalten, Wert setzen und zurücklesen, neu starten,
+  `onOutputConfigChange` (Vorlauf), Latenzen neu. „Gerät“ stellt den Wert vor der ersten
+  Änderung durch FoF wieder her. Anzeige zeigt die vom Gerät bestätigte Größe und echte Rate.
+- **Lesepunkt (R5-05):** Bruchteil in allen Abspielarten außer Granular: Nachbar = Leseposition
+  des nächsten Zeitframes, nur wenn sie anschließt (±1). Durchlaufnummer zum Lesepunkt, nicht
+  zur Idealposition. Neue Länge oder Abspielart setzt den Lesepunkt neu.
+- **Mithören (R5-06):** Startgatter `monPrimed`: erst lesen, wenn die Reserve (in
+  Eingangsframes: max(Eingangspaket, Ausgangsaufruf × Ratenverhältnis) + `monExtra`) im Ring
+  liegt; vorher Stille mit Ausblenden. Leerlauf blendet vom letzten echten Wert aus und füllt
+  neu; fehlende Frames in `monUnderrun`. `monExtra` geht nach 6000 sauberen Blöcken einen
+  Schritt zurück.
+- **Latenz (R5-07):** Eingangslatenz über Sekunden in Frames der Ausgangsrate umgerechnet.
+- **Effekt-Ablage (R5-08):** Nutzlast strikt (`fofx|Kanal|Platz|Instanz`, Instanz Pflicht);
+  Zielplatz beim Ablegen festgehalten (`expectedTarget`), geänderter Platz → kein Transfer.
+Tests: `AudioTimelineTests`.
+
+### MIDI je Renderblock (ab v1.20.45)
+
+Anlass: iMac 2026-11-22, live Keyboard zum laufenden Sequencer — `AUHostingServiceXPC` stürzte
+zweimal in `MIDI::EventList::PacketReader::read` (AUv2-Übersetzer, `handleMIDIEventList`) ab;
+Instrumente grau, stumm. Ursache nicht belegt; Annahme: zu viele Ereignisse in einem Block.
+- `AUEventQueue.render` gibt höchstens `maxMIDIPerBlock` (128) MIDI-Ereignisse je Block aus;
+  der Rest bleibt in Reihenfolge in der Warteliste (Offset 0 im nächsten Block). Parameter
+  zählen nicht mit. Zähler `deferredMIDI`.
+- Live-Ring: Tonhöhenrad, Kanal-/Tastendruck und Regler (außer Pedal 64 und 120–127) ersetzen
+  einen noch nicht ausgegebenen Wert derselben Art, solange keine Note dazwischen liegt (letzte
+  32 Einträge). Zähler `coalesced`. Diagnose `midiDeferred`, `liveThinned` je Kanal.
+- `scheduleMIDIEventBlock` mit genauer Länge: C0/D0 zwei Bytes, sonst drei.
+Tests: `AUEventBudgetTests`.
+
+**Ab v1.20.46 (Codex R6-01…R6-03, R6-04, R6-05):**
+- Budget `emitBudget` je Warteschlange: AU-Instrumente `maxMIDIPerBlock` (gesetzt in
+  `installInstrumentObserver`), Slice-Quellen unbegrenzt. Gezählt werden Scheduler-Aufrufe nach
+  der Drum-Expansion (`drumCost`: One-Shot-Off 0, Sperrgruppen-On 1 + Gruppengröße); erst
+  Fälligkeit und Veraltung, dann Budget; ein Bündel wird nie geteilt. Abschlüsse
+  (`isRelease`: Note-Off, CC 64–69 aus, 120–127) gehen immer hinaus; ein Off überholt ein im
+  selben Block verschobenes On derselben Taste (`dropDeferredOn`: das On entfällt). Messung
+  `peakEmits`/`peakFrames` je Probe.
+- Ausdünnen nur für Live-Ereignisse (`AUEvent.isLive`) der Arten Tonhöhenrad, Kanal-/
+  Tastendruck, CC 1/2/11, gleicher Status samt Kanal und gleiche Taste/Regler; jedes andere
+  Ereignis ist eine Barriere.
+- `LiveKeys`: abgewiesenes Note-Off bleibt als ausstehend vermerkt (negativer `held`) und wird
+  bei jeder folgenden Nachricht erneut gesendet.
+- Aufnahme: Zustandswechsel (Beginn, Durchlauf, Ende) nur am veröffentlichten Anker; liegt die
+  Fortrechnung schon im nächsten Takt und wäre dort ein Wechsel fällig, hält die Aufnahme
+  (`recHeld`). Lage und Sample des Bezugs werden nur gemeinsam fortgeschrieben.
+  `barJumpMax` aus echten Hostzeiten aufeinanderfolgender Anker.
+- Puffergröße: `SequencerEngine.setIOBuffer` unter `withQuiescentTransport`; `applyIOBuffer`
+  wartet bis 200 ms auf den Istwert, speichert Status/Bestätigung (`lastIOBufferResult`,
+  Diagnose `ioBuffer`); Ursprungswert je Geräte-UID in den Einstellungen.
+Tests: `AUEventBudgetTests`, `AudioTimelineTests.takeStartsAndEndsAtThePublishedAnchor`.
+
+**Ab v1.20.47 (Codex R7):** Die Obergrenze je Block ist **entfernt** (`emitBudget`,
+`drumCost`, `isRelease`, `dropDeferredOn`): sie beruhte auf einer unbelegten Vermutung und
+vertauschte Noten-/Pedalzustände. Alles Fällige geht vollständig und in Reihenfolge hinaus.
+Bleiben: genaue Länge (C0/D0), Ausdünnen der Live-Spielhilfen, Messung `peakEmits` (alle
+Scheduler-Aufrufe einschließlich Parameter und Drum-Expansion, `emitDrum` liefert die Zahl)
+und `peakFrames` (jeder Block).
+- Live-Abschlüsse garantiert: `LiveKeys` merkt sich je Taste Slot **und** Belegung (`heldEpoch`)
+  und schickt Off/Pedal aus/Tonhöhe Mitte mit dieser Belegung (`pushLive(epoch:)`). Ist der
+  Live-Ring voll, vermerkt die Warteschlange den Abschluss (`markLiveRelease`/`…PedalOff`/
+  `…BendCenter`: Bitmasken, fetch-or, an die Belegung gebunden); der Render-Durchlauf gibt sie
+  nach allem Wartenden des Blocks aus (`emitLiveReleases`, exchange) — ohne weitere
+  Keyboard-Nachricht, nie an eine neue Belegung.
+- Puffergröße: `AudioDevices.requestedIOBuffer` überlagert die gespeicherte Wahl während der
+  Umstellung; `InstrumentRack.setIOBuffer(_:done:)` prüft den Istwert ohne Warten auf Main
+  (15 × 20 ms, Auftragsnummer), speichert die Wahl erst bei Bestätigung, löscht den
+  Ursprungswert („Gerät“) erst nach bestätigter Rückstellung. Abgewiesen (Transport) →
+  `done(nil, false)`, nichts gespeichert.
+- Aufnahme: mehr als ein Takt ohne Anker oder Rücksprung des Takts beendet eine laufende
+  Aufnahme (`recAborts`); Loopgrenze über `bar / bars` (auch bei übersprungenem Anker).
+- Pegelanzeigen: Zähler `meters` je Probe (`created`, `resumed`, `cleared`, `layouts`,
+  `windowMoves`, `maxTickGapMs`) zur Ursachensuche „fallen kurz auf null“ (nur Anzeige).
+Tests: `AUEventBudgetTests`, `AudioTimelineTests.takeEndsWhenBarAnchorsStop`.
+
+**Ab v1.20.48 (Codex R8-01…03):** Die Bitmasken für abgewiesene Live-Abschlüsse sind ersetzt
+durch einen **Vorrat im Live-Ring** (`liveRingCapacity` 512, `liveReleaseReserve` 136):
+Anschläge und Regler werden nur angenommen, solange der Vorrat frei bleibt
+(`AUEventRing.push(keepFree:)`); Abschlüsse dürfen ihn nutzen. Je gehaltener Taste steht höchstens
+ein Abschluss aus, dazu Pedal und Tonhöhe (≤ 130) — ein Abschluss findet immer Platz, steht in
+Reihenfolge hinter seinem Anschlag, trägt dessen Belegung (`pushLive(epoch:release:)`) und
+läuft durch denselben Drum-/One-Shot-Weg. Physisches Pedal-Aus (CC64 < 64) und Tonhöhe Mitte
+sind Abschlüsse an die Belegung, an der Pedal/Rad betätigt wurden; der Zustand wird nur nach
+angenommenem Push gesetzt. Rest-Zähler `LiveKeys.releaseRejected` (soll 0 bleiben).
+
+**Pegelanzeigen (v1.20.48):** Ursache „fallen kurz auf null“ laut Diagnose: SwiftUI nimmt die
+Anzeige-Ansichten bei Mausbewegungen bis 20× je Viertelsekunde kurz aus dem Fenster
+(`windowMoves` = `resumed`, `created` 0); jedes Wiedereinhängen setzte die Ballistik zurück.
+Jetzt: zurück ins selbe Fenster binnen 0,5 s → `MeterTicker.add(_:resume: false)`, der Stand
+bleibt. Gilt für Kanal- und Eingangspegel. Test `MeterLayerTests.briefRehostingKeepsTheLevel`,
+`LiveKeysTests.releasesUseTheReserveInOrder`, `…releaseDoesNotReachANewOccupant`.
+
+**Ab v1.20.49 (Codex R8-04, R8-05):**
+- Take an die Transportsitzung gebunden: `BarClock.Window.session` (zählt mit jeder
+  `beginSession`); Beginn merkt `recSession`, eine andere Sitzung beendet den Take vor dem
+  ersten Frame der neuen (`recAborts`). Take-Beleg `takeWrote` über den ganzen Take, getrennt
+  vom Durchlauf-Undo (`passWrote`).
+- Puffergröße: Auftrag gebunden an die Geräte (Ausgang des Graphen und laufender Eingang,
+  gemeinsames Gerät einmal, UIDs); `requestedIOBuffer` gilt nur für diese UIDs
+  (`preferredIOBuffer(for:)`); ohne Graph wird der Ausgang direkt gesetzt. Bestätigt erst,
+  wenn alle Geräte ihren Zielwert melden; Ausgangswechsel während der Prüfung → verworfen,
+  nichts gespeichert; „Gerät“ vergisst Ursprungswerte aller beteiligten Geräte erst danach.
+Test `AudioTimelineTests.newSessionEndsTheTake`.
+
+**Ab v1.20.50 (Codex R9-01, R9-02, R9-04):**
+- Live-Push meldet `LivePush` (`accepted`/`ignored`/`full`); Besitz (gehaltene Taste, Pedal,
+  Rad) entsteht nur bei `accepted` — abgeschaltetes Instrument oder fremde Belegung erzeugen
+  keinen Scheinbesitz, die Vorratsschranke gilt damit. Zähler `liveReleaseRejected` in der
+  Diagnose (`tick`-Zeile, soll 0 bleiben).
+- `BarClock`-Sitzung als Seqlock: `beginSession` ungerade während des Umbaus; `window()` gilt nur
+  bei gleicher gerader Nummer vor und nach dem Ankerlesen, sonst `unstable` → der Eingangsblock
+  ändert keinen Zustand. Abweichende Eingangsrate beendet einen laufenden Take über
+  `finishRecording` (Take-Beleg bleibt).
+- `MeterTicker`: Neustart nach weniger als 0,5 s Stillstand setzt die Anzeigen nicht zurück
+  (alle Anzeigen gleichzeitig umgehängt).
+- Gegenprobe: `newSessionEndsTheTake` scheitert ohne Sitzungsvergleich (erster Frame der neuen
+  Sitzung im selben Takt). Test `LiveKeysTests.inactiveQueueCreatesNoOwnership`.
+
+**Puffergröße ab v1.20.53 (ersetzt den Pufferauftrag aus v1.20.47…51; Codex R10-02/03,
+Entscheidung Stephan 2026-11-22):** Kein Bestätigungsauftrag, keine Rückstellautomatik. Die Wahl
+wird gespeichert und im Stillstand (`withQuiescentTransport`) einmal angewendet: Engines
+anhalten, Ausgang setzen (Graph oder ohne Graph das Systemgerät), Eingang beim eigenen Start,
+neu starten. Maßgeblich ist danach allein der **Istwert**: `IOBufferWatch` lauscht auf
+`kAudioDevicePropertyBufferFrameSize` der aktiven Geräte (Ausgang, Eingang); jede Änderung —
+auch eine spät übernommene — führt über `ioBufferObserved` zu neuem Clock-Vorlauf
+(`onOutputConfigChange`) und neuer Anzeige (`InstrumentRack.ioBufferDidChange`). Die
+beobachteten Geräte werden nach jedem Graphstart/-umbau und Gerätewechsel nachgeführt.
+„Gerät“ stellt den Ursprungswert je UID her; er bleibt gespeichert. Damit entfallen
+`requestedIOBuffer`, `IOBufferJob` und das Überholen von Aufträgen.
+
+*Historisch —* **Pufferauftrag ab v1.20.51 (Codex R9-03):** Entscheidung als reiner Wert
+`AudioDevices.IOBufferJob` — gebunden an den aktiven Satz (Ausgang, Eingang; gemeinsames Gerät
+einmal) mit ID, UID und Nennrate; Gerät ohne UID → `unbound`, nichts geändert. Jede Rückfrage
+(20 ms, höchstens 15) vergleicht den aktiven Satz neu: anderes Gerät in einer Richtung oder
+Ratenwechsel bei gleicher UID → `superseded`; bestätigt nur, wenn jedes Gerät seinen Zielwert
+meldet; sonst nach Ablauf `failed`. Je Gerät genau eine Aktion (Graph setzt seinen Ausgang,
+ohne Graph direkt; Eingang beim eigenen Start). Bei `failed`/Gerätewechsel gehen die noch
+vorhandenen Geräte des Auftrags auf die gespeicherte Wahl zurück (keine verspätete HAL-Übernahme
+bleibt stehen). Ein neuer Auftrag meldet den alten ausdrücklich als überholt
+(`done(nil, false)`). Staging-Regel: Der Transport darf während der Rückfrage starten; Vorlauf
+und Anzeige folgen dem Istwert bei Abschluss (`onOutputConfigChange`). Tests `IOBufferJobTests`.
+
+**AU-Adaptergrenzen ab v1.20.52 (Codex R6-08):** Render-Observer von Instrument und Effekt
+stellen bei `frameCount == 0` nichts zu und verbrauchen nichts (`zeroBlocks`). Offsets relativ
+zu `AUEventSampleTimeImmediate` bleiben < 4096 (`AUEventQueue.immediateOffset`, größere auf
+4095, `offsetClamped`). Beide Zähler je Kanal in der Diagnose. Offen: Zyklusbesitz bei
+überlappenden Pre-Callbacks (nur gemessen, `overlaps`).
+Bezifferter Rückfall: nur Blöcke > 4096 Frames sind betroffen (die Auswahl reicht bis 1024);
+dort fallen Ereignisse ab Frame 4096 auf 4095 — bei 8192 Frames/48 kHz bis 85 ms zu früh.
+Ab v1.20.53 zählen auch die Effekt-Warteschlangen (`fxZeroBlocks`, `fxOffsetClamped`).
+
+**Live-Zulassung ab v1.20.53 (Codex R10-01):** `pushLiveResult` und `push` lesen erst die
+Generation, dann „aktiv“, dann die Belegung. Main schaltet immer ab mit `setActive(false)` vor
+`invalidate()` (auch beim Ein/Aus-Feld). Sieht ein Produzent noch „aktiv“, ist seine
+Generation die alte — sein Ereignis fällt im Render weg; ein Anschlag nach dem Ausschalten
+erklingt nie. Alle-Noten-aus beim Ausschalten über `pushPanic` (an der Sperre vorbei, neue
+Generation). Gehaltene Abschlüsse sind an die Belegung gebunden: nach Panik bei gleicher
+Belegung kann ein Off noch ankommen — harmlos (Note ist bereits aus). Test
+`LiveKeysTests.noteDuringDisableDoesNotSoundAfterPanic` (Haken `_afterLiveGenerationLoaded`).
+
+## Spurfarbe und Wellenform (ab v1.20.28)
+
+Spurfarbe: ein Menüeintrag öffnet `TrackColorPalette` (NSPanel an der Maus, 16 Felder + Farbrad,
+Schreibweg `setTrackColor` mit Undo). Grund: macOS 12 zeigt in SwiftUI-Menüs keine Symbole.
+Wellenform der Loop-Spur: Abschnittszahl = Bildpunktbreite der Anzeige (`setWantedBuckets`,
+100…4096); Änderung stößt `kickDisplays` an.
+
+## Mithören: Taktbrücke mit veränderlicher Leserate (ab v1.20.27)
+
+`AudioLoopCore.readMonitor`: Ausgang liest den Mithör-Ring mit Schrittweite
+`Eingangsrate/Ausgangsrate × (1 + Korrektur)` und interpoliert linear (Vorgängerframe gemerkt).
+Korrektur = PI auf gemittelten Füllstand minus Sollwert (`monitorKp` 1e-5, `monitorKi` 1e-9,
+±1 %). Sollwert nach 200 Blöcken = max(Mittel, größter Eingangsblock + Ausgangsblock + 64).
+Notgrenze `monitorMaxDepth` 8192. Kein Verwerfen/Wiederholen einzelner Frames mehr (bis
+v1.20.26, iMac knarzte: Korrektur in jedem Block). Diagnose `monCorrPPM`/`monFill`/`inFrames`/
+`outFrames`. Tests: `AudioLoopDriftTests.monitorFillLevelIsRegulated`, `monitorKeepsRampSmooth`.
+`LiveKeys` hält das Rack (`owner`); `MIDIManager.deinit` ruft `cleanup`.
+
+## Ohne Sandbox (ab v1.20.26)
+
+Entscheidung Stephan 22.11.2026. Die Sandbox-Ausnahme `temporary-exception.audio-unit-host`
+löste je neuer Version (Code-Hash, `com.apple.audio.SandboxHelper`) den Systemdialog
+„Sicherheitseinstellungen senken“ aus; ohne sie lädt in der Sandbox ein nicht sandbox-sicheres
+Plug-in (Odin2) gar nicht. FoF läuft deshalb ohne Sandbox (`ENABLE_APP_SANDBOX = NO`,
+Entitlement nur `device.audio-input`, gehärtete Laufzeit bleibt). Plug-ins weiter nur
+out-of-process (`PluginLifecycle.instantiate`). `SandboxMigration.run()` in `VintageSequencerApp.init`
+übernimmt einmalig Einstellungen und Notizen aus dem Container. Lesezeichen nur über `Bookmarks`
+(mit Sicherheitsbereich, sonst einfach). Testhost schreibt seither in die echten Einstellungen
+und nach `/tmp` bzw. `NSTemporaryDirectory()` außerhalb des Containers.
+
+## Nur Sichtbares bauen, Laufanzeigen auf Ebenen (ab v1.20.10)
+
+Codex-Review `.agent_handoff/latest_codex_review_lane_hosting.md` (LH-01…06).
+
+- **Kein Bildtakt im Fenstergraphen.** Eine `TimelineView` (oder Animation mit Bildtakt) im
+  Hauptfenster löst je Bild den Layout-/Render-Durchlauf des ganzen Fensters aus; ein
+  eingebettetes `NSHostingView` koppelt über sein Layout ebenfalls ans Fenster. Laufende
+  Anzeigen (Pegel, Position, Loop-Eingang, Loop-Wiedergabeort) sind Ebenen am `MeterTicker`
+  und schreiben nur bei geändertem Pixel-/Textstand; Blinken ist eine CA-Animation. Neue
+  Laufanzeigen folgen diesem Muster.
+- **Faule Spurliste** (`LazyVStack`). Nichts Globales darf aus gezeichneten Zeilen kommen:
+  Lane-Topologie (Scrollbreite) aus dem Modell (`LaneShapes.of`; Struktur/Patternwechsel über
+  `MainView`, Inhalt/Einklappen über `SequencerEngine.scheduleLaneShapes`). `TrackDragState`:
+  Zeilen ohne Rahmen liegen vor der ersten bzw. hinter der letzten gebauten; Höhen zuletzt
+  gemessen, sonst geschätzt. Zustand weggescrollter Zeilen (Koordinator, Auswahl) ist nicht
+  garantiert erhalten.
+- **Sichtbare Steps** (`StepWindow`): Lage von Step i = `(slot · i).rounded(.toNearestOrEven)`
+  wie `distributedStepWidth`; Platzhalter halten die Breite; Ausschnitt in Blöcken zu 8 plus
+  ein Block Rand; aktive Zellen (Edit-Card, Drag-Quelle) bleiben gebaut.
+- **LED-Zustellung** höchstens alle 16 ms (bis zu ~16 ms später als fällig, nur Anzeige);
+  `cancelPending` setzt die Drossel zurück.
+- **Vielfach wiederholte Zellen zeichnen, nicht zusammensetzen** (ab v1.20.11): SwiftUI platziert
+  bei Scroll/Zoom jede Teilansicht neu; die Step-Taste ist deshalb ein `Canvas` (`StepFace`) aus
+  einem reinen Wertetyp (`StepFaceModel`). Änderungen am Aussehen gehen in `StepFace.draw` und
+  `StepFaceReference` gleichzeitig, bis die Vorlage entfernt wird; `StepFaceTests` hält beide
+  gleich. Messung 32×64 (Debug): Scrollbild 11 ms, Zoombild 59 ms.
+- **Mixer-Kanalzüge mit Vergleichsgrenze** (ab v1.20.13): `MixerContent` beobachtet das Rack
+  und reicht jedem `ChannelStrip` dessen Zustand als Werte; der Zug ist `Equatable` und läuft nur
+  bei eigener Änderung neu. Liest ein Kanalzug künftig weiteren Rack-Zustand im eigenen `body`,
+  gehört der Wert in die Eingänge und in `==` — sonst zieht die Anzeige nicht nach
+  (`MixerObservationTests`). Anzeigen lesen die Ausgangsrate über `outputSampleRate`
+  (gemerkt), Verdrahtung über `mixFormat` (frisch).
+- **Tastenreihe je Lane** (ab v1.20.14): `StepGridView` zeichnet die sichtbaren Tasten in
+  einem `StepRowCanvas` (Werte `StepRowCell`, `.equatable()`); Bild je Taste aus
+  `StepFaceModel.make`. Der laufende Step ist eine eigene `StepButtonView` darüber, gebaut von
+  `PlayheadReader` (beobachtet nur den Playhead der Spur). Eingaben: eine `DragGesture`
+  (Mindestweg 0) je Lane; unter 8 pt = Klick auf `stepIndex(at:)`, sonst Step-Sitzung, wenn
+  der Startpunkt auf einer Taste liegt, sonst Rubber-Band. Sekundärklick weiter über
+  `SecondaryClickCatcher`. Neue Tastenzustände gehören in `StepFaceModel`/`StepRowCell`, neue
+  Tastenbedienung in `StepGridView.tap`/`stepDragChanged` — nicht als Ansicht je Taste.
+  Ab v1.20.16: Ziel beim Drücken (`LanePress.start/step`, neuer Startpunkt = neuer Druck), Klick
+  nur bei Loslassen auf derselben Taste, über der Reihe nur `StepPlayheadLED` (+ Pad-Fortschritt),
+  `onDisappear` bricht die eigene Sitzung ab. CC-Doppelklick = `NSEvent.clickCount` beim Drücken.
+- **Step-Markierung** (ab v1.20.17): Die Menge lebt im `StepGridCoordinator` der Zeile;
+  `StepSelectionState` (an der Engine, als EnvironmentObject) kennt nur Spur und Zahl und hält
+  höchstens eine Spur markiert (`report` leert die vorige). Leser: `StepSelectionStatus`
+  (Statusleiste) und `StepSelectionCommands` (einzige Stelle der Kürzel ⌘A/⌘C/⌘V/⌫/⌘I/⎋, einmal
+  je Fenster). Zeilen beobachten den Zustand nicht, sie melden (`connectSelection`, `touch`).
+  Ist ein `NSText` Ersthelfer, gehen ⌘A/⌘C/⌘V/⌫ an ihn. Keine Kürzel je Zeile einführen.
+  Ab v1.20.18: berührte Spur (`LaneFocus`, nur Step-Spuren) als Rahmen über das Blatt
+  `LaneFocusRing`; nur dieses Blatt beobachtet den Fokus.
+- **Breite langer Steps** (ab v1.20.24): `LaneData.widthMode` — 0 Auto, −1 zeitgetreu
+  (`displayNumerator/Denominator` = Steplänge), −2 halb (Nenner × 2), 1…8 fest (nur ältere
+  Dateien). „Gruppe“ fällt immer auf Auto (eine Breite je Spur, `StepWindow` setzt gleiche Slots
+  voraus). `longStepLines` rechnet in gebrochenen Slots.
+- **Playhead als Anschlag** (ab v1.20.19, Codex R15-06): `TrackPlayhead.hit` (Step, Beginn =
+  Tick-Hostzeit des Ereignisses, Nummer). `PlayheadReader` liefert den Anschlag; Fortschritt langer
+  Steps hängt an `.id(hit.generation)` und rechnet ab `hit.start`; animiert wird nur
+  die Streckung einer Core-Animation-Ebene (`PadProgressNSView`, ab v1.20.23; vorher
+  `scaleEffect` mit `withAnimation`, unter macOS 12 lief die Lage mit). SwiftUI animiert am
+  Balken nichts. Ab v1.20.25: Inhalte mit mehreren Ansichten in einem Overlay immer in einem
+  ausdrücklichen `ZStack(alignment:)` — macOS 12 stapelte LED und Balken sonst senkrecht und
+  mittig (Balken 1,5 Steps versetzt). Balken nur
+  ab einem Takt Steplänge (`PadProgressBar.shows`, ab v1.20.22). `set` ohne Beginn veröffentlicht
+  nur bei anderem Step.
+- **Bedienungshilfe der Reihen** (ab v1.20.19, Codex R15-04): `LaneA11yElements` über der
+  Zeichnung, nur bei `accessibilityVoiceOverEnabled` (Tests: `laneAccessibilityForced`). Inhalte aus
+  denselben Zellen wie die Zeichnung (`LaneA11yItem.steps/knobs`); Aktionen über die normalen
+  Schreibwege (`toggleActive`, `transpose`, `setKnob`). Neue Zellzustände dort mit eintragen.
+- **CC-Knopfreihe** (ab v1.20.15): `CCLaneBodyView` zeichnet den sichtbaren Ausschnitt
+  (`StepWindow` über `stepLengthNumerator/Denominator`) in `CCKnobRowCanvas`; Lage der Teile in
+  `CCKnobLayout` (Trefferkreis = Bogenring wie `.contentShape(Circle())` in `KnobView`). Drehen
+  schreibt live ohne Undo wie bisher (`setKnob`). `KnobView` bleibt für Einzelknöpfe (Edit-Card,
+  Transport); deren Kappe `KnobFace` ist ein Canvas (Vergleich `KnobFaceReference`).
+- **Plug-in-Latenzen** (ab v1.20.15): `updateRouteLatencies` liest jede Einheit höchstens einmal
+  je Durchlauf (`passLatencies`); außerhalb eines Durchlaufs frisch. Out-of-process kostet eine
+  Abfrage ~40 µs (XPC).
+- Zurückgestellt (LH-01): Spurinhalt in eigener AppKit-Clip-Ebene. Nach v1.20.11 liegt das
+  Scrollbild unter einem Bildtakt; erst bei neuem Messbefund wieder aufnehmen.
+
+## Zeilen beobachten die Engine nicht (ab v1.20.8)
+
+Codex GUI-P04 / IR-01–IR-04 (`.agent_handoff/latest_codex_review_insert_rerender.md`).
+
+- Wiederholte Views der Spurzeile (`TrackRowView`, `TrackHeaderView`, `StepGridView`,
+  `CCLaneBodyView`, `CCLaneHeaderView`, `CornerHandlesView`, `StretchHandleView`,
+  `TrackRowChrome`, `AudioLoopRowView`, `StepButtonView`) holen die
+  Engine über `@Environment(\.sequencerEngine)` — nur für Aktionen und stille Lesungen, nie als
+  Abhängigkeit. Reaktive Darstellungswerte kommen aus dem TrackViewModel, schmalen Zuständen
+  oder Umgebungswerten (`\.projectMeter` aus `MainView`). Neue Zeilen-Views dürfen kein
+  `@EnvironmentObject engine` einführen; Tests, die Zeilen ohne `MainView` hosten, setzen
+  `\.sequencerEngine` selbst (sonst klare `fatalError`-Meldung).
+- `MainView` baut die Zeilen bei Engine-Signalen neu; `TrackRowView: Equatable` + `.equatable()`
+  ist die Vergleichsgrenze. Verglichen werden nur Werte, die die Zeile wirklich zeigt
+  (ViewModel-Identität, Index, letzte/einzige Spur) — nicht die Spurzahl, sonst läuft beim
+  Anhängen jede Zeile.
+- Publizierte Zustände, die jede Taste beobachtet (`MIDILearnState`), werden nur bei echter
+  Änderung geschrieben. Gleichbleibende Zuweisungen an `@Published` feuern trotzdem.
+- Nachweis: `ObservationHygieneTests.insertingATrackRunsOnlyTheNewTracksButtons`.
+
+## Playhead je Spur, begrenzte Zustellung (ab v1.20.7)
+
+Codex GUI-P02/P03/P04 (`.agent_handoff/latest_codex_review_gui_performance.md`).
+
+- Der Tick meldet je Step-Wechsel **Slot + Epoche** der Runtime-Bindung (`DisplayEvent`), nicht
+  den Track-Index. Main löst über `slotOwner` (Umkehrung von `slotByTrack`, gepflegt in
+  `runtimeBinding`/`releaseUnusedSlots`/`beginRuntimeSession`) zur Track-Identität auf; eine
+  nicht mehr aktuelle Bindung (frühere Sitzung, freigegebener Slot) fällt weg.
+- `PlaybackDisplayState` hält je Identität einen `TrackPlayhead` (`@Published step`). Das Objekt
+  selbst veröffentlicht nichts. `PlayheadGate`/`CollapsedPlayhead` beobachten nur den Playhead
+  ihrer Spur: ein Step-Wechsel weckt nur die Zellen dieser Spur (`ObservationHygieneTests`).
+- Zustellung: Warteschlange nach geplantem Tick-Zeitpunkt, höchstens 4096 Einträge, genau ein
+  Wecker (`DispatchWorkItem`) auf dem frühesten. Beim Wecken alle fälligen Einträge, je Spur nur
+  der neueste Stand (Rückstau → ein Bild statt vieler). `cancelPending` bei Start/Stopp.
+  Überlauf verwirft die ältesten Einträge, wendet nie vorzeitig an (ab v1.20.9, Codex AR-04).
+- Patternwechsel: `clearAll(except:)` lässt die Spuren des neuen Patterns stehen (der Tick
+  kann vor Main gewechselt haben) und verwirft ausstehende Einträge der anderen.
+- Strukturänderung: kein globales Dunkelschalten mehr; entfernte Spuren verlieren ihren Playhead
+  über `pruneVMCache`; `prune` entfernt auch ihre ausstehenden Einträge (ab v1.20.9, AR-03).
+  Neue Spur beginnt dunkel und leuchtet mit ihrem ersten Step.
+- Gespielte Noten (`lastFiredNotes`, ab v1.20.9, Codex AR-01/02): das NotesFired-Ereignis trägt
+  ebenfalls Slot + Epoche und wird wie der Playhead zur Identität aufgelöst. Der Clear nach
+  Gate-Dauer vergleicht die Anschlagsgeneration des ViewModels, nicht den Noteninhalt.
+  `lastFiredNotes` dient zusätzlich den sofortigen Note-Offs bei Entfernen/Patternwechsel;
+  maßgeblich für hängende Noten bleibt das Notenbuch.
+
+## Pegelanzeigen auf Ebenen (ab v1.20.6)
+
+Vorbild XAir R2-322 K4, Codex GUI-P01 (`.agent_handoff/latest_codex_review_gui_performance.md`).
+
+- `MeterLayerView` (`Views/MeterLayer.swift`): Ebenen einmal aufgebaut (Übersteuerungsfeld, zwei
+  Bahnen, je Balken ein beschneidender Rahmen mit festem `CAGradientLayer` über die volle Höhe).
+  Je Bild ändert sich höchstens die Rahmenhöhe der Balken und die Farbe des Übersteuerungsfelds,
+  und nur bei geändertem Pixelstand (auf Backing-Pixel gerundet). Implizite Animationen aus.
+  Nach dem Abklingen null Ebenenänderungen (Test `MeterLayerTests`).
+- `MeterTicker`: ein 30-Hz-Timer je Fenster im Common-Modus der Main-RunLoop (macOS 12 ohne
+  `NSView.displayLink`), Hosts schwach registriert über `viewDidMoveToWindow`. Läuft nur mit
+  Hosts und sichtbarem, nicht minimiertem Fenster (`occlusionState`); eine inaktive App gilt als
+  sichtbar. Nie als MIDI-/Audio-Takt verwenden.
+- `LevelMeter.take()` verbraucht: genau eine Anzeige je Quelle. `meterResume` (Anmelden, Wiederanlauf
+  des Takts, Quellen-/Laufwechsel) verwirft die während der Pause aufgelaufene Spitze.
+- dB-Ziffern zeichnet SwiftUI als ruhende `Canvas`-Ebene darunter; Geometrie aus
+  `MeterLayerView.barFrames`.
+- Erledigt: Playhead je Spur, begrenzter Scheduler (v1.20.7), Einfügeweg (v1.20.8). Offen
+  (Codex GUI-P05): Sichtbarkeit beim Scrollen.
+
+## Synchroner Einstieg (ab v1.20.2)
+
+- Eine Runtime, deren Epoche nicht passt (neue, duplizierte oder per Undo zurückgeholte Spur),
+  wird im Tick frisch angelegt. Liegt der Tick nach dem Abschnittsbeginn (`pulse > rtOrigin`),
+  setzt `TickKernel.join` den Zustand nach Puls `pulse − rtOrigin − 1`, als hätte die Spur ab
+  dem Abschnittsbeginn gespielt; der laufende Tick zählt dann normal. Regel wie der Akkumulator:
+  Step k beginnt am ersten Puls ≥ S_k. Rechnung im Rest modulo Durchlauf (Ping-Pong 2n−2
+  Schritte), ohne Allokation. Zufall: Raster wie vorwärts. Bezug ist der Abschnitt, nicht der
+  aktuelle Stand anderer Spuren (die nach Änderungen der Stepzahl davon abweichen können).
+
+## Transportbesitz (ab v1.20.0; ersetzt `ExtStart`, `isPlayingRT`, `clockIsInternal`, `stopCleanupPending`)
+
+Quelle: `Engine/TransportCore.swift` (reiner Kern), `TickKernel.transport`/`transition`/`enterTick`,
+`SequencerEngine` (Abschnitt „Transportbesitz“), `MIDIManager.onTransportRT`, `ClockSource.start(token:)`.
+Entwurf und fünf Codex-Runden: `.agent_handoff/design_transport_phase.md`, Kernabnahme
+`latest_codex_review_transport_phase_v5b.md`.
+
+- **Ein Wert:** `TransportWord` (UInt64): Phase `stopped/armed/mainBusy/running/stopping`, Quelle
+  INT/EXT, Folgestart `f` mit Herkunft (lokal/Master, im selben CAS), Aktivierung `a` (26 Bit),
+  Sitzung `s` (32 Bit). Ob gespielt wird,
+  entscheidet nur er; `isPlaying` ist die UI-Übernahme einer Sitzung.
+- **Jeder Befehl ein Übergang** (`kernel.transition`): laden → entscheiden (`TransportCore`) → CAS;
+  bei Verlust mit dem gelesenen Wert neu entscheiden; „keine Wirkung“ linearisiert am Laden. MIDI
+  (FA/FB/FC auf dem Read-Thread, `TransportCore.midi`) und Main (Play/Stop/Quelle/Songende/
+  Planinstallation, `TransportCore.local`/`enterMainBusy`/`leaveMainBusy`/`finishStopping`). Die
+  Reihenfolge der CAS ist die Reihenfolge der Befehle. Durchlaufzahl: Lastannahme, gemessen
+  (`transportRetries`-Diagnose), kein Retry-Limit.
+- **Externe Befehle** wirken nur bei Quelle EXT: FA/FB aus armed → running; FA im Lauf → stopping·f
+  (Neustart, Entscheidung A, vorläufig); FB im Lauf ohne Wirkung; FC → stopping bzw. löscht f;
+  in stopping/mainBusy setzen FA/FB f. Danach nur `main.async { reconcileTransport }`.
+- **Main ist Nachbereiter** (`reconcileTransport`, inhaltslos, idempotent): running ohne UI →
+  `takeOverUI` (einmal je Sitzung); stopping ohne Abschluss → `finishStop`; ClockSource folgt dem
+  Wert (`syncClockProducer`: läuft genau bei running·INT mit dessen Token).
+- **Abschluss** `finishStop(s)`/`completeStop(s)`: UI aus, ClockSource aus, Quieszenz (150 ms
+  Spin, sonst alle 20 ms, gebunden an `s`), Teardown, Songende-Entscheidung unmittelbar vor dem
+  Flush (siehe unten), Offs, CAS stopping→mainBusy, Plug-in-Transport und Zweigpläne unter Besitz
+  (`ownsQuiescentTransport`), nächste Sitzung (EXT immer, INT nur bei f), verlassen (f → läuft).
+- **Tick-Zutritt** `enterTick(.int(token)/.ext(token)/.watchdog)`: CAS `activeTick`, dann Wert lesen
+  (Dekker mit jedem Stopp-CAS, seq_cst): running, passende Quelle, gleiches Token. INT-Token reicht
+  die ClockSource durch, EXT-Token erfasst der Puls beim Empfang. Ein Puls aus einer früheren
+  Aktivierung (Neustart, Quellenwechsel, auch Rückkehr zur gleichen Quelle) wird abgewiesen.
+  Annahme: kein Puls überlebt 2²⁶ Aktivierungen. Off-Wächter: running·EXT, beliebige Aktivierung.
+- **Quelle:** Wechsel im Lauf → neue Aktivierung, Sitzung läuft weiter; im Stopp → Vorbereitung
+  der neuen Quelle; im Abschluss → gilt ab dem CAS, f verfällt.
+- **Songende:** Beleg `(T, s)` = für T geplant (Offs, Loop-Fenster, 0xFC liegen schon mit
+  Zeitstempel T in den Ausgaben). Main setzt zum Zeitpunkt T `running·s → stopping` (nur dieselbe
+  Sitzung). Der Abschluss liest den Beleg der Sitzung selbst, gleich wer den Stopp gewann (kein
+  zugelassener Tick mehr aktiv, keine neue Sitzung vorbereitet), und entscheidet unmittelbar vor
+  dem Flush: 0xFC-Zeit (T+1) zurück → natürlich (kein Flush, kein zweites 0xFC, Loops und
+  Plug-in-Transport enden auf T); sonst regulär (Flush verwirft das geplante Ende, Ende jetzt).
+  Stopp heißt: neue Tickzutritte sofort gesperrt, zugelassene Arbeit darf fertig werden, Ausgaben
+  schließen nach bewiesener Quieszenz. Grenze: ein lokaler regulärer Stopp sendet sein eigenes 0xFC
+  unabhängig vom Ausgang des Flush; verstreicht T zwischen Uhr-Lesen und Flush, kann ein schon
+  zugestelltes geplantes 0xFC daneben stehen. Keine Exactly-once- oder Zustellgarantie.
+- **Transportausgabe nach Ursprung:** 0xFC nach einem lokalen Stopp (Benutzer, Songende) und beim
+  Abschluss jeder Sitzung, deren 0xFA FoF selbst ausgab, auch nach Quellenwechsel und externem
+  Stopp (kein unbeendetes eigenes Startsignal): EXT-0xFA von Main (`ownStartSession`, Main seriell,
+  liegt vor jedem Abschluss), INT-0xFA vom Tick (`rtOwnStart`, nur wenn tatsächlich gesendet; Main
+  verbraucht den Beleg nach Quieszenz). Natürliches Songende: das geplante 0xFC schließt ab. Externer
+  Stopp oder Neustart einer vom Master gestarteten Sitzung gibt nichts aus — FoF spiegelt den
+  Master nicht; dass dessen Befehle alle Empfänger von FoF erreichen, folgt daraus nicht. 0xFA: INT mit dem
+  ersten 0xF8; EXT nur, wenn der verbrauchte Folgestart lokal war (Herkunftsbit im Wert; lokales
+  Play → FC → FA ist ein Start vom Master, ohne 0xFA). Grenze: Flush erreicht
+  die virtuelle Quelle nicht (bereits ausgelieferte Zukunftsereignisse bleiben).
+- **Planinstallation** (`withQuiescentTransport`): enterMainBusy aus stopped/armed, keine neue
+  Sitzung; ein FA darin startet danach dieselbe vorbereitete Sitzung; verliert der Eintritt gegen
+  einen RT-Start, bleibt der Plan beim Rack ausstehend und greift im nächsten Abschluss.
+- **Prüfung:** `TransportCoreTests` (Breitensuche über erreichbare Zustände bis Tiefe 12, Laden/CAS
+  getrennt, unabhängige Wirkungstabelle, Übergangstabelle, Gegenprobe 8 Kernfehler),
+  `TransportIntegrationTests` (erzwungene Verluste, alte Token, Stopp vor T, aufgeschobener Stopp
+  mit Folgestart). Offen: CoreMIDI-Serialität (Annahme), RT-Laufzeit unter Konkurrenz,
+  virtuelle Quelle beim Flush, Hardware.
+
+## Multi-Out und Zweigausgleich (ab v1.19.0)
+
+Entwurf: `.agent_handoff/design_multiout_v1.19.md`. Verträge:
+
+- **Modell:** Aux-Kanal = `ChannelSource.aux(AuxInput(channel, bus ≥ 1))`. Spuren spielen nie auf
+  einen Aux (`setOutput`, Laden). Kein `renderRate` für Aux.
+- **Auflösung/Ist:** `AuxRouting.resolve` (rein) liefert den Soll-Zustand; `.connected` zeigt die
+  UI nur mit bestätigtem `Link` (Quelle, Generation, Bus, Rate, Kanalzahl, Ziel). Doppelter Bus:
+  der in der Kanalreihenfolge erste. Gescheiterter Anschluss: gesperrt bis neue Eltern-Generation,
+  neue Eingangswahl oder „Erneut verbinden“.
+- **Graph:** Hauptzweig mit Aux wird am bisherigen Ziel busgenau getrennt (`keepHeadOutputs`), die
+  übrigen Ausgänge bleiben. Jeder Anschluss prüft danach Format und tatsächliche Verbindung;
+  scheitert er, prüft `repairAuxParents` (ein äußerer Durchlauf) alle Abgänge des Instruments und
+  verbindet fehlende neu (AVAudioEngine trennt beim abgelehnten Format auch andere Busse, gemessen).
+- **Observer:** je Bus ein Render-Aufruf; Zustellung nur beim ersten je Zyklus
+  (`HostBinding.beginsCycle`, Kennung Hostzeit bzw. Samplezeit, Rücksetzen beim Installieren).
+- **Zweigausgleich:** `BranchDelayUnit` als letztes Glied jedes Zweigs eines Instruments mit Aux
+  (Haupt und Aux), in Geräterate, fester Ring 65 536 Frames aus dem Initialisierer, Ziel als Atomic,
+  `latency = 0`. `BranchPlan.compute`: Zweiglatenzen erst quantisieren, dann `D = max − L`;
+  Instrumentlatenz einmal; Vorlauf der Queue `min(100 ms, I + L_max)`; über 250 ms bzw. Kapazität
+  kein Ausgleich (`.tooLarge`), ungültige Angaben/Rate `.invalid`. Effekt-Vorläufe zählen die
+  nachgelagerte Verzögerung ihres Zweigs.
+- **Planwechsel:** nur über `SequencerEngine.withQuiescentTransport` (kein Spielzustand, kein
+  aufgeschobenes Aufräumen, kein aktiver Tick, EXT-Schalter exklusiv übernommen), als Stapel über
+  alle Instrumente (erst nicht mehr besessene Zweige auf 0, dann Zielwerte). Während der Wiedergabe
+  bleibt der alte Plan vollständig (`.pending`); eingesetzt bei `transportStopped` bzw. nach dem
+  aufgeschobenen Aufräumen (`transportQuiesced`). Der Hauptzweig behält seine Stufe, solange ein
+  Plan mit Aux-Zweigen eingesetzt ist. Keine Render-Transaktion: einzelne Atomics greifen je Block.
+- **EXT-Startschalter:** seit v1.20.0 ersetzt durch den Transportbesitz (Abschnitt oben); das
+  Tor ist `withQuiescentTransport` über `mainBusy`.
+- **Schreibwege:** Aux anlegen/entfernen/Eingang wählen/erneut verbinden: Rack, kein Undo, Projekt
+  geändert, Routing.
+- **Anzeige (ab v1.19.1):** `AuxRouting.compensation` je Elternkanal; Instrument-Platz
+  (`InstrumentSlotTitle`) und Aux-Eingang zeigen nur Abweichungen (ausstehend, zu groß, ungültig).
+
+## Eingangspegel der Loop-Spur (ab v1.18.42)
+
+Senkrechter Balken am rechten Rand des Loop-Spurkopfs. Eigenes Blatt `LoopHeaderMeter` beobachtet
+nur `AudioLoopDisplay`; der Bildtakt (30 Hz, `TimelineView`) läuft nur bei `status.inputActive`.
+Ballistik und Abfrage über `AudioLoopCore.takeInputPeak()` wie seit v1.18.27.
+
+## Rasterlinien (ab v1.18.41)
+
+Zeitgetreue Lanes (Steplänge ≤ 1/8): Linien im Sechzehntelraster der Slots (Schlag, Gruppe,
+Taktstrich), gemeinsam über alle solchen Lanes. Lanes mit langen Steps (`LaneData.isLongStep`)
+zeichnen Steps in eigener Breite; ihre Linien kommen aus `StepBeatLinesView.longStepLines`: an
+jeder Stepgrenze, deren Zeit (Summe `sixteenths(ofStep:)`) auf einen Schlag bzw. eine
+Gruppengrenze der Taktart fällt, kräftig auf dem Taktstrich. CC-Lanes sind immer zeitgetreu.
+
+## Angezeigtes Audiogerät (ab v1.18.40)
+
+Die Geräteanzeige (`AudioDeviceState.Endpoint.device`/`deviceID`) nennt nie das private
+Sammelgerät der Engine (`AudioDevices.engineAggregatePrefix`). `AudioDevices.resolved` liefert
+für ein solches Gerät das erste aktive Untergerät mit Kanälen in der angefragten Richtung, sonst
+das Gerät selbst; scheitert die Abfrage, bleibt das Sammelgerät stehen. Nur Main/Anzeige, kein
+Echtzeitpfad. `differsFromDefault` vergleicht damit das echte Gerät mit dem Systemstandard.
+
+## Eingang im Testprozess (ab v1.18.39)
+
+- `AudioInputEngine.hardwareAllowed` (static) ist im Testprozess false
+  (`isTestProcess`: `XCTestConfigurationFilePath` oder geladenes XCTest). `start` meldet dann
+  `testProcess`, öffnet kein Gerät. Grund: Tests mit mithörender Loop-Spur an einem echten Rack
+  gaben das Mikrofon über die Lautsprecher aus (Rückkopplung). Ein Test, der das Gerät braucht,
+  setzt `hardwareAllowed` ausdrücklich. Eingangs-Kerne testen weiter direkt (`consumeInput`).
 
 ## Fehlergrenze um Engine-Operationen an Plug-ins (ab v1.18.38)
 
@@ -239,11 +1287,12 @@ früheren Läufen — jeder Pfad braucht seinen eigenen Nachweis (Test bzw. Mess
 - **Modell:** `Pattern.timeSignature`; `TransportState.timeSignature` spiegelt das aktuelle
   Pattern (`syncMeter()` beim Setzen von `currentPatternIndex` und in `publishSnapshot`).
   Schreibweg: `setTimeSignatureUndoable` (Undo identitätsgebunden an Pattern und Lanes).
-- **Vormerkung (E2):** läuft das Pattern, kommt die Änderung nach `pendingMeters` (Main) und in
-  `TransportState.pendingTimeSignature` (Anzeige). `applyPendingMeters()` in `publishSnapshot`
-  (nach `reconcilePatternSwitch`) übernimmt sie, sobald das Pattern nicht mehr läuft (Wechsel,
-  Stop) — mit Undo-Schritt, ohne eigenes Publish. Taktart und Pad-Längen eines Patterns ändern
-  sich so nie während seines laufenden Abschnitts (Codex KT-02).
+- **Vormerkung (E2, ab v1.20.61 Spielgedächtnis statt gehaltener Änderung):** läuft der Transport, spielt die Wiedergabe bis zum Stopp die bisherige Taktart; das Modell ändert sich sofort. Bis v1.20.60: jede Änderung gehalten
+  (Anzeige `TransportState.pendingTimeSignature`) und erst im Stopp-Abschluss eingesetzt
+  (`commitHeldMeters`, ohne Undo-Schritt; Undo gehört zur Eingabe). Bis v1.20.58 galt sie, sobald das
+  Pattern nicht mehr lief (`applyPendingMeters` im Publish) — entfallen, weil Main dabei gegen einen
+  RT-Wechsel entscheiden musste (Codex R13-02/R14-02). Taktart und Pad-Längen ändern sich so nie
+  während eines laufenden Transports (KT-02). Siehe „KI-Assistent“, Teil „Ab v1.20.59“.
 - **Snapshot:** `PatternSnapshot.meter` = Taktart des Patterns; der Tick übernimmt sie in
   `openSection` am Wechsel. `PlaybackStateBundle.switchOnBar` (E3): manueller Wechsel bei
   `(pulse − rtOrigin) % ppb == 0` statt `track0WillWrap`.
@@ -574,7 +1623,26 @@ Alle Wege laufen auf Main. „Dirty" = `hasUnsavedChanges`; „Snapshot" = Playb
 | Song (Szenen, Länge, Schleife) | Engine `setSongUndoable` | ja | ja | ja |
 | Loop-Material (Durchgang zurück, Löschen) | Engine `undoAudioLoopPassUndoable`/`clearAudioLoopUndoable` (versionsgebunden) | ja | ja | — |
 | Loop-Einstellungen (Takte, Eingang, Gate) | Rack | nein | ja | — |
+| Loop-Material laden (Audiodatei, v1.20.33) | Engine `importAudioLoopUndoable` (versionsgebunden) | ja | ja | — |
+| Loop-Aufnahme (v1.20.37) | Engine `registerLoopTake` nach `loopTakeFinished` (erste: Leeren; Overdub: letzter Durchgang, versionsgebunden) | ja | ja | — |
+| Effekt ziehen (verschieben/tauschen/kopieren, v1.20.37) | Rack `transferEffect` | nein | ja | — |
+| Learn (Akkord in Step, v1.20.37) | Engine `handleLearnKey` → ModelWriter `.setSteps` | ja | ja | — |
+| Abspielart; Slice-Modus beim Wählen einer Loop-Spur als Ausgang (v1.20.30/32) | Rack | nein | ja | — |
 | Mixer (Pegel, Pan, Mute/Solo Kanal, Kanal-EQ), Plug-ins, Effektkette, Sampler-Instrument laden | Rack | nein | ja | Routing |
+| Aux-Kanal anlegen/entfernen, Aux-Eingang wählen, erneut verbinden (v1.19.0) | Rack `addAuxChannel`/`removeChannel`/`setAuxInput`/`retryAuxInput` | nein | ja | Routing |
+| KI-Pattern übernehmen (v1.20.54/65) | Engine `adoptAssistantPattern` (`installPattern`, Stillstand) | ja (Pattern) | ja | ja |
+| KI-Kanäle, Instrumente, Klang, Effekte beim Pattern-Übernehmen (v1.20.70) | Engine `applyAssistantInstruments` → Rack | nein | ja | Routing |
+| Klang aus dem Katalog laden (Klangsuche, KI-Rezept `"sound"`, v1.20.75) | Rack `loadCatalogSound`/`deliverCatalogSound` (SysEx, ggf. Plug-in laden) | nein | ja | Routing beim Plug-in-Wechsel |
+| KI-Pattern erweitern (v1.20.78) | Engine `adoptAssistantExtension` (`installPattern`, Stillstand, Inhaltskennwert) | ja (Pattern) | ja | ja |
+| Version sichern / wiederherstellen (v1.20.78) | Engine `saveVersion`/`restoreVersion` (`ProjectVersions`; Wiederherstellen wie Laden, vorher Sicherung) | leert Undo (Wiederherstellen) | ja | ja |
+| KI-Projekt übernehmen (v1.20.54, mit Kanälen ab v1.20.70) | Engine `loadAssistantProject` | leert Undo | ja | ja |
+| CC-Ziel lernen (v1.20.108) | `ParameterLearn` → `ModelWriter` `.setCCLaneParameter` | ja | ja | bei Playback |
+| MIDI-Regionen und Noten (Regionsspur, Piano Roll, v1.20.93) | `ModelWriter` `.setRegions` (live ohne Undo, Abschluss je Geste/Taste) | ja | ja | bei Playback |
+| MIDI-Aufnahme (v1.20.93, Vertrag v1.20.105) | `MIDIRecorder` je Lauf (Pulseinträge des Ticks) mit Lane-Belegung, Abschluss `.setRegions` nach Grenze und Nachfrist | ja (ein Schritt je Take; Take vor Undo abgeschlossen; während einer Geste kein Undo) | ja | bei Playback |
+| Länge der MIDI-Spur (v1.20.93) | `ModelWriter` `.setRatio` | ja | ja | bei Playback |
+| Nudge je Step (v1.20.114) | `ModelWriter` `.setSteps` (Knopf: live ohne, Loslassen ein Schritt) | ja | ja | bei Playback |
+| Humanize je Spur (v1.20.114) | `ModelWriter` `.setHumanize` (Knopf: live ohne, Loslassen ein Schritt) | ja | ja | bei Playback |
+| Einfrieren/Auftauen (v1.20.113, auch automatisch) | Engine `freezeChannel`/`thawChannel` → Rack `setFreeze` | nein | ja (Schalter `frozen`) | ja |
 | Laden/Neu | Engine Preset-IO | leert Undo | nein | ja |
 
 Neue Aktionen: Zeile ergänzen. Undo heißt immer identitätsgebunden mit gemerktem Vorzustand
@@ -748,6 +1816,11 @@ der Kanal hat Material (`transportRunning`). Test: `playheadPollingRunsWhileTran
 ---
 
 ## Zerlegung und Presetformat (v1.16.0)
+
+Projektdatei (ab v1.20.20): Endung `.fof`, Typ `com.firstoffifth.project` (`UTType.fofProject`,
+angemeldet in `Support/Info.plist`, das per `INFOPLIST_FILE` mit der erzeugten Info.plist
+verschmilzt). Inhalt ist das JSON dieses Abschnitts. Öffnen aus dem Finder nur über
+`AppDelegate.application(_:open:)`; die Szene trägt `handlesExternalEvents(matching: [])`.
 
 Grundlage: Codex-Architekturreview, Punkte M4 (Ausgang als Fall) und M6 (Zerlegung). Stephan:
 „erst zerlegen. Alte presets sind dann halt obsolet". Das Tick-Verhalten ist unverändert; der
@@ -1158,7 +2231,241 @@ Budget. FIRSTofFIFTH datiert bereits jedes Ereignis in Host-Zeit; es genügt, di
 einen Sample-Offset umzurechnen. Übernommen wurden Planariums Erfahrungen (Zustand als binäre Property-List,
 Observer nach dem Zustands-Restore installieren, Editor-Fenster getrennt halten), kein Code.
 
+**Plug-ins im eigenen Prozess (v1.20.110):** Standard ist `.loadOutOfProcess` (gemeinsamer `AUHostingServiceXPC`,
+Absturz trifft FoF nicht, Wiederanlauf über `pluginRecovery`). Je Rechner und `componentKey` (UserDefaults
+`pluginsInProcess`) lädt `PluginLifecycle.instantiate` ohne diese Option im FoF-Prozess: kein XPC je Renderblock,
+aber ein Absturz beendet FoF. Dafür trägt die App `disable-library-validation`, `allow-jit` und
+`allow-unsigned-executable-memory`. Umschalten lädt Instrumente sofort mit `captureStates` neu; Effekte erst beim
+nächsten Laden, weil ein Neuladen eine neue Instanz (`PluginRef.instance`) und damit offene CC-Ziele ergäbe.
+
+**Nachprüfung 29v (v1.20.138):** Not-Aus = ein Veröffentlichungspunkt: `panicRequest` (Generation | Belegung) vor
+`generation += 1`. Ausgabegrenze in `render`: abschließender Zählerstand, dann Auftrag; Zustellung bei gleicher
+Belegung und Generation ≥ Auftragsgeneration. Instrument-Observer an seine Belegung gebunden (`render(bound:)`,
+`installInstrumentObserver(occupancy:)`); `loadInstrument` setzt die Belegung vor dem Observer. Hook
+`_afterPanicPublished` (DEBUG).
+
+**Nachprüfung 29u (v1.20.137):** Ausgabegrenze der `AUEventQueue`: nach den Abholdurchgängen `panicRequest` lesen
+(Hooks `_beforePanicRead`/`_afterPanicRead`), dann Generation/Belegung abschließend; beides gilt für Not-Aus und
+Warteliste. Main-Reihenfolge: `invalidate`/`beginOccupancy` vor `requestAllNotesOff`. Belegung des Auftrags älter
+als die wirksame → quittiert, neuer → offen. (Lesereihenfolge und Main-Reihenfolge abgelöst durch 29v.)
+
+**Nachprüfung 29t (v1.20.136):** Not-Aus nur über `requestAllNotesOff()` (keine CC123 mehr im Ring aus Stopp oder
+Abschalten): `panicRequest` = Nummer << 32 | Belegung, `panicServed` = zuletzt bediente Nummer; Zustellung bei
+gleicher Belegung, unabhängig von der Generation.
+
+**Nachprüfung 29s (v1.20.135):** Zustellvertrag der `AUEventQueue`: eine erfolgreich eingereihte, fällige Meldung kommt
+im selben Block an, wenn der letzte betreffende Abholdurchgang (höchstens zwei) sie erreicht und Platz und Budget
+reichen; der abschließende Zählerstand entscheidet nur über Gültigkeit. `requestAllNotesOff()` (Atomic
+`panicRequest` = Generation | 1<<32, `panicServed`) für vollen Main-Ring. `backlog` zählt Sättigung des letzten
+Durchgangs.
+
+**Nachprüfung 29r (v1.20.134):** `AUEventQueue.render`: (1) Bereinigung bei Wechsel seit dem letzten Block, (2) erstes
+Leeren, (3) Zähler frisch; weicht der wirksame Stand von `lastPruned…` ab → bereinigen, zweites Leeren (gemeinsames
+`drained`), abschließender Zählerstand; (4) Ausgabe. Hook `_afterSecondDrain` (DEBUG).
+
+**Nachprüfung 29q (v1.20.133):** `AUEventQueue.render`: nach dem ersten Leeren Zähler neu lesen; bei Änderung
+Warteliste bereinigen und Main/Live/Tick erneut leeren (Budget `drained` gemeinsam, höchstens `pendingCapacity`).
+Vertrag: eine während des Blocks eingereihte Main-Meldung der neuen Generation wird im selben Block zugestellt.
+`FreezeCore`: Sitzung/Ende/Belegung nur in der gemeinsamen Zulassung.
+
+**Nachprüfung 29p (v1.20.132):** `mix`: Drain hängt an (`mergeCapacity`), danach Sitzung/Ende/Belegung einmal gelesen,
+Vorrat und Neuankünfte gemeinsam gefiltert, Überschuss vorn verworfen (`overflow += drop`), `carried`; erst dann
+`guard take, Rate`. Die Grenzlogik im Drain aus 29o entfällt. `AUEventQueue`: `lastPrunedGeneration/Occupancy`.
+Optimierter Messlauf: `-configuration Debug -derivedDataPath $TMPDIR/fof-opttest SWIFT_OPTIMIZATION_LEVEL=-O`.
+
+**Nachprüfung 29o (v1.20.131):** `blockEventCapacity = 64`. An der Grenze: eingehende Meldung mit älterer Sitzung,
+abgelöster Belegung oder Zeit ≥ konsistent gelesenem Ende fällt; sonst `prune` einmal je Block, danach weicht Index 0.
+`AUEventQueue.render` Schritt 0: bei `pendingCount == pendingCapacity` veraltete Einträge (Generation/Belegung)
+entfernen. Messfall `returnCallbackWithAFullReserveIsMeasured` (Zeitgrenze nur bei Optimierung).
+
+**Nachprüfung 29n (v1.20.130):** `mix`: `prune(carried)` vor `queue.render`, im Drain bei voller Kapazität erneut,
+sonst weicht Index 0. `TickKernel` (eingefrorener Kanal): Rückgabe von `pushStart`/`pushCut` bestimmt
+`pingPongForward` (`muted ? !accepted : accepted`).
+
+**Nachprüfung 29m (v1.20.129):** Drain immer in den Vorrat (`blockEvents`, `carried`), danach `guard take, Rate`.
+Zulassung: Sitzung, Ende, `older(epoch, occ)` fällt, `epoch != takeEpoch` bleibt im Vorrat, Rest sortiert nach
+`workEvents`. Nachholen mit `segHost` = Rasterpunkt des Ereignisses. `apply(host:tpf:)` vergleicht Verdrängung und
+Beginn auf dem Raster.
+
+**Nachprüfung 29l (v1.20.128):** `mix` beginnt mit `guard take, Rate gleich` — sonst kein Drain. Ereignis vor dem
+Cursor: `mixSegment(segHost: e.time, frames: 0)` (Nachführen ohne Ausgabe), sonst Abschnitt bis `raster(offset)`.
+Start beim Auflösen auf `raster` des Blockrasters gesetzt (`nextHost`), Schnitt ebenso. Abschnittsende: `pos ≥ frames`
+oder `fade == 0` → frei. `apply`: verdrängte, nie erklungene Stimme mit `forceHost ≤ startHost` endet sofort.
+
+**Abschnittsmischung (v1.20.127, Nachprüfung 29k):** nach Zulassung und Sortierung: Belegung und Sitzungsende
+auf bestehende Stimmen, dann je Ereignis `mixSegment(cursor ..< offset)` und `apply(e)`, zuletzt der Rest des Blocks.
+`mixSegment` rechnet Host-Zeit, Schnitt- und Ausblendlage je Abschnitt; `nextHost` = Abschnittsende (lückenlos).
+Neue Stimmen bekommen `forceHost = end`, wenn das Ende bekannt ist.
+
+**Nachprüfung 29j (v1.20.126):** Zulassung zusätzlich `end == .max || time < end`. Plätze `slotCount = 8` für
+`voiceCount = 4` Stimmen; Verdrängung = `stolen` + `forceHost = e.time` an der ältesten lebenden Stimme, neuer Start
+in einem freien Platz.
+
+**Freeze-Drain ab v1.20.125 (Nachprüfung 29i):** `FreezeCore.mix` 1. sammeln (`BlockEvent` mit Zeit, Adresse, Wert,
+Epoche, Sitzungskennung; `blockEventCapacity` 256, `overflow`), 2. Sitzung/Ende aus `sessionCounter`/`endHostTime`
+nur bei gleichem geradem Zähler davor und danach (sonst neue Sitzung, Ende `.max`), 3. ältere Stimmen: `sounded` →
+`forceHost = host`, sonst enden, 4. zulassen (nicht älter) und stabil nach Zeit sortieren, 5. anwenden: jedes Ereignis
+schneidet Stimmen mit `startHost ≤` Zeit, Starts belegen frei oder die Stimme mit kleinster Serie, 6. Belegung,
+7. Ende der aktuellen Sitzung. Abschnitt 29h ist darin aufgegangen.
+
+**Nachprüfung 29h (v1.20.124):** `FreezeCore.mix`: Drain legt Stimmen mit `session = tag` an und sammelt Zeiten
+(`blockTimes`/`blockSerials`, 64, Überlauf: sofort); danach `applyCut` je Ereignis; dann Sitzung frisch:
+`older(voice.session, sessionTag)` → nie aufgelöst: enden, sonst `forceHost = host`. `endHostTime` nur für die
+aktuelle Sitzung. Schnitt: `cf = frameOf(cutHost)`; ist `cf < frames`, entscheidet `pos + (cf − i) < contentEnd`,
+sonst wird `cutHost` gelöscht. Stopp ohne Folgestart: Bundle und Songplan gibt `teardownRTState` frei (RT-3b), kein Stillstands-Snapshot.
+
+**Nachprüfung 29g (v1.20.123):** Freeze-Auslöser nur über `pushStart(pattern:value:at:epoch:)`/`pushCut(at:epoch:)`:
+Adresse = Muster bzw. `cutAddress` | `sessionTag << 32`. `render` ohne Host-Zeit (`host == 0`) gibt Stille aus und
+berührt weder Queue noch Stimmen. Entnahme über `emitParameterTimed` (Ereignis-Host-Zeit als `startHost`/`cutHost`;
+Schnitt wirkt nur auf Stimmen mit `startHost ≤` Schnittzeit); fremde Sitzung verworfen. Stimmen mit `forceHost ≤
+startHost` enden. Bei Lücke `d` Frames: `pos += d`, laufende Ausblendung `fade −= d`. `trimMIDICaches()` in
+`publishSnapshot` und im Stopp nach `clearSongSchedule()`.
+
+**Freeze-Stimmen in Host-Zeit (v1.20.122, Nachprüfung 29f):** `Voice.startHost` = Host-Zeit des Auslösers
+(`host + offset·tpf`), Folgestart/Cut setzt `cutHost` aller Stimmen, Transportende/Sitzung `forceHost`. Schritt 4 nur
+bei Take gleicher `bindEpoch` und gleicher Rate: Auflösen (`startFrame`, `pos`, `nextHost = startHost`), Lage über
+`(host − nextHost)/tpf` ausrichten (lückenlos 0), Ausblenden ab `forceHost` bzw. ab `cutHost`, wenn `startFrame +
+(cutHost − startHost)/tpf < contentEnd`; lag der Beginn vor dem Block, läuft nur der Rest. Andere Blöcke ändern keine
+Stimme. `publishSnapshot` leert den MIDI-Cache außerhalb von `plannedPatternIndices()`.
+
+**Nachprüfung 29e (v1.20.121):** `FreezeCore.authorizedSource`; `makeFreezeNode` holt `authorizeNewSource()`,
+`render(source:)` gibt ohne Berechtigung Stille aus, ohne Queue oder Stimmen zu berühren; anderer `source` als zuletzt
+= alle Stimmen enden. `resolve` beim Auslöser (Take gleicher Epoche), sonst in Schritt 4. `midiEventsRaw`: sichtbar
+= `n.start < min(r.length, regionEnd − r.start)`; nur sichtbare zählen zu `maxScanNotesPerLane`/`maxRawEventsPerLane`.
+`midiEventsBudgeted(cache:)`, `buildLaneSnapshot(cacheMIDI:)` = `bindRuntime`; `regions.didSet` leert den Cache.
+Test-Haken `FreezeCore._afterQueueRender`.
+
+**Freeze-Wiedergabe ab v1.20.120 (Nachprüfung 29d):** `FreezeCore.mix`: (1) Auslöser → Stimme mit Ereignis-Epoche,
+Lage offen (`value`, `waited`); (2) Stimmen älterer Belegung als `queue.currentEpoch` enden; (3) Transportende blendet
+aus; (4) Auflösen nur am Take mit `bindEpoch == voice.epoch` (fehlendes Muster/Rate = `missing`), Ausgabe nur aus
+diesem Take, sonst läuft die Zeit still. Ohne erworbenen Take dieselben Schritte ohne Material. `publishSnapshot`:
+`releaseUnusedSlots(keeping: plannedRuntimeIDs())` vor dem ersten `buildPatternSnapshot`. `validateFreezes`:
+Auftauen nach `runtimeIDs(of:without:)`-Ersparnis, `validatingFreezes` gegen Wiedereintritt. `LaneData.regionsRevision`
++ `midiBudgetCache`; `scanCapped` mit eigenem Hinweis. `pushNotesFired` liefert Annahme; `continued` erst nach
+angenommenem Vorgänger.
+
+**Nachprüfung 29c (v1.20.119):** `FreezeTake.bindEpoch` (in `bind` vor der Veröffentlichung), `Voice.epoch` =
+`queue.currentEpoch` nach dem Entnehmen; Ausgabe nur bei `voice.epoch == take.bindEpoch`, sonst Zeit weiter ohne
+Klang; bei Takewechsel enden nur Stimmen anderer Belegung. `validateFreezes` taut auf, solange ein Pattern mehr als
+`maxTracksPerPattern` Runtime-IDs hätte. `reclaimAllFreezes` (Wächter, `freezeHeldBytes`) über alle Kerne.
+`midiEventsRaw`: `maxScanNotesPerLane`, verworfen nur sichtbare Noten. `pushNotesFired(pulseTag:)`, Main schließt
+ein Folgepaket nur bei gleicher Kennung an (`firedPulseTag`).
+
+**Nachprüfung 29b (v1.20.118):** `LearnRing.push` reserviert per CAS nur bei freiem Platz (8 Versuche), jede
+Reservierung wird veröffentlicht; `drain` höchstens `capacity` je Abruf; neuer Ring je Sitzung. Freeze: `FreezeCore.bind`
+erst `beginOccupancy` + `invalidate`, dann Take; `heldBytes` (aktuell + zurückgezogen) bis `reclaim`;
+`rack.freezeHeldBytes` + `freezeReserved` gegen `maxFreezeBytes`. `makeFreezeNode` mit eigener `DeviceClockBox`.
+`canGrowTracks` mit `runtimeIDs`, `finishFreeze` prüft `runtimeIDs(of:assuming:)` vor `setFreeze`. Freeze-Gates:
+`minMIDIGate`/`minStepGate` vor `noteBook`, danach nur Frames. Export: Controls ≥ `endTick` entfallen. Tick: Rest einer
+erschöpften Pulsgruppe einmal gezählt; `midiEventsRaw` bricht an `maxRawEventsPerLane` ab. Anzeige: `firedDeadline`
+je Spur, Folgepakete verschieben nur nach hinten.
+
+**Prüfung 29, übrige Befunde (v1.20.117):** Notenbuch offline `LogicExport.noteBook` (Drone über klingender Note
+verlängert, Neuanschlag kürzt die vorige auf das neue On und hält das spätere Ende, Dauer 0 entfällt); der Export
+sammelt `Lane.played` in Songpulsen und wandelt erst danach in Ticks, Ende ≤ `endTick`. Freeze: Mindestdauer 5 ms.
+Tick: `maxMIDINotesPerTick` (1024) über alle MIDI-Spuren eines Pulses, Zähler `tickBudgetDropped`, Meldung auf Main;
+Anzeige je acht Töne mit `continued` (EngineEvent `patternIdx = 1`), Main ergänzt `lastFiredNotes`.
+`midiEventsRaw` sammelt höchstens `maxRawEventsPerLane`, Regionen hinter dem Ende zählen nicht.
+`track0WillWrap` für MIDI: `loopPosition == 0` bei Abschnittszeit > 0. `requestMeter` rechnet jede MIDI-Spur um.
+Freeze: Spur 1 behält ihren Slot (`runtimeIDs`, `buildPatternSnapshot`). Learn: `LearnRing` (MPSC, 256, voll =
+verworfen), Timer 20 ms auf Main, `structureDidChange(units:)` und Prüfung beim Anwenden (Dokument, Kanal,
+Plug-in-Instanzen); `onRoutingChange` ruft sie.
+
+**Freeze nach Prüfung 29 (v1.20.116):** `FreezeCore.render`: `reading`-CAS (zweiter Leser = Stille, Zähler
+`contested`), Hazard-Erwerb höchstens `maxAttempts` (sonst Stille, Warteschlange geleert, `unacquired`), Take über
+`_withUnsafeGuaranteedRef` (kein ARC), Sitzungswechsel des `BarClock` (`sessionCounter`) blendet laufende Stimmen aus.
+Gültigkeit: Fingerabdruck zusätzlich mit `rack.soundRevision[id]`, `renderRate`, `canFreeze` (Aux), Solo-Auswahl über
+`audibleFreezeTracks`; `soundWillChange` (Editor öffnen, KI-Klang) zählt die Revision und taut auf bzw. bricht einen
+Auftrag ab; `closeEditors` vor dem Einfrieren; `finishFreeze` prüft `documentEpoch` und `canFreeze`, Laden/Neu ruft
+`dropAllFreezes`. Quelle: `setFreeze` legt den Knoten bei anderer Mischrate neu an, der Wächter entfernt einen
+unbenutzten Knoten alter Rate. Speicher: `FreezeRenderer.estimatedBytes` gegen `maxFreezeBytes` (1,5 GB) über alle
+Takes und Aufträge; der Renderer schreibt in `FreezeTake.Buffer` (Übernahme ohne Kopie); Latenz je AU endlich, 0…1 s.
+Slots: `runtimeIDs` ohne Spuren eingefrorener Kanäle, Freeze-Spur nur bei `loopPulses[p]`; `buildPatternSnapshot`
+bindet diese Spuren nicht (Slot −1, stumm). `instrumentChannelsInUse` zählt CC-Spuren mit. `earliestFeel(of:meter:)`
+mit der konkreten Steplänge (Lane-Snapshot nur bei negativem Nudge), auch für den Freeze-Vorlauf.
+
+**Budget je Puls (v1.20.115, R28-05):** `LaneData.midiEventsBudgeted` (Main, beim Snapshot-Bau): je Puls nach
+(Bruchteil, Ton, längste Dauer) sortiert, gleiche (Bruchteil, Ton) einmal, höchstens `maxNotesPerPulse` (64), je Spur
+höchstens `maxEventsPerLane`; Ausgelassenes in `midiBudgetDropped`, gemeldet nach dem Veröffentlichen. Tick: skalarer
+Ton je Ereignis, Anzeige je acht Töne ein Eintrag (`FiredNotes`, Stack). Messung `PulseBudgetTests` (Datei
+`fof-pulse-budget.txt`).
+
+**Human Feel (v1.20.114):** Step-Zweig des Ticks: `feel = max(−maxTimingOffset, Spurversatz + nudge·Steplänge +
+Humanize)`, Humanize je Anschlag (auch je Ratchet) aus `rtRandom` (nur wenn `humanTime`/`humanVelocity` > 0),
+Anschlag geklemmt 1…127; Off relativ zum geklemmten On. Clock-Vorlauf `negativeOffsetReserve` aus `earliestFeel()`
+(aktive Steps, Steplänge aus Zähler/Nenner). `LogicExport.play` rechnet gleich (Export, Freeze).
+
+**MIDI-Schleife und Taktart (v1.20.113, R28-09):** Beim Taktartwechsel rechnet `requestMeter` die Länge der
+MIDI-Spur in ganzen Takten um (≤ `maxLoopSixteenths`); Regionen bleiben in absoluten Ticks. `midiEvents` lässt
+Noten ab dem Schleifenende aus; Regionsspur und Piano Roll zeichnen den Bereich dahinter abgedunkelt. Lage im Tick:
+`loopPosition(pulse, origin: rtOrigin, loopPulses)` = Abschnittszeit mod Länge — Start, Einstieg (`join`),
+Patternwechsel und Längenänderung im Lauf folgen derselben Regel; `pulseAccumulator` trägt die Lage (Ende von
+Spur 1 für den Patternwechsel).
+
+**Freeze (v1.20.113):** Main: `buildFreezeJob` baut je Pattern aus `buildLaneSnapshot` (rein, ohne Runtime-Bindung)
+und `LogicExport.play` (Regeln von `advanceSteps`) die Ereignisse einer Schleife: Länge = kgV der Perioden aller
+nicht stummen Spuren des Kanals (Pingpong hin und zurück, MIDI-Schleife), in 1/240 Puls gerechnet, ganze Pulse,
+≤ 64 Takte/180 s; Vorlauf = größter negativer Spurversatz (≤ 50 ms); Notenbuch-Regel (`mergeTied`, Drone bindet).
+`FreezeRenderer` (Hintergrund): eigene Instanzen (Ladeart wie eingestellt), Offline-`AVAudioEngine`, je Pattern
+Zustand neu + `reset` + 0,25 s Einschwingen, MIDI/Parameter je Block über `scheduleMIDIEventBlock`/
+`scheduleParameterBlock` (Offset < 512), eigene Host-Blöcke (Tempo, Taktart, Beat ab Schleifenbeginn), Ausklang bis
+0,5 s unter −80 dBFS (≤ 8 s), erklärte Kettenlatenz vorn abgeschnitten. Ergebnis `FreezeTake` (unveränderlich).
+Rack: `freezeCores` je Slot (dauerhaft, `TickOutputs.freezeCores`); `setFreeze` bindet den Take (neue Belegung der
+Kern-Warteschlange, alter Take frei nach Hazard, `reclaim` im Wächter), `rewire` hängt Instrument und Effekte ab und
+die Freeze-Quelle (`AVAudioSourceNode`, geglättete Geräteuhr) vor den Gain; Routenlatenz 0. Snapshot
+(`applyFreezes`): Spuren des Kanals stumm, je Kanal eine Freeze-Spur (`.frozen(loopPulses, pattern, preroll)`, eigene
+Runtime-Identität `freezeTrackID`, `runtimeIDs`). Tick: wie MIDI-Spur, Schleifenbeginn → Parameterereignis
+(Adresse = Pattern, Wert −1) bei `outTime − preroll`; Einstieg (Join, Ende von Stumm/Solo) → Wert = Lage in Pulsen;
+Verstummen → `cutAddress`. Kern: bis 4 Stimmen; neuer Beginn/„aus“ blendet Stimmen im Inhalt in 10 ms aus, Stimmen im
+Ausklang laufen; Taktanker-Ende blendet alles aus. Gültigkeit: `freezeFingerprint` je Pattern (Lanes, Stumm, geteiltes
+Solo, Offsets, CC-Ziele, Tempo, Swing, Taktart, Geräterate, Plug-in-Kette); `validateFreezes` vor jedem Snapshot und
+nach Rack-Änderungen taut ab; `wake` eines eingefrorenen Kanals → `onFrozenWake` → auftauen. Schalter `frozen` am Kanal
+(optional), `resumeFreezes` nach dem Laden.
+
+**Export für Logic (v1.20.112):** `LogicExport.render` läuft auf Main über `buildPatternSnapshot` aller Patterns
+und bildet `TickKernel.advanceSteps` nach: Stepbeginn = Summe der Steplängen (`pulses(ofStep:)`, wie der
+Akkumulator mit Überschusskorrektur), Richtung wie `advance`, Swing `pps·(swing/100−0,5)·0,66` auf ungeraden
+Steps, Spurversatz in Pulsen, Ratchet-/Akkord-/Halte-/Drone-Gates, MIDI-Ereignisse je Schleife, Stumm/Solo des
+Snapshots. Überlappende Anschläge derselben Taste enden am späteren (Notenbuch). Gleiche Folgeszenen laufen weiter.
+Ausgabe: SMF Typ 1, 960 PPQ (40 je Puls), Spur 0 mit Tempo, Taktart, Markern; `.aupreset` = `fullState` als XML;
+Loops als die gespeicherten CAF-Daten. Ändert kein Modell, kein Undo.
+
+**Messung und Entscheidung Mehrkern (v1.20.111):** `PluginHostingCostBenchmark` (nur mit `FOF_BENCH`) rendert
+offline 1/4/8 Surge XT ohne Noten: Hilfsprozess 24/87/183 µs, eigener Prozess 17/67/127 µs je 256er-Block bei
+48 kHz (Blockzeit 5333 µs, MacBook). Der XPC-Anteil liegt bei ≈ 7 µs je Plug-in und Block. Ein Mehrkern-Mixer
+(Kanalzüge auf eigenen Rechensträngen) senkt die Gesamtlast nicht und berührt den Audio-Kern; nicht gebaut.
+
+**Ruhende Instrumente (v1.20.109):** `InstrumentRack.updateSleep` (Wächter 4 Hz; `wakeOnly` vor jedem
+`publishSnapshot`, bei `play`, `updateLiveKeys`) lässt einen Instrumentenkanal ruhen, wenn er nicht in
+`neededChannels` (Engine `instrumentChannelsInUse`: nicht stumme Spuren mit Inhalt — aktive Steps bzw. Regionen,
+CC-Spuren zählen nicht — im aktuellen und vorgemerkten Pattern, im Song-Modus in allen Song-Patterns, dazu der
+Keyboard-Fokus) liegt, sein Kanalpegel 3 s unter −70 dBFS war, kein Editor seiner Plug-ins offen ist, er keine
+Aux-Abgänge/-Eingänge hat und er bereit ist. Ruhen: `Live.sleeping`, `rewire` trennt Instrument, Raten-, Effekt-
+und Ausgleichsstufen vom Gain; Gain, Mixer und Summenanschluss bleiben, daher wirkt Wecken wie das Laden während
+der Wiedergabe. Wecken sofort: Bedarf, Vorhören (`sendFromMain`), Editor. Ereignisse, die ein ruhendes
+Instrument nicht abholt, verfallen nach der Verspätungsregel. Abschaltbar (`instrumentSleep`).
+
+**Effektplätze ziehen (v1.20.107):** Belegte Effektplätze beginnen das Ziehen in AppKit
+(`HoverTracker` mit Nutzlast „fofx|Kanal|Platz|Instanz“, `NSDraggingSource`), nicht über `.onDrag`:
+unter macOS 12 begann `.onDrag` über den Tasten des Platzes nie. Die Ansicht fängt dann linkes Feld
+und Mitte ab (Klick ohne Ziehen → Ein/Aus bzw. Editor), das rechte Feld bleibt dem Auswahlmenü.
+Ablage unverändert über `EffectDropDelegate`.
+
+**Nicht installierte Plug-ins (v1.20.106):** `PluginLifecycle.instantiate` fragt zuerst
+`AudioComponentFindNext`. Ist die Komponente nicht registriert, kommt der Abschluss sofort mit nil
+(Status `.missing`, Zustand bleibt in der Datei), ohne Auftrag an den Hilfsprozess. Unter macOS 12
+blieb ein solcher Auftrag unbeantwortet, und alle späteren Ladeaufträge des Projekts warteten
+im selben `AUHostingServiceXPC`.
+
 ```
+Live-Spiel (ab v1.20.23): MIDI-Quellen → Eingang „FIRSTofFIFTH Keys“ → `LiveKeys.receive`
+(CoreMIDI-Empfangsthread, einziger Produzent; Notentabelle 128 × Slot ohne Heap) →
+`AUEventQueue.pushLive` (dritter Ring, 256, sofort, ohne Latenzausgleich) des Slots im Fokus.
+Ziel setzt Main als Atomic (`updateLiveKeys`, nach jedem `publishSnapshot` und bei
+`LaneFocus`-Wechsel). Off folgt dem On; Pedal/Pitchbend am alten Ziel zurückgesetzt. Quellen
+des gewählten MIDI-Ausgangsgeräts (gleiche Entity) und die eigene virtuelle Quelle hängen nicht
+am Eingang. Tests: `LiveKeysTests`.
+
 advanceSteps ─ sendNote/outCC ─┬─ route < 0 ─▶ MIDIManager (CoreMIDI, Future-Timestamp)
                                └─ route ≥ 0 ─▶ AUEventQueue[route] ─▶ Render-Observer ─▶ scheduleMIDIEventBlock
 ```
@@ -1340,6 +2647,13 @@ Dateien: `Views/MixerView.swift` (Dock, Züge, Summe), `Views/MixerControls.swif
   `onRoutingChange`. Tick-Pfad: `AUEventQueue.pushParameterFromTick` (Ereignis mit `isParameter`, Wert als
   Float-Bitmuster); der Render-Observer gibt es über `scheduleParameterBlock` aus. Kein Heap, kein Lock. Die
   Parameterliste liest `rack.parameters(for:)` einmal je geladenem Instrument aus dem Parameterbaum (Main, Cache).
+- **CC-Learn (v1.20.108):** `ParameterLearn` (eigenes `ObservableObject`, nur `trackID` veröffentlicht, beobachtet
+  von `CCLearnButton`) hängt für eine Sitzung Beobachter an die Parameterbäume aller geladenen Plug-ins des Kanals
+  (`InstrumentRack.learnSources`). Meldungen springen mit Sitzungsnummer nach Main. In den ersten 0,4 s gemeldete
+  Parameter gelten als selbstbewegt; Ziele aller CC-Spuren des Kanals sind ausgenommen (FoF schreibt sie selbst).
+  Der erste danach gemeldete schreibbare Parameter wird Ziel über `ModelWriter .setCCLaneParameter` (Projekt-Undo);
+  `ParameterCatalog.ref` bildet die Bindung wie die Liste. Abbruch: Esc (lokaler Tastenmonitor), zweiter Klick, 30 s,
+  `structureDidChange` (Spur weg oder anderer Kanal). Kein Tick-/Renderpfad berührt.
 - **CC-Lane → Effekt-Parameter (v1.17.1):** `ParameterRef.effect` = laufende Nummer unter den Effekten mit derselben
   `component` in der Kette (nil = Instrument; Effekte haben keine dauerhafte Kennung). Jeder GELADENE Effekt belegt
   einen Platz im festen Block `rack.effectQueues` (`maxChannels × maxEffectsPerChannel` = 64 `AUEventQueue`, in

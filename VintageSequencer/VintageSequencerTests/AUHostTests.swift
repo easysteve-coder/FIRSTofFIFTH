@@ -1,4 +1,5 @@
 import Testing
+import Atomics
 import AppKit
 import Foundation
 import AVFoundation
@@ -182,6 +183,244 @@ struct AUEventQueueTests {
         #expect(out == [Out(offset: 0, b0: 0xB0, b1: 123)])
     }
 
+    /// Wechsel mitten im Block bei voller Warteliste (v1.20.133, Codex R29q-02): die alten,
+    /// zukünftig datierten Einträge fallen sofort, ein zweites Leeren holt die eben eingereihte
+    /// Panik noch in diesen Block.
+    @Test func panicReachesTheSameBlockDespiteAFullOldPendingList() {
+        let q = activeQueue()
+        for k in 0..<AUEventQueue.pendingCapacity { q.pushFromTick(0x90, UInt8(k % 128), 100, at: 9_000_000 + UInt64(k)) }
+        _ = render(q, start: 0)                                    // Warteliste voll, nichts fällig
+        q._afterCountersLoaded = {
+            q.invalidate()
+            q.pushFromMain(0xB0, 123, 0)
+        }
+        let out = render(q, start: 0)
+        q._afterCountersLoaded = nil
+        #expect(out == [Out(offset: 0, b0: 0xB0, b1: 123)])
+        #expect(q._lastDrainCount == 1, "Entnahme nach beiden Durchgängen: \(q._lastDrainCount)")
+    }
+
+    /// R29r-01/R29s-02: Wechsel und Panik auf 16 Kanälen erst im laufenden Block (Hook), bei fast
+    /// voller und voller alter Warteliste — alle 16 im selben Block, in Kanalfolge, Offset 0.
+    @Test func panicOnAllChannelsReachesOneBlock() {
+        for old in [AUEventQueue.pendingCapacity - 1, AUEventQueue.pendingCapacity] {
+            let q = activeQueue()
+            for k in 0..<old { q.pushFromTick(0x90, UInt8(k % 128), 100, at: 9_000_000 + UInt64(k)) }
+            _ = render(q, start: 0)
+            q._afterCountersLoaded = {
+                q.invalidate()
+                for ch in 0..<16 { q.pushFromMain(0xB0 | UInt8(ch), 123, 0) }
+            }
+            let out = render(q, start: 0)
+            q._afterCountersLoaded = nil
+            #expect(out == (0..<16).map { Out(offset: 0, b0: 0xB0 | UInt8($0), b1: 123) }, "alt \(old): \(out.count)")
+        }
+    }
+
+    /// R29r-02/R29s-01: Wechsel zu C nach dem zweiten Leeren, C-Panik danach eingereiht — B bleibt
+    /// stumm, die C-Panik kommt einmal im Folgeblock (Grenze: zwei Entnahmedurchgänge).
+    @Test func changeDuringTheSecondDrainIsHonoured() {
+        let q = activeQueue()
+        for k in 0..<AUEventQueue.pendingCapacity { q.pushFromTick(0x90, UInt8(k % 128), 100, at: 9_000_000 + UInt64(k)) }
+        _ = render(q, start: 0)
+        q._afterCountersLoaded = { q.invalidate(); q.pushFromMain(0x90, 64, 100) }   // B
+        q._afterSecondDrain = { q.invalidate(); q.pushFromMain(0xB0, 123, 0) }      // C
+        let first = render(q, start: 0)
+        q._afterCountersLoaded = nil; q._afterSecondDrain = nil
+        let second = render(q, start: 10_000)
+        #expect(first.isEmpty && second == [Out(offset: 0, b0: 0xB0, b1: 123)], "\(first) \(second)")
+    }
+
+    /// R29s-02: gemeinsames Budget über beide Durchgänge — 511 alte Zukunftseinträge, ein weiterer
+    /// alter im Main-Ring, im Hook Wechsel zu B mit 522 B-Meldungen: 512 Entnahmen, 511 Ausgaben,
+    /// ein Rückstau, 11 im Folgeblock.
+    @Test func secondDrainRespectsTheSharedBudget() {
+        let q = activeQueue()
+        let cap = AUEventQueue.pendingCapacity
+        for k in 0..<(cap - 1) { q.pushFromTick(0x90, UInt8(k % 128), 100, at: 9_000_000 + UInt64(k)) }
+        _ = render(q, start: 0)
+        q.pushFromMain(0x90, 1, 1, at: 9_500_000)
+        q._afterCountersLoaded = {
+            q.invalidate()
+            for k in 0..<(cap + 10) { q.pushFromMain(0xB0, UInt8(k % 120), 0) }
+        }
+        let before = q.backlog.load(ordering: .relaxed)
+        let first = render(q, start: 0)
+        q._afterCountersLoaded = nil
+        #expect(q._lastDrainCount == cap && first.count == cap - 1 && q.backlog.load(ordering: .relaxed) - before == 1,
+                "\(q._lastDrainCount) \(first.count)")
+        #expect(render(q, start: 10_000).count == 11)
+    }
+
+    /// R29s-04: Budget genau ausgeschöpft ohne Rest — alles zugestellt, Sättigung trotzdem gezählt.
+    @Test func exactlyExhaustedBudgetCountsAsSaturation() {
+        let q = activeQueue()
+        for k in 0..<AUEventQueue.pendingCapacity { q.pushFromMain(0xB0, UInt8(k % 120), 0) }
+        let before = q.backlog.load(ordering: .relaxed)
+        #expect(render(q, start: 0).count == AUEventQueue.pendingCapacity)
+        #expect(q.backlog.load(ordering: .relaxed) - before == 1)
+        #expect(render(q, start: 10_000).isEmpty)
+    }
+
+    /// R29s-03: voller Main-Ring — die Panik geht nicht verloren (Aufräumauftrag ohne Ringplatz).
+    @Test func panicSurvivesAFullMainRing() {
+        let q = activeQueue()
+        var accepted = 0
+        while q.pushFromMain(0x90, 60, 100, at: 9_000_000) { accepted += 1 }
+        q.invalidate()
+        var all = true
+        for ch in 0..<16 { all = q.pushFromMain(0xB0 | UInt8(ch), 123, 0) && all }
+        #expect(!all && accepted > 0)
+        q.requestAllNotesOff()
+        let out = render(q, start: 0)
+        #expect(Array(out.prefix(16)) == (0..<16).map { Out(offset: 0, b0: 0xB0 | UInt8($0), b1: 123) }, "\(out.count)")
+        #expect(render(q, start: 10_000).filter { $0.b1 == 123 }.isEmpty, "nur einmal")
+    }
+
+    /// R29t-01: Aus → Ein derselben Instanz vor dem nächsten Block (voller Ring) — der Not-Aus bleibt,
+    /// Offset 0 vor der neuen Note; Aus → Stopp: genau einmal; neue Belegung: verfällt.
+    @Test func allNotesOffIsBoundToTheOccupancy() {
+        func cc(_ out: [Out]) -> [Out] { out.filter { $0.b1 == 123 && $0.b0 & 0xF0 == 0xB0 } }
+        let expected = (0..<16).map { Out(offset: 0, b0: 0xB0 | UInt8($0), b1: 123) }
+        // Aus → Ein: Not-Aus im ersten Block, vor allem anderen
+        let q2 = activeQueue()
+        while q2.pushFromMain(0x90, 60, 100, at: 9_000_000) {}
+        q2.setActive(false); q2.invalidate(); q2.requestAllNotesOff()
+        q2.invalidate(); q2.setActive(true)
+        q2.pushFromTick(0x90, 61, 100, at: 1)
+        let b1 = render(q2, start: 0)
+        #expect(Array(b1.prefix(16)) == expected, "\(b1.count)")
+        // Aus → Stopp (zweiter Auftrag vor dem Block): genau einmal 16
+        let q3 = activeQueue()
+        q3.setActive(false); q3.invalidate(); q3.requestAllNotesOff()
+        q3.invalidate(); q3.requestAllNotesOff()
+        let s1 = render(q3, start: 0), s2 = render(q3, start: 10_000)
+        #expect(cc(s1) == expected && cc(s2).isEmpty)
+        // Neue Belegung: verfällt
+        let q4 = activeQueue()
+        q4.requestAllNotesOff(); _ = q4.beginOccupancy()
+        #expect(cc(render(q4, start: 0)).isEmpty)
+    }
+
+    /// R29t-02/03: teilweise gefüllter Ring — genau 16 Not-Aus insgesamt, keine Doppelten; Spitzenwert
+    /// zählt die direkten Aufrufe.
+    @Test func allNotesOffIsDeliveredExactlyOnce() {
+        for fill in [1016, 1024] {
+            let q = activeQueue()
+            var n = 0
+            while n < fill, q.pushFromMain(0x90, 60, 100, at: 9_000_000) { n += 1 }
+            q.invalidate(); q.requestAllNotesOff()
+            var total: [Out] = []
+            for k in 0..<4 { total += render(q, start: UInt64(k) * 10_000) }
+            let cc = total.filter { $0.b1 == 123 }
+            #expect(cc == (0..<16).map { Out(offset: 0, b0: 0xB0 | UInt8($0), b1: 123) }, "Füllung \(fill): \(cc.count)")
+        }
+        let q = activeQueue()
+        q.requestAllNotesOff()
+        _ = render(q, start: 0)
+        #expect(q.peakEmits.load(ordering: .relaxed) >= 16)
+    }
+
+    /// Not-Aus-Reihenfolge (R29u-01, R29v-01): alte Anschläge nur vor dem Not-Aus, nie danach, ihr
+    /// späteres Off fällt; genau 16 CC123 in Kanalfolge; die neue Note genau einmal dahinter.
+    private func expectPanicOrder(_ all: [Out], _ label: String) {
+        let cc = all.indices.filter { all[$0].b1 == 123 && all[$0].b0 & 0xF0 == 0xB0 }
+        #expect(cc.map { all[$0] } == (0..<16).map { Out(offset: 0, b0: 0xB0 | UInt8($0), b1: 123) }, "\(label): \(all)")
+        guard let firstCC = cc.first, let lastCC = cc.last else { return }
+        #expect(cc == Array(firstCC...lastCC), "\(label): zusammenhängend")
+        #expect(all.indices.filter { all[$0].b0 == 0x90 && all[$0].b1 == 60 }.allSatisfy { $0 < firstCC }, "\(label): alt danach")
+        #expect(!all.contains { $0.b0 == 0x80 && $0.b1 == 60 }, "\(label): altes Off")
+        let new = all.indices.filter { all[$0].b0 == 0x90 && all[$0].b1 == 62 }
+        #expect(new.count == 1 && new.allSatisfy { $0 > lastCC }, "\(label): neue Note")
+    }
+
+    /// R29u-01/R29v-01: Not-Aus am Blockanfang, an der Ausgabegrenze und zwischen Auftrag und neuer
+    /// Generation (Schreiberseite) — in allen drei Fällen dieselbe Reihenfolge.
+    @Test func panicKeepsItsOrderAtEveryPoint() {
+        for point in ["Blockanfang", "Ausgabegrenze", "Schreiber"] {
+            let q = activeQueue()
+            q.pushFromTick(0x90, 60, 100, at: 1)                      // alt, fällig
+            q.pushFromTick(0x80, 60, 0, at: 20_000)                   // alt, späteres Off
+            var blocks: [Out] = []
+            switch point {
+            case "Blockanfang", "Ausgabegrenze":
+                let hook = { q.requestAllNotesOff(); q.pushFromTick(0x90, 62, 100, at: 1) }
+                if point == "Blockanfang" { q._afterCountersLoaded = hook } else { q._beforePanicRead = hook }
+                blocks += render(q, start: 0)
+                q._afterCountersLoaded = nil; q._beforePanicRead = nil
+            default:
+                // Ein Block sieht den Auftrag, aber noch nicht seine Generation.
+                q._afterPanicPublished = { blocks += self.render(q, start: 0) }
+                q.requestAllNotesOff()
+                q._afterPanicPublished = nil
+                q.pushFromTick(0x90, 62, 100, at: 1)
+            }
+            blocks += render(q, start: 10_000)
+            blocks += render(q, start: 20_000)
+            expectPanicOrder(blocks, point)
+        }
+    }
+
+    /// R29u-02/R29v-03: Belegung B und ihr Not-Aus erscheinen nach dem abschließenden Zählerstand —
+    /// der A-Block bleibt leer, der nächste Block bringt genau 16 in Kanalfolge, danach nichts.
+    /// Gegenfall: ein A-Auftrag beim Wechsel zu B verfällt.
+    @Test func panicForAPublishedButUnseenOccupancyStaysOpen() {
+        let q = activeQueue()
+        q._beforePanicRead = { _ = q.beginOccupancy(); q.requestAllNotesOff() }
+        let first = render(q, start: 0)
+        q._beforePanicRead = nil
+        let second = render(q, start: 10_000), third = render(q, start: 20_000)
+        #expect(first.isEmpty && third.isEmpty, "\(first) \(third)")
+        #expect(second == (0..<16).map { Out(offset: 0, b0: 0xB0 | UInt8($0), b1: 123) }, "\(second)")
+        let q2 = activeQueue()
+        q2.requestAllNotesOff(); _ = q2.beginOccupancy()
+        #expect(render(q2, start: 0).isEmpty)
+    }
+
+    private func render(_ q: AUEventQueue, bound: UInt32, start: UInt64) -> [Out] {
+        var out: [Out] = []
+        q.render(bound: bound, hostStart: start, hostValid: true, frames: 512, ticksPerFrame: 10, emit: { o, p in
+            out.append(Out(offset: o, b0: UInt8(truncatingIfNeeded: p), b1: UInt8(truncatingIfNeeded: p >> 8)))
+        }, emitParameter: { _, _, _ in })
+        return out
+    }
+
+    /// R29v-02: Empfänger mit fester Belegung — der alte Observer entnimmt nichts und quittiert
+    /// nichts, auch wenn die neue Belegung erst mitten in seinem Block erscheint; der Observer der
+    /// neuen Belegung bekommt deren Not-Aus und Noten im ersten Block. Ein alter Not-Aus erreicht ihn nie.
+    @Test func observerIsBoundToItsOccupancy() {
+        let q = activeQueue()
+        let a = q.occupancyEpoch
+        q.requestAllNotesOff()                                          // Auftrag für A
+        q._afterCountersLoaded = {                                      // Neuladen mitten im A-Block
+            _ = q.beginOccupancy(); q.requestAllNotesOff()
+            q.pushFromMain(0x90, 64, 100)
+        }
+        let old = render(q, bound: a, start: 0)
+        q._afterCountersLoaded = nil
+        let b = q.occupancyEpoch
+        #expect(old.isEmpty && b != a)
+        #expect(render(q, bound: a, start: 10_000).isEmpty, "alter Empfänger bleibt stumm")
+        let new = render(q, bound: b, start: 20_000)
+        #expect(new == (0..<16).map { Out(offset: 0, b0: 0xB0 | UInt8($0), b1: 123) } + [Out(offset: 0, b0: 0x90, b1: 64)], "\(new)")
+        #expect(render(q, bound: b, start: 30_000).isEmpty)
+        #expect(q.foreignRenders.load(ordering: .relaxed) == 2)
+        // Nur ein alter Auftrag: verfällt beim neuen Empfänger.
+        let q2 = activeQueue()
+        q2.requestAllNotesOff()
+        let b2 = q2.beginOccupancy()
+        #expect(render(q2, bound: b2, start: 0).isEmpty)
+    }
+
+    /// R29u-03: Reihenfolge im selben Block mit freien Plätzen — 16 CC123, dann die fällige Note.
+    @Test func panicPrecedesADueNoteInTheSameBlock() {
+        let q = activeQueue()
+        q.invalidate(); q.requestAllNotesOff()
+        q.pushFromTick(0x90, 61, 100, at: 1)
+        let out = render(q, start: 0)
+        #expect(out == (0..<16).map { Out(offset: 0, b0: 0xB0 | UInt8($0), b1: 123) } + [Out(offset: 0, b0: 0x90, b1: 61)], "\(out)")
+    }
+
     /// Belegung (H3): Ereignisse, die für eine frühere Belegung geplant wurden, erreichen die
     /// neue nie — weder beim Einreihen noch aus der Warteliste. Ereignisse der neuen Belegung
     /// gehen auch dann durch, wenn der Wechsel während eines Blocks geschieht.
@@ -363,7 +602,7 @@ struct AUEventQueueTests {
     /// Zielwahl der CC-Lane ist ein Undo-Schritt.
     @MainActor @Test func ccParameterChoiceIsUndoable() {
         let td = TrackData(name: "CC", lane: LaneData(stepCount: 8, kind: .cc))
-        let undo = UndoManager()
+        let undo = DocumentUndoManager()
         let ref = ParameterRef(address: 9, name: "Res", component: "a-b-c")
         ModelWriter().apply(.setCCLaneParameter(trackID: td.id, old: nil, new: ref), to: td, undoManager: undo)
         #expect(td.lane.ccParameter == ref)
@@ -793,7 +1032,7 @@ struct AUEventQueueTests {
 
     @MainActor @Test func trackOutputChangeIsUndoable() {
         let track = TrackData(name: "T", stepCount: 4, midiChannel: 1)
-        let id = UUID(); let um = UndoManager()
+        let id = UUID(); let um = DocumentUndoManager()
         ModelWriter().apply(.setInstrument(trackID: track.id, old: nil, new: id), to: track, undoManager: um)
         #expect(track.instrumentID == id)
         um.undo()
@@ -1183,7 +1422,7 @@ struct AUEventQueueTests {
     @MainActor @Test func setOutputIsUndoableAndHighlightsChannel() throws {
         let engine = SequencerEngine()
         let id = try #require(engine.rack.addChannel(name: "A"))
-        let undo = UndoManager()
+        let undo = DocumentUndoManager()
         engine.undoManager = undo
         let td = engine.currentPattern.tracks[0]
         engine.setOutput(of: td, to: id)
@@ -1196,7 +1435,7 @@ struct AUEventQueueTests {
     /// Undo löst nur die Zuweisung.
     @MainActor @Test func setOutputToNewChannelCreatesAndRoutes() throws {
         let engine = SequencerEngine()
-        let undo = UndoManager()
+        let undo = DocumentUndoManager()
         engine.undoManager = undo
         let td = engine.currentPattern.tracks[0]
         let id = try #require(engine.setOutputToNewChannel(of: td, name: "Inst 1"))
@@ -1237,16 +1476,16 @@ struct AUEventQueueTests {
 
     /// Pegelanzeige: Abfall 20 dB/s, Übersteuerung hält 2 s.
     @Test func meterBallistics() {
-        let b = MixerStereoMeter.Ballistics()
-        let t0 = Date(timeIntervalSince1970: 1000)
+        let b = MeterBallistics()
+        let t0: CFTimeInterval = 1000
         b.step((left: 1.2, right: 0.5), now: t0)
         #expect(b.clipRemaining == MeterLaw.clipHoldSeconds && b.left == 1.2)
-        b.step((left: 0, right: 0), now: t0.addingTimeInterval(0.5))
+        b.step((left: 0, right: 0), now: t0 + 0.5)
         #expect(abs(20 * log10(Double(b.right) / 0.5) + 10) < 0.01, "0,5 s → −10 dB")
         #expect(abs(b.clipRemaining - 1.5) < 1e-9)
-        for i in 1...4 { b.step((left: 0, right: 0), now: t0.addingTimeInterval(0.5 + Double(i) * 0.4)) }
+        for i in 1...4 { b.step((left: 0, right: 0), now: t0 + 0.5 + Double(i) * 0.4) }
         #expect(b.clipRemaining == 0)
-        #expect(MixerStereoMeter.Ballistics.level(1) == 1 && MixerStereoMeter.Ballistics.level(2) == 1)
-        #expect(MixerStereoMeter.Ballistics.level(0.0005) == 0)
+        #expect(MeterBallistics.level(1) == 1 && MeterBallistics.level(2) == 1)
+        #expect(MeterBallistics.level(0.0005) == 0)
     }
 }

@@ -70,6 +70,9 @@ enum ModelCommand {
     /// Timing-Offset (Feel) ändern — heute ohne Undo, bleibt ohne.
     case setTimingOffset(trackID: UUID, old: Double, new: Double)
 
+    /// Humanize der Spur (v1.20.114) — mit Undo (Gesten: live ohne, Abschluss mit).
+    case setHumanize(trackID: UUID, old: Humanize, new: Humanize)
+
     /// Tonart-Root ändern — heute ohne Undo, bleibt ohne.
     case setScaleRoot(trackID: UUID, old: Int, new: Int)
 
@@ -117,6 +120,10 @@ enum ModelCommand {
     /// RND-Töne der Spur (v1.18.29): Einzeltöne/Akkorde/gemischt, nil = Einzeltöne.
     case setRndMode(trackID: UUID, old: RandomNoteMode?, new: RandomNoteMode?)
 
+    /// Regionen einer MIDI-Spur ersetzen (v1.20.93): jede Bearbeitung in Regionsspur und Piano
+    /// Roll, auch der Abschluss einer Aufnahme — ein Undo-Schritt mit Namen.
+    case setRegions(trackID: UUID, old: [MIDIRegion], new: [MIDIRegion], actionName: String)
+
     // MARK: - Metadata
 
     /// User-visible undo action name shown in the macOS Edit menu.
@@ -135,6 +142,7 @@ enum ModelCommand {
         case .setDrumMode:                   return "Track Mode"
         case .setInstrument:                 return "Track Output"
         case .setTimingOffset:               return "Feel"
+        case .setHumanize:                   return "Humanize"
         case .setScaleRoot:                  return "Scale Root"
         case .setScaleIndex:                 return "Scale Mode"
         case .setTrackColorIndex, .setTrackColor: return "Change Track Color"
@@ -147,6 +155,7 @@ enum ModelCommand {
         case .setFixedNotes:                 return "Fixed Notes"
         case .setStepWidth:                  return "Step Width"
         case .setRndMode:                    return "RND Notes"
+        case .setRegions(_, _, _, let n):    return n
         }
     }
 }

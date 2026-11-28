@@ -89,7 +89,7 @@ private let gap: UInt64 = 20_000_000
 
     @MainActor @Test func songEditsAreUndoable() {
         let engine = SequencerEngine()
-        let um = UndoManager(); engine.undoManager = um
+        let um = DocumentUndoManager(); engine.undoManager = um
         var s = engine.song
         s.scenes.append(SongScene(pattern: 3, bars: 2))
         engine.setSongUndoable(s, actionName: "Song")

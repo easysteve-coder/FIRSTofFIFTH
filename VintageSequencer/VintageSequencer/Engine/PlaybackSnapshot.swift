@@ -61,6 +61,8 @@ struct StepSnapshot: Sendable {
     /// Anzahl der direkt folgenden aktiven Halte-Steps (Vorwärtsrichtung, zyklisch), um
     /// deren Länge dieser Step klingt. Auf Main vorberechnet, der Tick-Pfad liest nur.
     var holdSpan:    Int  = 0
+    /// Nudge (v1.20.114): Verschiebung in Bruchteilen der Steplänge (−0,5 … +0,5).
+    var nudge:       Double = 0
     // Step-Lane-Purify (P1/P3): per-Step-CC-Felder wurden in P1 aus dem
     // RT-Snapshot und in P3 (v1.11.0) aus dem Modell entfernt. CC-Verläufe
     // laufen ausschließlich über echte CC-Lanes (LaneSnapshotPayload.cc).
@@ -90,6 +92,37 @@ enum LaneSnapshotPayload: Sendable {
     /// CC-Lane: pro-Step-CC-Werte + CC-Controller-Nummer + Mute.
     /// `values.count` entspricht `LaneSnapshot.stepCount`.
     case cc(values: [Int], number: Int, isMuted: Bool)
+
+    /// MIDI-Spur (v1.20.93): Noten nach Beginn sortiert, Schleife in Pulsen. Die Lane hat genau
+    /// einen Step der Länge `loopPulses`; die Lage in der Schleife ist der Akkumulator.
+    case midi(events: [MIDIEventSnapshot], loopPulses: Int)
+
+    /// Eingefrorener Kanal (v1.20.113): eine Spur je Kanal und Pattern, ein Step = die Schleife
+    /// des Freeze-Takes. Der Tick meldet den Schleifenbeginn an `FreezeCore` (Route = Kanal,
+    /// Routenepoche = Belegung des Kerns); `preroll` Sekunden Vorlauf (negativer Spurversatz).
+    case frozen(loopPulses: Int, pattern: Int, preroll: Double)
+}
+
+/// Eine Note einer MIDI-Spur für den Tick-Pfad (v1.20.93): Puls in der Schleife, Bruchteil des
+/// Pulses (0 ≤ f < 1, als Verzögerung geplant), Dauer in Pulsen, Ton und Anschlag. Flach und
+/// skalar (R28-05, v1.20.115): kein Array je Note; je Puls höchstens `MIDITime.maxNotesPerPulse`.
+struct MIDIEventSnapshot: Sendable, Equatable {
+    let pulse: Int
+    let fraction: Double
+    let durationPulses: Double
+    let pitch: Int
+    let velocity: Int
+
+    /// Erster Index mit `pulse >= p` in sortierten Ereignissen (binäre Suche, ohne Allokation).
+    @inline(__always)
+    static func firstIndex(_ events: [MIDIEventSnapshot], atOrAfter p: Int) -> Int {
+        var lo = 0, hi = events.count
+        while lo < hi {
+            let mid = (lo + hi) >> 1
+            if events[mid].pulse < p { lo = mid + 1 } else { hi = mid }
+        }
+        return lo
+    }
 }
 
 // MARK: - LaneSnapshot
@@ -220,12 +253,24 @@ struct TrackSnapshot: Sendable {
     /// Audio-Loop-Spur (v1.15.0): der Tick-Thread markiert nur das Zeitfenster, in dem der
     /// Loop-Kern `route` klingt; keine Steps, keine Ereignisse.
     let isAudioLoop:   Bool
+    /// Kennung der Spurinstanz für die MIDI-Aufnahme (`MIDIRecordLink.ident`, aus der Track-UUID).
+    /// MIDI-Spur: volle Track-UUID in zwei Hälften (Aufnahmeerkennung, R28h-08); sonst 0/0.
+    let recordHi:      UInt64
+    let recordLo:      UInt64
+    /// Humanize (v1.20.114): größte zufällige Zeitabweichung in Sekunden und Anschlagabweichung.
+    let humanTime:     Double
+    let humanVelocity: Int
 
     init(lane: LaneSnapshot, midiChannel: Int, isMuted: Bool, isSolo: Bool,
          timingOffset: Double, slot: Int = -1, epoch: UInt32 = 0, route: Int = -1,
          routeEpoch: UInt32 = 0, parameter: ParameterTarget? = nil, ccUnresolved: Bool = false,
-         isAudioLoop: Bool = false) {
+         isAudioLoop: Bool = false, recordIdent: (hi: UInt64, lo: UInt64) = (0, 0),
+         humanize: Humanize = Humanize()) {
+        self.humanTime = humanize.time
+        self.humanVelocity = humanize.velocity
         self.isAudioLoop = isAudioLoop
+        self.recordHi = recordIdent.hi
+        self.recordLo = recordIdent.lo
         self.parameter = parameter
         self.routeEpoch = routeEpoch
         self.ccUnresolved = ccUnresolved

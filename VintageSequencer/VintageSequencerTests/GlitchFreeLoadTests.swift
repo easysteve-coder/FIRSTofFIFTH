@@ -20,18 +20,24 @@ import Atomics
 
     final class Stream { var times: [(Double, Int)] = [] }
 
-    func wait(_ rack: InstrumentRack, _ id: UUID) async throws {
-        let deadline = Date().addingTimeInterval(30)
+    /// Wartet bis zu 90 s auf das Ende des Ladens; liefert die Wartezeit (Diagnose bei
+    /// Flatterern). Gemessen 16.11.2026: unter Volllast lädt DLSMusicDevice gelegentlich > 30 s.
+    @discardableResult
+    func wait(_ rack: InstrumentRack, _ id: UUID) async throws -> TimeInterval {
+        let start = Date(), deadline = start.addingTimeInterval(90)
         while (rack.instrumentStatus[id] == .loading || (rack.effectStatus[id] ?? []).contains(.loading)),
               Date() < deadline { try await Task.sleep(nanoseconds: 50_000_000) }
+        return Date().timeIntervalSince(start)
     }
 
     @Test func loadingDuringPlaybackKeepsAudioRunning() async throws {
         let rack = InstrumentRack()
         let a = try #require(rack.addChannel(name: "A")); rack.setMuted(a, true)
         rack.setInstrument(Self.dls, for: a)
-        try await wait(rack, a)
-        try #require(rack.instrumentStatus[a] == .ready)
+        let waited = try await wait(rack, a)
+        // Flatterer im Volllauf (2026-11-15, einmal .loading): Wartezeit und Wiederanläufe melden.
+        try #require(rack.instrumentStatus[a] == .ready,
+                     "Status \(String(describing: rack.instrumentStatus[a])) nach \(String(format: "%.1f", waited)) s, Wiederanlauf läuft: \(rack.isRecoveringPlugins)")
         // Unbeteiligter Kanal: sein Strom muss lückenlos bleiben.
         let c = try #require(rack.addChannel(name: "C")); rack.setMuted(c, true)
         rack.setInstrument(Self.dls, for: c)

@@ -8,6 +8,9 @@ struct SettingsView: View {
     @EnvironmentObject private var ts: TransportState
     @Environment(\.dismiss) private var dismiss
     @AppStorage("appLanguage") private var lang: String = "en"
+    @AppStorage(AudioDevices.ioBufferKey) private var ioBuffer: Int = 0
+    @AppStorage(InstrumentRack.sleepDefaultsKey) private var instrumentSleep: Bool = true
+    @State private var confirmedIOBuffer: (frames: Int, rate: Double)?
     private var s: Str { Str(lang) }
 
     var body: some View {
@@ -69,6 +72,41 @@ struct SettingsView: View {
                                 .help(mode == .external ? s.extClockTooltip : s.intClockTooltip)
                         }
                     }
+
+                    settingsDivider
+
+                    // ── Audio: Puffergröße (v1.20.41, wie Logic) ─────────
+                    SectionLabel(s.settingsAudio)
+                    HStack(spacing: 4) {
+                        SettingsLabel(s.settingsIOBuffer)
+                        ForEach(AudioDevices.ioBufferChoices, id: \.self) { f in
+                            Button(f == 0 ? s.settingsIOBufferAuto : "\(f)") {
+                                engine.setIOBuffer(f)
+                                confirmedIOBuffer = engine.rack.currentIOBuffer
+                            }
+                            .buttonStyle(VintageSmallButtonStyle(isActive: ioBuffer == f))
+                            .disabled(ts.isPlaying)
+                        }
+                    }
+                    // Istwert vom Gerät, nicht der Wunsch; folgt auch späteren Änderungen (v1.20.53).
+                    Text(s.settingsIOBufferHint(confirmedIOBuffer.map {
+                        s.settingsIOBufferMs($0.frames, Double($0.frames) / $0.rate * 1000)
+                    } ?? "") + (ts.isPlaying ? " " + s.settingsIOBufferStopped : ""))
+                        .font(VintageTheme.monoSmall)
+                        .foregroundColor(VintageTheme.textSecondary)
+                        .onAppear { confirmedIOBuffer = engine.rack.currentIOBuffer }
+                        .onReceive(NotificationCenter.default.publisher(for: InstrumentRack.ioBufferDidChange)) { _ in
+                            confirmedIOBuffer = engine.rack.currentIOBuffer
+                        }
+                    // Ruhende Instrumente (v1.20.109).
+                    Toggle(s.settingsInstrumentSleep, isOn: $instrumentSleep)
+                        .font(VintageTheme.monoMedium)
+                        .foregroundColor(VintageTheme.textPrimary)
+                        .onValueChange(of: instrumentSleep) { _ in engine.rack.updateSleep() }
+                    Text(s.settingsInstrumentSleepHelp)
+                        .font(VintageTheme.monoSmall)
+                        .foregroundColor(VintageTheme.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
 
                     settingsDivider
 

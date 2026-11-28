@@ -26,6 +26,14 @@ struct GateSettings: Codable, Equatable, Sendable {
     var releaseMs:   Float = 150
     /// Haltezeit nach dem Unterschreiten der Schwelle in ms.
     var holdMs:      Float = 40
+    /// Ort beim Wiedereinschalten (v1.20.37, Ein/Aus-Feld im Loop-Kopf); optionaler Schlüssel `resume`.
+    var resume:      GatePosition? = nil
+
+    var isOn: Bool { position != .off }
+    /// Ein/Aus wie bei den Effektplätzen: aus merkt sich den Ort, an kehrt dorthin zurück.
+    mutating func toggle() {
+        if isOn { resume = position; position = .off } else { position = resume ?? .input }
+    }
 
     static let thresholdRange: ClosedRange<Float> = -80...0
     static let releaseRange:   ClosedRange<Float> = 10...2000
@@ -39,6 +47,8 @@ struct GateSettings: Codable, Equatable, Sendable {
         thresholdDB = try c.decodeIfPresent(Float.self, forKey: .thresholdDB) ?? -50
         releaseMs   = try c.decodeIfPresent(Float.self, forKey: .releaseMs) ?? 150
         holdMs      = try c.decodeIfPresent(Float.self, forKey: .holdMs) ?? 40
+        resume      = try? c.decodeIfPresent(GatePosition.self, forKey: .resume)
+        if resume == .off { resume = nil }
     }
 
     mutating func clamp() {
@@ -60,6 +70,10 @@ struct AudioLoopSettings: Codable, Equatable, Sendable {
     /// Zusätzlicher Latenzausgleich der Aufnahme in ms (+ = Aufnahme früher einordnen).
     var latencyOffsetMs: Float = 0
     var gate = GateSettings()
+    /// Abspielart (v1.20.30), optionaler Presetschlüssel `play`.
+    var play = LoopPlaySettings()
+    /// Verkürzung (v1.20.34), optionaler Presetschlüssel `trim`; nil = ganze Länge.
+    var trim: LoopTrim?
 
     static let barOptions = [1, 2, 4, 8, 16]
     static let latencyRange: ClosedRange<Float> = -100...200
@@ -80,12 +94,30 @@ struct AudioLoopSettings: Codable, Equatable, Sendable {
         monitor         = try c.decodeIfPresent(Bool.self, forKey: .monitor) ?? false
         latencyOffsetMs = try c.decodeIfPresent(Float.self, forKey: .latencyOffsetMs) ?? 0
         gate            = try c.decodeIfPresent(GateSettings.self, forKey: .gate) ?? GateSettings()
+        play            = (try? c.decodeIfPresent(LoopPlaySettings.self, forKey: .play)) ?? LoopPlaySettings()
+        trim            = try? c.decodeIfPresent(LoopTrim.self, forKey: .trim)
     }
 
     mutating func clamp() {
-        if !Self.barOptions.contains(bars) { bars = 4 }
+        // Geladene Dateien bringen jede Taktzahl 1…16 mit (v1.20.33/34); das Menü bietet barOptions.
+        if !AudioLoopStorage.barRange.contains(bars) { bars = 4 }
         inputChannel    = max(0, min(63, inputChannel))
         latencyOffsetMs = min(max(latencyOffsetMs, Self.latencyRange.lowerBound), Self.latencyRange.upperBound)
         gate.clamp()
+        play.clamp()
+        if let t = trim, !t.isValid(bars: bars) { trim = nil }
     }
+
+    /// Anteil des Materials, der spielt (0 < f ≤ 1).
+    var playedFraction: Double { trim.map { $0.fraction(bars: bars) } ?? 1 }
+}
+
+/// Verkürzte Loop-Länge (v1.20.34): `units` Sechzehntel bei `perBar` Sechzehnteln je Takt (Taktart
+/// beim Einstellen). Als Anteil gespeichert, damit ein späterer Taktartwechsel die Länge nicht
+/// verschiebt. Der Loop läuft dann in seiner eigenen Länge gegen den Takt (5/8 in 6/8).
+struct LoopTrim: Codable, Equatable, Sendable {
+    var units: Int
+    var perBar: Int
+    func isValid(bars: Int) -> Bool { perBar > 0 && perBar <= 64 && units > 0 && units < bars * perBar }
+    func fraction(bars: Int) -> Double { Double(units) / Double(max(1, bars * perBar)) }
 }

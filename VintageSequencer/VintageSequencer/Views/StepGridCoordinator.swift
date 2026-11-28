@@ -35,6 +35,56 @@ final class StepGridCoordinator: ObservableObject {
     /// Aktuell ausgewählte Step-Indizes (Rubber-Band-Ergebnis + Toggle).
     @Published var selectedSteps: Set<Int> = []
 
+    /// Mehrfacheditor der markierten Steps offen (⌘I, Rechtsklick auf markierten Step, Spurmenü).
+    @Published var showMultiEdit = false
+
+    // MARK: - Fensterweite Markierung (v1.20.17)
+
+    /// Spur dieser Zeile — Ziel der Tastenbefehle. Schwach: die Zeile besitzt das ViewModel.
+    private(set) weak var model: TrackViewModel?
+    private weak var selectionState: StepSelectionState?
+    private var selectionTrackID: UUID?
+    private var selectionSink: AnyCancellable?
+
+    /// Meldet jede Markierungsänderung an `state`. Einmalig aus `TrackRowView.onAppear`.
+    func connectSelection(_ state: StepSelectionState, track: TrackViewModel) {
+        model = track
+        guard selectionSink == nil || selectionTrackID != track.id else { return }
+        selectionState   = state
+        selectionTrackID = track.id
+        let id = track.id
+        // Zeile kommt zurück (faule Liste): war die Spur berührt, ist diese Zeile wieder Ziel.
+        if state.laneFocus.trackID == id, track.lane.kind == .step { state.touch(self, trackID: id) }
+        // Ohne receive(on:): die Meldung gehört in denselben Durchlauf wie die Änderung.
+        selectionSink = $selectedSteps
+            .removeDuplicates()
+            .sink { [weak self, weak state] steps in
+                guard let self, let state else { return }
+                state.report(self, trackID: id, count: steps.count)
+            }
+    }
+
+    /// Klick in die Lane: Ziel für ⌘A.
+    func touchSelection() {
+        guard let id = selectionTrackID else { return }
+        // Jede Spurart wird markiert (v1.20.36, Stephan: Klick markierte nur Step-Spuren) —
+        // der Rahmen zeigt die Spur, die das MIDI-Keyboard spielt. ⌘A-Ziel bleiben Step-Spuren.
+        if model?.lane.kind == .step { selectionState?.touch(self, trackID: id) }
+        else { selectionState?.laneFocus.set(id) }
+    }
+
+    /// Alle Steps der Spur markieren.
+    func selectAll() {
+        guard let n = model?.lane.stepCount, n > 0 else { return }
+        selectedSteps = Set(0..<n)
+    }
+
+    deinit {
+        if let id = selectionTrackID, let state = selectionState {
+            DispatchQueue.main.async { state.release(trackID: id) }
+        }
+    }
+
     // MARK: - RubberBand overlay state (Render-State — Content-Space)
 
     /// X-Koordinate des Drag-Starts in CONTENT-Space (für Overlay-Rendering).

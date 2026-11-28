@@ -13,24 +13,51 @@ enum HostTime {
         return info
     }()
 
-    /// `t` um `seconds` verschoben (auch negativ), ohne Unterlauf.
+    /// Zugelassener Zahlenraum (Codex R28b-08): Verschiebungen bis ±`maxShiftSeconds`
+    /// (rund 11,5 Tage); darüber wird begrenzt. Alle Ergebnisse sättigen statt überzulaufen.
+    static let maxShiftSeconds = 1_000_000.0
+
+    /// `t` um `seconds` verschoben (auch negativ), ohne Unter- oder Überlauf.
     @inline(__always)
     static func shifted(_ t: UInt64, bySeconds seconds: Double) -> UInt64 {
-        if seconds >= 0 { return t &+ nanosToMachTime(UInt64(seconds * 1_000_000_000)) }
-        let back = nanosToMachTime(UInt64(-seconds * 1_000_000_000))
+        guard seconds.isFinite else { return t }
+        let s = min(maxShiftSeconds, max(-maxShiftSeconds, seconds))
+        if s >= 0 {
+            let (sum, overflow) = t.addingReportingOverflow(nanosToMachTime(UInt64(s * 1_000_000_000)))
+            return overflow ? UInt64.max : sum
+        }
+        let back = nanosToMachTime(UInt64(-s * 1_000_000_000))
         return t > back ? t - back : 0
     }
 
     static func machToNanos(_ t: UInt64) -> UInt64 {
-        let tb = timebase
-        return UInt64(Double(t) * Double(tb.numer) / Double(tb.denom))
+        scaled(t, by: UInt64(timebase.numer), over: UInt64(timebase.denom))
     }
 
-    /// mach_time = ns × denom / numer; der kleinere Faktor zuerst (Überlaufschutz).
+    /// mach_time = ns × denom / numer.
     static func nanosToMachTime(_ ns: UInt64) -> UInt64 {
-        let tb = timebase
-        return (tb.denom <= tb.numer)
-            ? ns * UInt64(tb.denom) / UInt64(tb.numer)
-            : ns / UInt64(tb.numer) * UInt64(tb.denom)
+        scaled(ns, by: UInt64(timebase.denom), over: UInt64(timebase.numer))
+    }
+
+    /// `x · mul / div` exakt mit 128-Bit-Zwischenprodukt (abgerundet), erst das Ergebnis sättigt
+    /// bei `UInt64.max` (Codex R28c-06). Reine Ganzzahlarithmetik, RT-sicher.
+    @inline(__always)
+    static func scaled(_ x: UInt64, by mul: UInt64, over div: UInt64) -> UInt64 {
+        let d = max(1, div)
+        let (hi, lo) = x.multipliedFullWidth(by: mul)
+        guard hi < d else { return UInt64.max }
+        return d.dividingFullWidth((hi, lo)).quotient
+    }
+
+    /// Abstand `base` → `event` in Millisekunden für die Anzeige, beidseitig begrenzt auf
+    /// 0…UInt16.max (Codex R28-01). Aus den tatsächlichen Ereigniszeitpunkten abgeleitet, nicht
+    /// aus vorzeichenbehafteten Sekundenwerten — ein negativer Spurversatz kann so nie eine
+    /// fallende Integer-Umwandlung auslösen. Reine Ganzzahlarithmetik (sättigendes
+    /// `machToNanos`), RT-sicher.
+    @inline(__always)
+    static func displayDelayMs(from base: UInt64, to event: UInt64) -> UInt16 {
+        guard event > base else { return 0 }
+        let ms = machToNanos(event - base) / 1_000_000
+        return ms >= UInt64(UInt16.max) ? UInt16.max : UInt16(ms)
     }
 }

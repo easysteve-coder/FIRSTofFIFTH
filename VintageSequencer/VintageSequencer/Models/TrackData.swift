@@ -109,10 +109,44 @@ final class TrackData: Identifiable {
 
     private static func gcd(_ a: Int, _ b: Int) -> Int { b == 0 ? abs(a) : gcd(b, a % b) }
 
-    /// Bruch der ganzen Note → Länge in Sechzehnteln (Zähler/Nenner, gekürzt).
+    /// Bruch der ganzen Note → Länge in Sechzehnteln (Zähler/Nenner, gekürzt). Eingaben werden
+    /// vor der Multiplikation auf `maxFractionPart` begrenzt (Codex R28b-04).
     static func ratio(whole p: Int, _ q: Int) -> (num: Int, den: Int) {
-        let a = 16 * max(1, p), b = max(1, q), g = gcd(a, b)
+        let a = 16 * max(1, min(maxFractionPart, p)), b = max(1, min(maxFractionPart, q)), g = gcd(a, b)
         return (a / g, b / g)
+    }
+
+    /// Größter Zähler bzw. Nenner einer eingegebenen Notenlänge (vier Ziffern).
+    static let maxFractionPart = 9999
+
+    /// Gemeinsamer Längenvertrag für Bedienung, KI und Datei (Codex R28b-02/04, R28c-05):
+    /// mindestens ein Puls (6 · Zähler ≥ Nenner), höchstens `maxLongSixteenths` Sechzehntel,
+    /// Nenner 1…`LaneData.maxLengthDenominator` (2^20). Alle Produkte daraus (×240 Ticks, ×6
+    /// Pulse, Kreuzprodukte mit einer Länge der Schnellwahl) bleiben weit unter `Int.max`. Die
+    /// Eingabe nimmt nur vier Ziffern je Teil; ältere, damit nicht tippbare Brüche bis 2^20 im
+    /// Nenner laden trotzdem exakt.
+    static func isValidLength(num: Int, den: Int) -> Bool {
+        (1...LaneData.maxLengthDenominator).contains(den) && num >= 1 && num <= maxLongSixteenths * den
+            && 6 * num >= den
+    }
+
+    /// Länge in den Vertrag bringen. Gültige Werte bleiben exakt (auch ungekürzt); sonst
+    /// gekürzt, und erst wenn der Nenner dann noch zu groß ist, auf den größten Nenner gerundet.
+    static func normalizedLength(num rawNum: Int, den rawDen: Int) -> (num: Int, den: Int) {
+        var num = max(1, rawNum), den = max(1, rawDen)
+        if isValidLength(num: num, den: den) { return (num, den) }
+        let g = max(1, gcd(num, den)); num /= g; den /= g
+        if den > LaneData.maxLengthDenominator {
+            let scaled = (Double(num) / Double(den) * Double(LaneData.maxLengthDenominator)).rounded()
+            den = LaneData.maxLengthDenominator
+            num = scaled >= Double(maxLongSixteenths * den) ? maxLongSixteenths * den : max(1, Int(scaled))
+        }
+        // Kürzer als ein Puls: genau ein Puls (1/6 Sechzehntel, R28d-01) — kürzere Längen konnte
+        // keine Eingabe erzeugen; der Tick schreibt je Puls höchstens einen Step fort.
+        // Zuerst nach oben begrenzen, dann prüfen: 6 · Zähler bleibt so im Zahlenraum.
+        num = min(num, maxLongSixteenths * den)
+        if 6 * num < den { return (1, 6) }
+        return (num, den)
     }
     /// Länge in Sechzehnteln → Bruch der ganzen Note (gekürzt).
     static func wholeFraction(num: Int, den: Int) -> (p: Int, q: Int) {
@@ -122,11 +156,14 @@ final class TrackData: Identifiable {
     /// Eingabe „5/16", „1/12", „2" (ganze Noten) → Länge in Sechzehnteln; nil = unlesbar oder
     /// außerhalb 1 Puls … 8 Takte 16/16.
     static func parseFraction(_ text: String) -> (num: Int, den: Int)? {
-        let parts = text.replacingOccurrences(of: " ", with: "").split(separator: "/").map { Int($0) }
-        guard (1...2).contains(parts.count), parts.allSatisfy({ ($0 ?? 0) > 0 }) else { return nil }
-        let r = ratio(whole: parts[0]!, parts.count == 2 ? parts[1]! : 1)
-        let pulses = 6.0 * Double(r.num) / Double(r.den)
-        guard pulses >= 1, Double(r.num) / Double(r.den) <= Double(maxLongSixteenths) else { return nil }
+        let raw = text.replacingOccurrences(of: " ", with: "").split(separator: "/", omittingEmptySubsequences: false)
+        // Höchstens vier Ziffern je Teil: keine Überläufe vor der Prüfung (Codex R28b-04).
+        guard (1...2).contains(raw.count),
+              raw.allSatisfy({ (1...4).contains($0.count) && $0.allSatisfy { $0.isASCII && $0.isNumber } }) else { return nil }
+        let parts = raw.compactMap { Int($0) }
+        guard parts.count == raw.count, parts.allSatisfy({ $0 > 0 }) else { return nil }
+        let r = ratio(whole: parts[0], parts.count == 2 ? parts[1] : 1)
+        guard isValidLength(num: r.num, den: r.den) else { return nil }
         return r
     }
 
@@ -215,6 +252,9 @@ final class TrackData: Identifiable {
     var timingOffset:  Double        = 0.0
     /// Größter Spuroffset in Sekunden, beide Richtungen; der Clock-Vorlauf deckt ihn ab.
     static let maxTimingOffset = 0.050
+    /// Humanize (v1.20.114, Human Feel): zufällige Abweichung je Anschlag — Zeit in Sekunden
+    /// (0 … 30 ms, beide Richtungen) und Anschlag (0 … 40). Optionaler Schlüssel `humanize`.
+    var humanize = Humanize()
     var scaleRoot:     Int           = 0    // 0=C … 11=B
     var scaleIndex:    Int           = 0    // 0=Chromatic (off)
     /// Persistenter Index in `VintageTheme.trackColors` (v1.9.1, Slice A).
@@ -268,6 +308,7 @@ final class TrackData: Identifiable {
         laneCopy.ccLabel   = lane.ccLabel
         laneCopy.ccIsMuted = lane.ccIsMuted
         laneCopy.ccParameter = lane.ccParameter
+        laneCopy.regions = MIDIRegion.clamped(lane.regions)   // MIDI-Spur (v1.20.93), Grenzen R28b-05
 
         let copy = TrackData(
             name:        name,
@@ -282,6 +323,7 @@ final class TrackData: Identifiable {
         copy.output       = output
         copy.isExpanded   = isExpanded
         copy.timingOffset = timingOffset
+        copy.humanize     = humanize
         copy.scaleRoot    = scaleRoot
         copy.scaleIndex   = scaleIndex
         copy.colorIndex   = colorIndex
@@ -315,6 +357,7 @@ extension TrackData: Codable {
         case customColor = "color"
         case isCollapsed = "collapsed"
         case row
+        case humanize
     }
 
     func encode(to encoder: Encoder) throws {
@@ -335,6 +378,7 @@ extension TrackData: Codable {
         try c.encode(output,       forKey: .output)
         if isCollapsed { try c.encode(true, forKey: .isCollapsed) }   // optional, nur wenn gesetzt
         try c.encode(row,          forKey: .row)                        // optional beim Lesen (v1.18.6)
+        if !humanize.isOff { try c.encode(humanize, forKey: .humanize) }
     }
 
     convenience init(from decoder: Decoder) throws {
@@ -367,6 +411,7 @@ extension TrackData: Codable {
         self.isDrum       = try c.decodeIfPresent(Bool.self, forKey: .isDrum) ?? (channel == 10)
         self.isCollapsed  = (try? c.decodeIfPresent(Bool.self, forKey: .isCollapsed)) ?? false
         if let r = try c.decodeIfPresent(UUID.self, forKey: .row) { self.row = r; self.rowFromFile = true }
+        self.humanize     = ((try? c.decodeIfPresent(Humanize.self, forKey: .humanize)) ?? nil)?.clamped ?? Humanize()
     }
 }
 
@@ -382,5 +427,17 @@ extension TrackData {
         scaleRoot    = max(0, min(11, scaleRoot))
         scaleIndex   = max(0, min(TrackData.scales.count - 1, scaleIndex))
         lane.clampToValidRanges()
+    }
+}
+
+/// Humanize einer Spur (v1.20.114): Zeit in Sekunden, Anschlag in Stufen; beide Richtungen zufällig.
+struct Humanize: Codable, Equatable, Sendable {
+    var time: Double = 0
+    var velocity: Int = 0
+    static let maxTime = 0.030
+    static let maxVelocity = 40
+    var isOff: Bool { time == 0 && velocity == 0 }
+    var clamped: Humanize {
+        Humanize(time: time.isFinite ? max(0, min(Self.maxTime, time)) : 0, velocity: max(0, min(Self.maxVelocity, velocity)))
     }
 }

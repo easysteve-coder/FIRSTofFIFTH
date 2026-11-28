@@ -140,11 +140,17 @@ struct LaneViewportKey: PreferenceKey {
     }
 }
 
-/// Topologien aller gerenderten Lanes (ohne Duplikate).
-struct LaneShapesKey: PreferenceKey {
-    static let defaultValue: [LaneShape] = []
-    static func reduce(value: inout [LaneShape], nextValue: () -> [LaneShape]) {
-        for s in nextValue() where !value.contains(s) { value.append(s) }
+/// Topologien der Lanes eines Patterns (ohne Duplikate), aus dem Modell (v1.20.10; vorher
+/// als Preference der gerenderten Lanes — mit der faulen Spurliste fehlten unsichtbare Zeilen).
+/// Wie bisher zählen ausgeklappte Step-/CC-Spuren, keine Loop- und keine eingeklappten Spuren.
+enum LaneShapes {
+    static func of(_ tracks: [TrackData]) -> [LaneShape] {
+        var out: [LaneShape] = []
+        for td in tracks where !td.isAudioLoop && !td.isCollapsed {
+            let s = LaneShape(track: td)
+            if !out.contains(s) { out.append(s) }
+        }
+        return out
     }
 }
 

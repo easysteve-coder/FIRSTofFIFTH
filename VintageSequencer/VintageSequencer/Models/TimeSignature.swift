@@ -46,13 +46,17 @@ struct TimeSignature: Codable, Equatable, Hashable, Sendable {
     }
 
     static func isValidGrouping(_ g: [Int], numerator: Int) -> Bool {
-        (2...maxGroups).contains(g.count) && g.allSatisfy { $0 >= 1 } && g.reduce(0, +) == numerator
+        // Jede Gruppe vor dem Addieren auf 1…Zähler begrenzen: keine Summe kann überlaufen
+        // (Codex R12-01, Werte aus KI-Antworten und fremden Dateien).
+        (2...maxGroups).contains(g.count) && numeratorRange.contains(numerator) && g.allSatisfy { (1...numerator).contains($0) }
+            && g.reduce(0, +) == numerator
     }
 
     /// Gruppierung als Text „3+4"; Lesen verzeiht Leerzeichen.
     static func groupingText(_ g: [Int]) -> String { g.map(String.init).joined(separator: "+") }
     static func parseGrouping(_ s: String) -> [Int]? {
-        let parts = s.split(separator: "+").map { Int($0.trimmingCharacters(in: .whitespaces)) }
+        // Leere Teile („3++4“, „+3“) sind keine Gruppierung (R12-01).
+        let parts = s.split(separator: "+", omittingEmptySubsequences: false).map { Int($0.trimmingCharacters(in: .whitespaces)) }
         guard !parts.isEmpty, parts.allSatisfy({ $0 != nil }) else { return nil }
         return parts.compactMap { $0 }
     }

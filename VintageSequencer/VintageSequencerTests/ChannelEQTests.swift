@@ -132,7 +132,9 @@ import AVFoundation
         #expect(unit.bands.count == ChannelEQ.unitBandCount)
         let bell = unit.bands[4 + 1 + 1]                 // Low Cut (4), Low Shelf, Glocke 1, Glocke 2
         #expect(!bell.bypass && bell.gain == 6 && bell.filterType == .parametric)
-        #expect(abs(unit.globalGain - InstrumentRack.decibels(0.5)) < 0.001)
+        // Fader in der gleitenden Mischstufe, Gain-Stufe mit fester Reserve (v1.20.79).
+        #expect(unit.globalGain == InstrumentRack.maxGainDecibels)
+        #expect(abs((rack._liveOutputVolume(id) ?? 0) - 0.5) < 0.001)
         rack.setEQBandOn(false, band: 3, for: id)
         #expect(bell.bypass)
         rack.setEQOn(false, for: id)

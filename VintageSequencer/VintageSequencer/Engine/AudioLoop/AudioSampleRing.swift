@@ -101,6 +101,14 @@ final class AudioSampleRing {
         return toRead / channelCount
     }
 
+    /// Verwirft alles bis auf die jüngsten `keepFrames` Frames. Nur vom Consumer (v1.20.39).
+    func skip(keepingFrames keepFrames: Int) {
+        let w = writeIndex.load(ordering: .acquiring), r = readIndex.load(ordering: .relaxed)
+        let keep = max(0, keepFrames) * channelCount
+        guard w &- r > keep else { return }
+        readIndex.store(w &- keep, ordering: .releasing)
+    }
+
     /// Verwirft alles Verfügbare. Nur vom Consumer aufzurufen.
     func reset() {
         readIndex.store(writeIndex.load(ordering: .acquiring), ordering: .releasing)

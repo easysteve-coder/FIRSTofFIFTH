@@ -80,6 +80,9 @@ struct InstrumentChannelData: Codable, Identifiable, Equatable {
     /// Ein Sampler, der selbst nur grob umrechnet, rendert so auf der Rate seiner Samples —
     /// die Engine rechnet hochwertig auf die Geräterate um. Optionaler Schlüssel `renderRate`.
     var renderRate: Double? = nil
+    /// Eingefroren (v1.20.113): nach dem Laden friert FoF den Kanal wieder ein, sobald das
+    /// Instrument bereit ist. Optionaler Schlüssel `frozen`, nur geschrieben, wenn gesetzt.
+    var frozen: Bool? = nil
     static let renderRates: [Double] = [44_100, 48_000, 88_200, 96_000]
     /// Kanal-EQ (v1.18.11). Optionaler Schlüssel `eq`, nur geschrieben, wenn er von der
     /// Grundeinstellung abweicht; ältere Projekte laden mit neutralem EQ.
@@ -101,9 +104,14 @@ struct InstrumentChannelData: Codable, Identifiable, Equatable {
         get { if case .audioLoop(let s) = source { return s } else { return nil } }
         set { if case .audioLoop = source, let s = newValue { source = .audioLoop(s) } }
     }
+    /// Eingang eines Aux-Kanals (nil bei anderen Kanälen, v1.19.0). Setzen wirkt nur auf Aux.
+    var auxInput: AuxInput? {
+        get { if case .aux(let a) = source { return a } else { return nil } }
+        set { if case .aux = source, let a = newValue { source = .aux(a) } }
+    }
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, source, effects, volume, pan, isMuted, isSoloed, renderRate, eq
+        case id, name, source, effects, volume, pan, isMuted, isSoloed, renderRate, eq, frozen
     }
 
     func encode(to encoder: Encoder) throws {
@@ -112,7 +120,8 @@ struct InstrumentChannelData: Codable, Identifiable, Equatable {
         try c.encode(source, forKey: .source); try c.encode(effects, forKey: .effects)
         try c.encode(volume, forKey: .volume); try c.encode(pan, forKey: .pan)
         try c.encode(isMuted, forKey: .isMuted); try c.encode(isSoloed, forKey: .isSoloed)
-        try c.encodeIfPresent(renderRate, forKey: .renderRate)
+        if !source.isAux { try c.encodeIfPresent(renderRate, forKey: .renderRate) }   // Aux folgt dem Instrument
+        if frozen == true { try c.encode(true, forKey: .frozen) }
         if eq != ChannelEQ() { try c.encode(eq, forKey: .eq) }
     }
 
@@ -128,14 +137,15 @@ struct InstrumentChannelData: Codable, Identifiable, Equatable {
         pan        = try c.decodeIfPresent(Float.self, forKey: .pan) ?? 0
         isMuted    = try c.decodeIfPresent(Bool.self, forKey: .isMuted) ?? false
         isSoloed   = try c.decodeIfPresent(Bool.self, forKey: .isSoloed) ?? false
-        renderRate = try? c.decodeIfPresent(Double.self, forKey: .renderRate)
+        renderRate = source.isAux ? nil : try? c.decodeIfPresent(Double.self, forKey: .renderRate)
+        frozen = (try? c.decodeIfPresent(Bool.self, forKey: .frozen)) == true && source.isInstrument ? true : nil
         eq         = (try? c.decodeIfPresent(ChannelEQ.self, forKey: .eq)) ?? ChannelEQ()
     }
 
     mutating func clampToValidRanges() {
         volume = max(0, min(InstrumentRack.maxGain, volume))
         pan    = max(-1, min(1, pan))
-        if let r = renderRate, !Self.renderRates.contains(r) { renderRate = nil }
+        if let r = renderRate, !Self.renderRates.contains(r) || source.isAux { renderRate = nil }
         eq.clamp()
         if case .audioLoop(var s) = source { s.clamp(); source = .audioLoop(s) }
     }

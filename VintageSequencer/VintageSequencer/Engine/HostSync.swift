@@ -359,6 +359,61 @@ final class HostBinding {
     /// Renderdurchläufe des Plug-ins (Vor-Render-Observer, v1.18.10): zusammen mit den
     /// Aufrufzählern belegt das, ob ein rendernder Block die Host-Blöcke noch erreicht.
     let renders        = ManagedAtomic<Int>(0)
+    /// Zuletzt zugestellter Renderzyklus (v1.19.0, Multi-Out): Ein Plug-in mit mehreren
+    /// verbundenen Ausgangsbussen ruft den Observer je Bus und Zyklus einmal, nacheinander mit
+    /// gleicher Host-/Samplezeit (gemessen, SCXT). Zugestellt wird nur beim ersten Aufruf.
+    /// Kennung = Domäne (0 keine, 1 Hostzeit, 2 Samplezeit) + voller Zeitwert, getrennt
+    /// gespeichert. Schreiber ist allein der Renderthread des Plug-ins; Main setzt nur beim
+    /// Installieren des Observers zurück (`resetCycle`), bevor der Observer hängt.
+    let lastDomain     = ManagedAtomic<UInt8>(0)
+    let lastValue      = ManagedAtomic<UInt64>(0)
+    let lastFrames     = ManagedAtomic<UInt32>(0)
+    /// Zyklen mit Zustellung (Diagnose/Tests; `renders` zählt jeden Aufruf).
+    let deliveries     = ManagedAtomic<Int>(0)
+    /// Vor-Render-Aufrufe, die begannen, während ein anderer noch lief (Pre ohne Post) — beim
+    /// gemessenen seriellen Rendern immer 0. Ein Wert > 0 heißt: dieses Plug-in überlappt seine
+    /// Aufrufe, der Vertrag „ein Schreiber“ gilt dort nicht (Diagnose, kein Schutz).
+    let overlaps       = ManagedAtomic<Int>(0)
+    /// Gleiche Kennung mit anderer Blocklänge (Busse mit verschiedenen Intervallen; Diagnose).
+    let intervalMismatches = ManagedAtomic<Int>(0)
+    private let inFlight = ManagedAtomic<Int>(0)
+
+    func resetCycle() {
+        lastDomain.store(0, ordering: .relaxed); lastValue.store(0, ordering: .relaxed)
+        inFlight.store(0, ordering: .relaxed)
+    }
+
+    @inline(__always) func enterRender() {
+        if inFlight.loadThenWrappingIncrement(ordering: .relaxed) > 0 { overlaps.wrappingIncrement(ordering: .relaxed) }
+    }
+    @inline(__always) func leaveRender() {
+        inFlight.wrappingDecrement(ordering: .relaxed)
+    }
+
+    /// true beim ersten Vor-Render-Aufruf eines Zyklus. Hostzeit hat Vorrang, sonst endliche
+    /// Samplezeit (−0 = +0), sonst gilt der Aufruf als eigener Zyklus und beendet die alte
+    /// Kennung (ein späterer gleicher Zeitwert ist wieder neu).
+    @inline(__always)
+    func beginsCycle(_ ts: AudioTimeStamp, frames: UInt32) -> Bool {
+        let domain: UInt8, value: UInt64
+        if ts.mFlags.contains(.hostTimeValid) {
+            domain = 1; value = ts.mHostTime
+        } else if ts.mFlags.contains(.sampleTimeValid), ts.mSampleTime.isFinite {
+            domain = 2; value = (ts.mSampleTime == 0 ? 0.0 : ts.mSampleTime).bitPattern
+        } else {
+            lastDomain.store(0, ordering: .relaxed)
+            deliveries.wrappingIncrement(ordering: .relaxed)
+            return true
+        }
+        if lastDomain.load(ordering: .relaxed) == domain, lastValue.load(ordering: .relaxed) == value {
+            if lastFrames.load(ordering: .relaxed) != frames { intervalMismatches.wrappingIncrement(ordering: .relaxed) }
+            return false
+        }
+        lastDomain.store(domain, ordering: .relaxed); lastValue.store(value, ordering: .relaxed)
+        lastFrames.store(frames, ordering: .relaxed)
+        deliveries.wrappingIncrement(ordering: .relaxed)
+        return true
+    }
     var calls: Int { musicCalls.load(ordering: .relaxed) + transportCalls.load(ordering: .relaxed) }
     /// Letzter gemeldeter Lauf/Sitzung (für `.changed`). Gepackt in ein Wort, damit auch ein
     /// Plug-in, das aus mehreren Threads fragt, jeden Wechsel genau einmal sieht.

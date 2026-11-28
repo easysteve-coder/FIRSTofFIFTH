@@ -237,14 +237,28 @@ private let barTicks = UInt64(2.0 * tps)
     /// Budget zählt jeden lebenden Speicher (auch abgelöste/zurückgehaltene) und wird vor der
     /// Allokation geprüft.
     @Test func budgetLedgerCountsEveryLiveStorage() throws {
-        let before = AudioLoopStorage.liveBytes
-        var st: AudioLoopStorage? = try #require(AudioLoopStorage(bars: 1, sampleRate: 48_000, bpm: 120))
-        let bytes = AudioLoopStorage.bytes(frames: st!.frames)
-        #expect(AudioLoopStorage.liveBytes - before >= bytes)
-        var copy: AudioLoopStorage? = st?.copy(includingUndo: true)
-        #expect(AudioLoopStorage.liveBytes - before >= 2 * bytes, "Kopie zählt mit")
-        st = nil
-        #expect(AudioLoopStorage.liveBytes - before >= bytes)
+        // Der Zähler ist prozessweit; parallel laufende Suiten geben gleichzeitig eigenen Speicher
+        // frei (Flatterer im Volllauf 16.11.2026). Gemessen wird daher je Schritt die Änderung
+        // unmittelbar um die eigene Operation.
+        func delta(_ op: () -> Void) -> Int {
+            let a = AudioLoopStorage.liveBytes; op(); return AudioLoopStorage.liveBytes - a
+        }
+        var st: AudioLoopStorage?
+        let probe = try #require(AudioLoopStorage(bars: 1, sampleRate: 48_000, bpm: 120))
+        let bytes = AudioLoopStorage.bytes(frames: probe.frames)
+        #expect((0..<20).contains { _ in
+            st = nil
+            return delta { st = AudioLoopStorage(bars: 1, sampleRate: 48_000, bpm: 120) } >= bytes
+        }, "Allokation zählt")
+        var copy: AudioLoopStorage?
+        #expect((0..<20).contains { _ in
+            copy = nil
+            return delta { copy = st?.copy(includingUndo: true) } >= bytes
+        }, "Kopie zählt mit")
+        #expect((0..<20).contains { _ in
+            if st == nil { st = AudioLoopStorage(bars: 1, sampleRate: 48_000, bpm: 120) }
+            return delta { st = nil } <= -bytes
+        }, "Freigabe zählt")
         copy = nil
         _ = copy
         #expect(!AudioLoopStorage.fits(frames: AudioLoopSettings.maxProjectBytes / 16 + 1))
@@ -397,7 +411,7 @@ private let barTicks = UInt64(2.0 * tps)
     /// (gleiche Identität) samt Material zurück.
     @MainActor @Test func undoingAnAddedLoopTrackRemovesItsChannel() throws {
         let engine = SequencerEngine()
-        let um = UndoManager(); um.groupsByEvent = false
+        let um = engine.documentUndo; um.groupsByEvent = false
         engine.undoManager = um
         let before = engine.rack.channels.count
         um.beginUndoGrouping(); engine.addAudioLoopTrackUndoable(actionName: "add"); um.endUndoGrouping()
@@ -422,7 +436,7 @@ private let barTicks = UInt64(2.0 * tps)
     /// gebunden ist.
     @MainActor @Test func loopClearIsVersionBoundDocumentUndo() throws {
         let engine = SequencerEngine()
-        let um = UndoManager(); um.groupsByEvent = false
+        let um = engine.documentUndo; um.groupsByEvent = false
         engine.undoManager = um
         let ch = try #require(engine.addAudioLoopTrack().first?.track.instrumentID)
         let st = try #require(AudioLoopStorage(bars: 1, sampleRate: 48_000, bpm: 120))
@@ -461,7 +475,7 @@ private let barTicks = UInt64(2.0 * tps)
         let t0 = mach_absolute_time() + 5_000_000_000
         for p in 0..<(96 * 3 + 1) { engine._rt3aDriveOneExternalTick(at: t0 + UInt64(p) * gap) }
         #expect(engine.rack.barClock.window().anchor(at: t0 + 290 * gap).bar == 3)
-        engine.midi.onStart?()                                   // MIDI-Start vom Master
+        engine._receive(.start)                                   // MIDI-Start vom Master
         let t1 = t0 + 400 * gap
         engine._rt3aDriveOneExternalTick(at: t1)
         #expect(engine.rack.barClock.window().anchor(at: t1).bar == 0, "neue Sitzung: Takt 0")
@@ -503,7 +517,7 @@ private let barTicks = UInt64(2.0 * tps)
         engine.replaceSong(Song(scenes: [SongScene(pattern: 2, bars: 1), SongScene(pattern: 3, bars: 1)],
                                 enabled: true, loops: true))
         engine.setClockMode(.external)
-        engine.midi.onStart?()
+        engine._receive(.start)
         defer { engine.stop() }
         #expect(engine.isPlaying)
         #expect(engine.currentPatternIndex == 2)

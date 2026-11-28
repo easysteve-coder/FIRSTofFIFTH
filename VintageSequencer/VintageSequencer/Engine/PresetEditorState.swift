@@ -16,7 +16,7 @@ import Combine
 //
 // Leser:
 //   - TransportView (hasUnsavedChanges, currentPresetURL, swing)
-//   - StepSelectionToolbar (stepClipboard)
+//   - StepSelectionCommands, StepSelectionStatus (stepClipboard)
 //   - VintageSequencerApp Commands (recentFiles, clipboard) — via engine computed properties
 //     + gezielte Forwarding-Sinks (recentFiles, clipboard → engine.objectWillChange)
 //   - AppDelegate (hasUnsavedChanges) — via engine.hasUnsavedChanges computed property

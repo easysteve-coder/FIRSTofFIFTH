@@ -43,7 +43,7 @@ import Foundation
     @MainActor @Test func stepGroupLengthsKeyAndUndo() throws {
         let lane = LaneData(stepCount: 4)
         let td = TrackData(name: "G", lane: lane)
-        let um = UndoManager(); um.groupsByEvent = false
+        let um = DocumentUndoManager(); um.groupsByEvent = false
         // Ohne eigene Gruppen: Vorgabe aus der Taktart (in Achteln).
         #expect(lane.effectiveGroups(Self.seven) == [3, 4])
         #expect(lane.effectiveGroups(.common) == [8], "ohne Gruppierung ein Takt")

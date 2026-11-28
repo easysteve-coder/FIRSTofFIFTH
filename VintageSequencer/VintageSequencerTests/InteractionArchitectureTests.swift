@@ -1535,7 +1535,7 @@ struct ModelWriterPitchSwapTests {
         var modified = snapshot
         modified[0].notes = [88]
 
-        let um = UndoManager()
+        let um = DocumentUndoManager()
         writer.apply(
             .setSteps(trackID: track.id, oldSteps: snapshot, newSteps: modified, actionName: "Move Step"),
             to: track, undoManager: um
@@ -1550,7 +1550,7 @@ struct ModelWriterPitchSwapTests {
 
     @Test func setSteps_actionNameDoesNotCrash() {
         let track = TrackData(name: "Test")
-        let um = UndoManager()
+        let um = DocumentUndoManager()
         writer.apply(
             .setSteps(trackID: track.id, oldSteps: track.lane.steps, newSteps: track.lane.steps, actionName: "Move Step"),
             to: track, undoManager: um
@@ -1635,7 +1635,7 @@ struct InteractionControllerPitchDragTests {
         var steps = track.lane.steps
         steps[0].notes = [60]; steps[0].velocity = 100
         track.lane.steps = steps
-        let undo = UndoManager()
+        let undo = DocumentUndoManager()
 
         ic.beginPitchDrag(track: track, stepIndex: 0, anchorY: 8, velocity: true)
         #expect(ic.updatePitchDrag(totalY: 28, track: track) == nil)
@@ -2599,7 +2599,7 @@ struct InteractionControllerStretchTests {
         ic.beginStretchRatioDrag(track: track)
         ic.updateStretchRatioDrag(totalY: -24, track: track)
 
-        let um = UndoManager()
+        let um = DocumentUndoManager()
         ic.commitStretchRatioDrag(track: track, undoManager: um)
         #expect(um.canUndo == true)
     }

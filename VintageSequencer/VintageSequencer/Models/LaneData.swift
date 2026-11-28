@@ -40,8 +40,10 @@ final class LaneData: Identifiable {
     }
     var direction: PlayDirection = .forward
     /// Step length as a ratio of a 16th note: numerator / denominator.
-    var stepLengthNumerator:   Int = 1
-    var stepLengthDenominator: Int = 1
+    /// Siehe `claimRegions` (MIDIRegion.swift). Main-only, nicht kodiert.
+    weak var regionsOwner: AnyObject?
+    var stepLengthNumerator:   Int = 1 { didSet { if oldValue != stepLengthNumerator { midiBudgetCache = nil } } }
+    var stepLengthDenominator: Int = 1 { didSet { if oldValue != stepLengthDenominator { midiBudgetCache = nil } } }
     /// RND-Töne dieser Spur (v1.18.29, vorher je Spurart): nil = Einzeltöne. Optionaler
     /// Schlüssel `rnd`. Frühere Pad-Spuren laden mit Akkorden.
     var rndMode: RandomNoteMode? = nil
@@ -107,15 +109,36 @@ final class LaneData: Identifiable {
     }
     /// Breite langer Steps in Normal-Stepbreiten (1…8), 0 = automatisch nach Länge
     /// (`autoWidth`). Schlüssel `width` (bis v1.18.28 `padWidth`, nur bei Pads).
+    /// Ab v1.20.23 (Stephan: „wählbar zwischen normal (1:1), halb so breit und auto“) zusätzlich
+    /// `timeTrueWidth` (−1, zeitgetreu wie kurze Steps) und `halfWidth` (−2, halb so breit).
+    /// Feste Breiten 1…8 älterer Dateien gelten weiter, die Auswahl bietet nur die drei.
     var stepWidth: Int = 0
-    static let stepWidthRange = 0...8
+    static let stepWidthRange = -2...8
+    static let timeTrueWidth = -1
+    static let halfWidth = -2
+    /// Angebotene Breiten: Auto, 1:1, halb.
+    static let stepWidthChoices = [0, timeTrueWidth, halfWidth]
     /// Automatische Breite: bis zwei Schläge 1, bis ein Takt 4/4 2, länger 3.
     var autoWidth: Int { stepSixteenths <= 8 ? 1 : stepSixteenths <= 16 ? 2 : 3 }
-    var effectiveStepWidth: Int { stepWidth == 0 ? autoWidth : stepWidth }
+    /// Zeitgetreu geht nur bei gleich langen Steps; „Gruppe“ (verschieden lang) fällt auf Auto.
+    var widthMode: Int { stepWidth < 0 && stepGroup ? 0 : stepWidth }
+    var effectiveStepWidth: Int { widthMode <= 0 ? autoWidth : widthMode }
 
-    /// Verhältnis für die Rasterbreite: lange Steps in eigener Breite, sonst zeitgetreu.
-    var displayNumerator:   Int { isLongStep ? effectiveStepWidth : stepLengthNumerator }
-    var displayDenominator: Int { isLongStep ? 1 : stepLengthDenominator }
+    /// Verhältnis für die Rasterbreite: lange Steps in eigener Breite (oder zeitgetreu bzw.
+    /// halb so breit), kurze zeitgetreu.
+    var displayNumerator: Int {
+        // MIDI-Spur (v1.20.93): immer zeitgetreu — die Regionen liegen im Raster der Sechzehntel.
+        guard kind != .midi, isLongStep, widthMode >= 0 else { return stepLengthNumerator }
+        return effectiveStepWidth
+    }
+    var displayDenominator: Int {
+        guard kind != .midi, isLongStep else { return stepLengthDenominator }
+        switch widthMode {
+        case Self.timeTrueWidth: return stepLengthDenominator
+        case Self.halfWidth:     return stepLengthDenominator * 2
+        default:                 return 1
+        }
+    }
 
     // MARK: - Step-Lane Payload (semantisch nur bei kind == .step)
 
@@ -135,6 +158,16 @@ final class LaneData: Identifiable {
     /// statt MIDI-CC `ccNumber` — nur solange die Spur auf einen Instrumentenkanal geht.
     var ccParameter: ParameterRef? = nil
 
+    // MARK: - MIDI-Spur Payload (semantisch nur bei kind == .midi, v1.20.93)
+
+    /// Regionen in der Schleife der Spur (`MIDIRegion.swift`). Länge der Schleife: ein Step
+    /// mit `stepLengthNumerator` Sechzehnteln.
+    var regions: [MIDIRegion] = [] { didSet { regionsRevision &+= 1; midiBudgetCache = nil } }
+    /// Zählt jede Änderung der Regionen (Cache des MIDI-Snapshots, R29d-05). Nicht im Format.
+    private(set) var regionsRevision = 0
+    /// Letzter Bau von `midiEventsBudgeted` mit Schlüssel (Revision, Schleifenlänge).
+    var midiBudgetCache: (key: [Int], value: (events: [MIDIEventSnapshot], loopPulses: Int, dropped: Int, scanCapped: Bool))?
+
     // MARK: - Init
 
     init(stepCount: Int = 16, id: UUID = UUID(), kind: LaneKind = .step) {
@@ -148,6 +181,9 @@ final class LaneData: Identifiable {
         case .cc:
             self.steps    = []
             self.ccValues = Array(repeating: 64, count: 64)
+        case .midi:
+            self.steps    = [Step()]   // ein Step = die Schleife; nie leer für Step-Zugriffe
+            self.ccValues = []
         }
     }
 }
@@ -173,6 +209,8 @@ extension LaneData: Codable {
         case steps
         // cc payload
         case ccValues, ccNumber, ccLabel, ccIsMuted, ccParameter
+        // midi payload (v1.20.93)
+        case regions
     }
 
     func encode(to encoder: Encoder) throws {
@@ -200,6 +238,8 @@ extension LaneData: Codable {
             try c.encode(ccLabel,   forKey: .ccLabel)
             try c.encode(ccIsMuted, forKey: .ccIsMuted)
             try c.encodeIfPresent(ccParameter, forKey: .ccParameter)
+        case .midi:
+            try c.encode(regions, forKey: .regions)
         }
     }
 
@@ -238,7 +278,17 @@ extension LaneData: Codable {
             self.ccLabel   = try c.decode(String.self, forKey: .ccLabel)
             self.ccIsMuted = try c.decode(Bool.self,   forKey: .ccIsMuted)
             self.ccParameter = try c.decodeIfPresent(ParameterRef.self, forKey: .ccParameter)
+        case .midi:
+            self.regions = try c.decode([MIDIRegion].self, forKey: .regions)
+            guard regions.count <= MIDITime.maxRegionsPerLane else {
+                throw DecodingError.dataCorruptedError(forKey: .regions, in: c,
+                                                       debugDescription: "more than \(MIDITime.maxRegionsPerLane) regions in one MIDI track")
+            }
         }
+        // Wertgrenzen schon im dekodierten Zwischenstand (Codex R28-02): eine Lane verlässt den
+        // Decoder nie mit Werten, die Snapshot, Tick oder Layout überlaufen lassen — gleich, ob
+        // sie über Laden, Einfügen, Versionen oder den KI-Assistenten kommt.
+        clampToValidRanges()
     }
 }
 
@@ -257,8 +307,10 @@ extension LaneData {
     /// ends with an explicit `hasUnsavedChanges = false`.
     func clampToValidRanges() {
         stepCount             = max(1, min(64, stepCount))
-        stepLengthNumerator   = max(1, stepLengthNumerator)
-        stepLengthDenominator = max(1, stepLengthDenominator)
+        // Längenvertrag vor jeder Multiplikation (Codex R28-02/R28b-02): gültige Brüche bleiben
+        // exakt, nur Werte außerhalb werden gekürzt bzw. gerundet.
+        (stepLengthNumerator, stepLengthDenominator) =
+            TrackData.normalizedLength(num: stepLengthNumerator, den: stepLengthDenominator)
         if kind != .step { rndMode = nil; fixedNotes = nil }
         fixedNotes = fixedNotes.flatMap { Self.normalizedNotes($0) }
         stepWidth = max(Self.stepWidthRange.lowerBound, min(Self.stepWidthRange.upperBound, stepWidth))
@@ -280,8 +332,20 @@ extension LaneData {
             for i in ccValues.indices {
                 ccValues[i] = max(0, min(127, ccValues[i]))
             }
+        case .midi:
+            // Ein Step = die Schleife; vorwärts, ganze Sechzehntel, höchstens 64 Takte 4/4.
+            stepCount = 1
+            direction = .forward
+            stepGroup = false; groups = nil; stepWidth = 0
+            stepLengthNumerator = max(1, min(MIDITime.maxLoopSixteenths, stepLengthNumerator / max(1, stepLengthDenominator)))
+            stepLengthDenominator = 1
+            regions = MIDIRegion.clamped(regions)
         }
     }
+
+    /// Größter Nenner einer Steplänge (in Sechzehnteln): 2^20 — deckt jede Eingabe bis „9999/9999“
+    /// und ältere Brüche mit größeren Teilen exakt (R28c-05).
+    static let maxLengthDenominator = 1 << 20
 }
 
 // MARK: - ParameterRef

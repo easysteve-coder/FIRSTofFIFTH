@@ -22,4 +22,6 @@ import Foundation
 enum LaneKind: String, Codable, Sendable {
     case step
     case cc
+    /// MIDI-Spur mit Regionen und frei liegenden Noten (v1.20.93, Piano Roll).
+    case midi
 }

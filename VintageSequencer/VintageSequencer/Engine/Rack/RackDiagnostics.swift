@@ -10,6 +10,19 @@ import Atomics
 // `AudioDiagnostics`. Vom Rack bekommt er je Probe eine schreibgeschützte Momentaufnahme
 // (`Probe`); er hält keine Referenz aufs Rack. Nur Main.
 
+/// Zähler der Pegelanzeigen (v1.20.47, Stephan: „Pegelanzeigen fallen kurz auf null“, nur
+/// Anzeige). Nur Main; je Probe abgeholt und zurückgesetzt.
+enum MeterStats {
+    static var created = 0, resumed = 0, cleared = 0, layouts = 0, windowMoves = 0
+    static var maxTickGapMs = 0.0
+    static var lastTick: CFTimeInterval = 0
+    static func take() -> [String: Any] {
+        defer { created = 0; resumed = 0; cleared = 0; layouts = 0; windowMoves = 0; maxTickGapMs = 0 }
+        return ["created": created, "resumed": resumed, "cleared": cleared, "layouts": layouts,
+                "windowMoves": windowMoves, "maxTickGapMs": Int(maxTickGapMs)]
+    }
+}
+
 final class RackDiagnostics {
 
     /// Momentaufnahme eines Kanals für eine Probe.
@@ -22,6 +35,8 @@ final class RackDiagnostics {
         let latencySeconds: Double
         let loop: AudioLoopCore?
         let hostCalls: [Int]?
+        /// Warteschlangen der Effekte dieses Kanals (Adaptergrenzen, v1.20.53).
+        var effectQueues: [AUEventQueue] = []
     }
 
     /// Momentaufnahme des Racks.
@@ -41,6 +56,9 @@ final class RackDiagnostics {
     private var observations: [UUID: [NSKeyValueObservation]] = [:]
 
     init(recorder: AudioDiagnostics) { self.recorder = recorder }
+
+    /// Zeitachse des Sequencers (v1.20.44, Codex R5-03): verspätete Ticks, Neuverankerungen.
+    var timeline: (() -> [String: Any])?
 
     static func describe(_ f: AVAudioFormat) -> String {
         "\(Int(f.sampleRate))/\(f.channelCount)\(f.isInterleaved ? "i" : "")"
@@ -103,6 +121,14 @@ final class RackDiagnostics {
             row["auPost"] = cur.post &- last.post
             row["auErr"] = cur.err &- last.err
             row["staleOn"] = cur.stale &- last.stale       // verworfene überfällige Note-Ons (v1.18.36)
+            row["liveThinned"] = q.coalesced.load(ordering: .relaxed)
+            row["peakEmits"] = q.peakEmits.exchange(0, ordering: .relaxed)    // je Probe (v1.20.46)
+            row["peakFrames"] = q.peakFrames.exchange(0, ordering: .relaxed)
+            row["zeroBlocks"] = q.zeroBlocks.exchange(0, ordering: .relaxed)      // v1.20.52
+            row["offsetClamped"] = q.offsetClamped.exchange(0, ordering: .relaxed)
+            // Effekte zählen in eigenen Warteschlangen (Codex R10-04).
+            row["fxZeroBlocks"] = c.effectQueues.reduce(0) { $0 + $1.zeroBlocks.exchange(0, ordering: .relaxed) }
+            row["fxOffsetClamped"] = c.effectQueues.reduce(0) { $0 + $1.offsetClamped.exchange(0, ordering: .relaxed) }
             if let u = c.instrument {
                 row["rr"] = u.auAudioUnit.renderResourcesAllocated
                 row["format"] = Self.describe(u.outputFormat(forBus: 0))
@@ -110,7 +136,25 @@ final class RackDiagnostics {
             row["latencyMs"] = AudioDiagnostics.num(Float(c.latencySeconds * 1000))   // T7
             if let core = c.loop {                                                 // T5 (Summen)
                 row["driftSlips"] = core.driftSlips
-                row["monitorSlips"] = core.monitorSlips
+                row["monitorSlips"] = core.monitorSlips          // ab v1.20.27: hörbare Brüche
+                // Aufnahme-Knackser (v1.20.39): Neuansätze, ausgelassene Frames, Mithör-Sprünge.
+                row["recResyncs"] = core.recordResyncs
+                // Zeitachse (v1.20.44, R5-03): Lücken, größter Ankersprung je Probe, Uhr-Neuansätze.
+                row["recGap"] = core.recordGapFrames
+                row["recHeld"] = core.recordHeldFrames
+                row["recAborts"] = core.recordAborts
+                row["barJumpMax"] = core.takeRecordBarJumpMax()
+                row["inClockResets"] = core.inputClockResets
+                row["outClockResets"] = core.outputClockResets
+                row["recSkipped"] = core.skippedFrames
+                row["monSkips"] = core.monitorSkips
+                row["monExtra"] = core.monitorExtraFrames
+                row["monUnderrun"] = core.monitorUnderrunFrames
+                row["monCorrPPM"] = core.monitorCorrectionPPM
+                row["monFill"] = core.monitorFill
+                row["inRate"] = core.inputSampleRate
+                row["inFrames"] = core.inputFrames
+                row["outFrames"] = core.outputFrames
             }
             chans.append(row)
         }
@@ -118,6 +162,8 @@ final class RackDiagnostics {
         var dev = AudioDiagnostics.defaultOutputDevice()
         dev["overloads"] = recorder.takeOverloads()
         s["device"] = dev
+        if let t = timeline?() { s["tick"] = t }
+        s["meters"] = MeterStats.take()
         recorder.event("s", s)
     }
 
@@ -127,7 +173,9 @@ final class RackDiagnostics {
         let au = unit.auAudioUnit
         let report: (String) -> Void = { [weak self, weak unit] what in
             DispatchQueue.main.async {
-                guard let self, let n = name() else { return }
+                // Ohne Aufzeichnung keine Rückfragen beim Plug-in (v1.20.107): jede ist ein
+                // Aufruf an den Hilfsprozess, und beim Durchsuchen von Klängen kommen viele.
+                guard let self, self.recorder.isRecording, let n = name() else { return }
                 var f: [String: Any] = ["channel": n, "what": what]
                 if let u = unit {
                     f["preset"] = u.auAudioUnit.currentPreset?.name ?? "-"

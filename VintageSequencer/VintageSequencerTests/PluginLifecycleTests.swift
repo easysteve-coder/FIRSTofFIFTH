@@ -46,11 +46,93 @@ import AppKit
         #expect(life.window(key) == nil)
     }
 
+    /// Nicht installiertes Plug-in (v1.20.106, iMac mit fehlendem UADx Lion 68): Abschluss sofort
+    /// mit nil, ohne Auftrag an den Hilfsprozess; ein installiertes gilt als vorhanden.
+    @Test func missingPluginFailsAtOnceWithoutLoading() async throws {
+        var bogus = AudioComponentDescription(componentType: kAudioUnitType_Effect, componentSubType: 0x5A5A5A5A,
+                                              componentManufacturer: 0x5A5A5A5A, componentFlags: 0, componentFlagsMask: 0)
+        #expect(!PluginLifecycle.isInstalled(&bogus))
+        var reverb = AudioComponentDescription(componentType: kAudioUnitType_Effect, componentSubType: 0x72766232,
+                                               componentManufacturer: kAudioUnitManufacturer_Apple, componentFlags: 0, componentFlagsMask: 0)
+        #expect(PluginLifecycle.isInstalled(&reverb), "AUReverb2 gehört zum System")
+        let life = PluginLifecycle(hostSync: HostSync(), recorder: AudioDiagnostics())
+        var result: AVAudioUnit?? = .none
+        life.instantiate(PluginRef(description: bogus, name: "Fehlt")) { result = .some($0) }
+        var waited = 0
+        while result == nil, waited < 1_000 { try await Task.sleep(nanoseconds: 5_000_000); waited += 5 }
+        #expect(waited < 200, "sofort, nicht nach einer Wartezeit")
+        #expect(result.map { $0 == nil } == true)
+    }
+
     @Test func stateRoundTrip() throws {
         let a = AVAudioUnitDelay(); a.delayTime = 0.42
         let data = try #require(PluginLifecycle.stateData(of: a))
         let b = AVAudioUnitDelay()
         PluginLifecycle.restoreState(data, into: b)
         #expect(abs(b.delayTime - 0.42) < 0.0001)
+    }
+}
+
+// v1.20.107 — Effektplatz zieht über AppKit (Stephan: Tauschen geht auf dem iMac nicht, das
+// Ziehen begann unter macOS 12 nie): mit Nutzlast fängt die Ansicht linkes Feld und Mitte ab,
+// das rechte Feld bleibt dem Menü; ein Klick ohne Ziehen löst die Taste seines Feldes aus.
+@MainActor @Suite struct MixerSlotDragTests {
+    private func event(_ type: NSEvent.EventType, x: CGFloat) -> NSEvent {
+        NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: 10), modifierFlags: [], timestamp: 0,
+                           windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+    }
+
+    @Test func slotWithPayloadTakesClicksExceptTheMenuField() {
+        let host = NSView(frame: NSRect(x: 0, y: 0, width: 120, height: 24))
+        let v = HoverTracker.View(frame: host.bounds)
+        host.addSubview(v)
+        #expect(v.hitTest(NSPoint(x: 60, y: 10)) == nil, "ohne Nutzlast durchlässig wie bisher")
+        var clicked: [Int] = []
+        v.dragPayload = { "fofx|x" }
+        v.click = { clicked.append($0) }
+        #expect(v.hitTest(NSPoint(x: 10, y: 10)) === v)
+        #expect(v.hitTest(NSPoint(x: 60, y: 10)) === v)
+        #expect(v.hitTest(NSPoint(x: 110, y: 10)) == nil, "rechtes Feld bleibt dem Menü")
+        v.mouseDown(with: event(.leftMouseDown, x: 10)); v.mouseUp(with: event(.leftMouseUp, x: 10))
+        v.mouseDown(with: event(.leftMouseDown, x: 60)); v.mouseUp(with: event(.leftMouseUp, x: 61))
+        #expect(clicked == [0, 1])
+    }
+}
+
+// v1.20.110 — Plug-ins im eigenen Prozess (Einstellung je Rechner und Plug-in).
+@MainActor @Suite(.serialized) struct InProcessPluginTests {
+    private static let reverb = PluginRef(description: AudioComponentDescription(
+        componentType: kAudioUnitType_Effect, componentSubType: 0x72766232, componentManufacturer: kAudioUnitManufacturer_Apple,
+        componentFlags: 0, componentFlagsMask: 0), name: "AUReverb2")
+    /// Surge XT (Instrument), falls installiert: prüft die Signatur-Erlaubnis für fremde Plug-ins.
+    nonisolated private static let surge = PluginRef(description: AudioComponentDescription(
+        componentType: kAudioUnitType_MusicDevice, componentSubType: 0x53675854, componentManufacturer: 0x566D6241,
+        componentFlags: 0, componentFlagsMask: 0), name: "Surge XT")
+    nonisolated private static var surgeInstalled: Bool { var d = surge.componentDescription; return PluginLifecycle.isInstalled(&d) }
+
+    private func load(_ ref: PluginRef) async -> AVAudioUnit? {
+        let life = PluginLifecycle(hostSync: HostSync(), recorder: AudioDiagnostics())
+        return await withCheckedContinuation { c in life.instantiate(ref) { c.resume(returning: $0) } }
+    }
+
+    @Test func settingIsPerComponentAndLoadsInProcess() async throws {
+        let saved = UserDefaults.standard.stringArray(forKey: PluginLifecycle.inProcessKey)
+        defer { UserDefaults.standard.set(saved, forKey: PluginLifecycle.inProcessKey) }
+        UserDefaults.standard.removeObject(forKey: PluginLifecycle.inProcessKey)
+        #expect(!PluginLifecycle.runsInProcess(Self.reverb))
+        PluginLifecycle.setRunsInProcess(true, Self.reverb)
+        #expect(PluginLifecycle.runsInProcess(Self.reverb) && !PluginLifecycle.runsInProcess(Self.surge))
+        let unit = try #require(await load(Self.reverb))
+        #expect(unit.auAudioUnit.parameterTree != nil)
+        PluginLifecycle.setRunsInProcess(false, Self.reverb)
+        #expect(!PluginLifecycle.runsInProcess(Self.reverb))
+    }
+
+    @Test(.enabled(if: InProcessPluginTests.surgeInstalled)) func thirdPartyPluginLoadsInProcess() async throws {
+        let saved = UserDefaults.standard.stringArray(forKey: PluginLifecycle.inProcessKey)
+        defer { UserDefaults.standard.set(saved, forKey: PluginLifecycle.inProcessKey) }
+        PluginLifecycle.setRunsInProcess(true, Self.surge)
+        let unit = await load(Self.surge)
+        #expect(unit != nil, "fremdes Plug-in im eigenen Prozess (Bibliotheksprüfung aus)")
     }
 }

@@ -13,7 +13,7 @@ enum TrackOutput: Equatable, Sendable {
     /// Externe MIDI-Ausgabe (CoreMIDI).
     case midi
     /// Noten-/CC-Spur auf einem Instrumentenkanal des Racks. Zeigt die ID auf keinen
-    /// Instrumentenkanal (mehr), gilt externe MIDI-Ausgabe.
+    /// Instrumentenkanal (mehr), bleibt die Spur stumm (ab v1.20.71, Codex R26-01; vorher externes MIDI).
     case instrument(UUID)
     /// Audio-Loop-Spur: spielt den Loop dieses Kanals statt Steps. Fest an den Kanal gebunden.
     case audioLoop(UUID)
@@ -63,12 +63,39 @@ extension TrackOutput: Codable {
 enum ChannelSource: Equatable {
     case instrument(PluginRef?)
     case audioLoop(AudioLoopSettings)
+    /// Aux-Kanal (v1.19.0, Multi-Out wie in Logic): gespeist von einem weiteren Ausgangsbus des
+    /// Instruments eines anderen Kanals. Keine Spur spielt auf einen Aux.
+    case aux(AuxInput)
 
     var isAudioLoop: Bool { if case .audioLoop = self { return true } else { return false } }
+    var isAux: Bool { if case .aux = self { return true } else { return false } }
+    /// Instrumentenkanal (Ziel von Noten-/CC-Spuren). Positiv geprüft: Aux ist keiner.
+    var isInstrument: Bool { if case .instrument = self { return true } else { return false } }
+}
+
+/// Eingang eines Aux-Kanals: Ausgangsbus `bus` (≥ 1; Bus 0 ist der Hauptausgang des Kanals)
+/// des Instruments auf Kanal `channel`. Presetformat `{"aux":{"channel":"<uuid>","bus":3}}`,
+/// beide Pflicht. Zeigt er ins Leere (Kanal fehlt, kein Instrument, Bus fehlt), bleibt der Aux
+/// stumm und lässt sich neu zuordnen.
+struct AuxInput: Codable, Equatable {
+    var channel: UUID
+    var bus: Int
+
+    init(channel: UUID, bus: Int) { self.channel = channel; self.bus = bus }
+
+    private enum CodingKeys: String, CodingKey { case channel, bus }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        channel = try c.decode(UUID.self, forKey: .channel)
+        bus = try c.decode(Int.self, forKey: .bus)
+        guard bus >= 1 else {
+            throw DecodingError.dataCorruptedError(forKey: .bus, in: c, debugDescription: "aux.bus: ≥ 1 erwartet")
+        }
+    }
 }
 
 extension ChannelSource: Codable {
-    private enum CodingKeys: String, CodingKey { case instrument, audioLoop }
+    private enum CodingKeys: String, CodingKey { case instrument, audioLoop, aux }
     private struct Empty: Codable {}
 
     init(from decoder: Decoder) throws {
@@ -88,6 +115,8 @@ extension ChannelSource: Codable {
             }
         case .audioLoop:
             self = .audioLoop(try c.decode(AudioLoopSettings.self, forKey: .audioLoop))
+        case .aux:
+            self = .aux(try c.decode(AuxInput.self, forKey: .aux))
         }
     }
 
@@ -97,6 +126,7 @@ extension ChannelSource: Codable {
         case .instrument(let ref?): try c.encode(ref, forKey: .instrument)
         case .instrument(nil):      try c.encode(Empty(), forKey: .instrument)
         case .audioLoop(let s):     try c.encode(s, forKey: .audioLoop)
+        case .aux(let a):           try c.encode(a, forKey: .aux)
         }
     }
 }
