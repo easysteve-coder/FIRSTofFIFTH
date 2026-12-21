@@ -21,9 +21,9 @@ FIRSTofFIFTH into *Applications*. *Auf der Release-Seite unter **Assets** die
 Free Audio Units by the same author. They work in FIRSTofFIFTH, Logic and any other AU host.
 *Kostenlose Audio Units vom selben Autor, für FIRSTofFIFTH, Logic und jedes andere AU-Programm.*
 
-- **[fxChap](https://github.com/easysteve-coder/fxChap)** — effects: FET and opto compressors, Vari-Mu, channel strip,
-  Parallel Space, Epic Hall, Spring, Shimmer, Prism Echo, Reverse Reverb, Gravity, Diatonic Voices.
-  *Effekte: Kompressoren, Kanalzug, Hall, Echo, Federhall und mehr.*
+- **[fxChap](https://github.com/easysteve-coder/fxChap/releases/latest)** — 11 effects (GPLv3): FET and opto
+  compressors, Vari-Mu, channel strip, Parallel Space, Epic Hall, Shimmer, Gravity, Reverse Reverb, Prism Echo,
+  Diatonic Voices. *11 Effekte: Kompressoren, Kanalzug, Hall, Echo, Stimmen und mehr.*
 - **[LazyWheel](https://github.com/easysteve-coder/LazyWheel/releases/latest)** — tonewheel organ with rotary speaker
   (AU, VST3, standalone). *Orgel mit Leslie.*
 
