@@ -18,6 +18,14 @@ FIRSTofFIFTH into *Applications*. *Auf der Release-Seite unter **Assets** die
 
 ## What's new
 
+**1.20.486** — FIRSTofFIFTH becomes a lean DAW. A new arrangement puts linear audio and MIDI tracks, one pattern track
+with clips, and tempo and time signature lanes on one timeline, with the pattern editor and mixer in the same window.
+You can record audio and MIDI with punch, takes, metronome and count-in, and edit regions with snap, fades, split, join
+and copy/paste. A looper pedal adds free first takes and loops in their own length. The mixer gets buses with up to
+eight sends, latency compensation, automation for volume, pan, sends, MIDI CC and plug-in parameters, controller
+assignments and channel strip presets. New export and import options are Bounce to WAV/AIFF with stems (offline for
+audio songs), DAWproject export and import, and external tools such as stem separation and drums to MIDI.
+
 **1.20.148** — Find sound gets a sound map and sliders: similar sounds lie close together, coloured by group; six
 from–to sliders (dark–bright, fast–slow attack, short–sustained, static–moving, mono–wide, clean–noisy) narrow the
 list and the map. Each sound shows how it is built (oscillator, filter, playing mode, effects), read from the patch.
