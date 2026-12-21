@@ -16,6 +16,20 @@ On the release page, click the `.dmg` file under **Assets**, open it and drag
 FIRSTofFIFTH into *Applications*. *Auf der Release-Seite unter **Assets** die
 `.dmg`-Datei anklicken, öffnen und FIRSTofFIFTH in den Programme-Ordner ziehen.*
 
+### 🎛 Plug-ins to go with it / Passende Plug-ins
+
+Free Audio Units by the same author. They work in FIRSTofFIFTH, Logic and any other AU host.
+*Kostenlose Audio Units vom selben Autor, für FIRSTofFIFTH, Logic und jedes andere AU-Programm.*
+
+- **[fxChap](https://github.com/easysteve-coder/fxChap)** — effects: FET and opto compressors, Vari-Mu, channel strip,
+  Parallel Space, Epic Hall, Spring, Shimmer, Prism Echo, Reverse Reverb, Gravity, Diatonic Voices.
+  *Effekte: Kompressoren, Kanalzug, Hall, Echo, Federhall und mehr.*
+- **[LazyWheel](https://github.com/easysteve-coder/LazyWheel/releases/latest)** — tonewheel organ with rotary speaker
+  (AU, VST3, standalone). *Orgel mit Leslie.*
+
+Projects that use these plug-ins open without them too; the channel then plays without that effect.
+*Projekte mit diesen Plug-ins öffnen auch ohne sie; der Kanal klingt dann ohne den Effekt.*
+
 ## What's new
 
 **1.20.486** — FIRSTofFIFTH becomes a lean DAW. A new arrangement puts linear audio and MIDI tracks, one pattern track
