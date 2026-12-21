@@ -1,4 +1,5 @@
 import Foundation
+import Atomics
 
 // MARK: - DeviceClock (v1.20.41, „wie Logic“)
 //
@@ -69,4 +70,10 @@ struct DeviceClock {
 /// Behälter für eine `DeviceClock`, die eine Callback-Closure verändert (vor dem Start angelegt).
 final class DeviceClockBox {
     var clock = DeviceClock()
+    /// Übergabe Main → Audio-Thread (v1.20.187/188): Main gibt nach dem Anlegen frei, der Render erwirbt vor dem ersten
+    /// Feldzugriff. Die Audio-Engine übergibt den Knoten über ihre eigenen Sperren, die das nicht ausdrücklich ordnen.
+    /// Ein Knoten wird nie gleichzeitig zweimal gerendert (keine Eintrittssperre, R9m-04).
+    private static let handoff = ManagedAtomic<UInt64>(0)
+    @inline(__always) func acquire() { _ = Self.handoff.load(ordering: .acquiring) }
+    func publish() { Self.handoff.wrappingIncrement(ordering: .releasing) }
 }

@@ -20,6 +20,47 @@ import AppKit
         NSApp.windows.filter { $0.title == title && $0.isVisible }
     }
 
+    /// v1.20.151: Plug-ins im Hilfsprozess laden der Reihe nach. Der nächste Auftrag beginnt erst,
+    /// wenn der Abschluss des vorigen (dort setzt das Rack den Klangzustand) gelaufen ist.
+    @Test func helperProcessLoadsOneAfterAnother() async throws {
+        let life = PluginLifecycle(hostSync: HostSync(), recorder: AudioDiagnostics())
+        var started = 0
+        var pending: [(AVAudioUnit?) -> Void] = []
+        life._instantiateBackend = { _, done in started += 1; pending.append(done) }
+        let ref = PluginRef(description: AVAudioUnitDelay().audioComponentDescription, name: "Delay")
+        var finished: [Int] = []
+        var startedWhenFinished: [Int] = []
+        for i in 0..<3 {
+            life.instantiate(ref) { _ in finished.append(i); startedWhenFinished.append(started) }
+        }
+        #expect(started == 1 && life.waitingHelperLoads == 2, "nur ein Auftrag zur Zeit")
+        pending.removeFirst()(AVAudioUnitDelay())
+        try await waitUntil(10) { finished == [0] && started == 2 }
+        #expect(finished == [0] && startedWhenFinished == [1], "Abschluss lief, bevor der nächste begann")
+        #expect(started == 2 && life.waitingHelperLoads == 1)
+        pending.removeFirst()(nil)                                   // gescheitert: geht trotzdem weiter
+        try await waitUntil(10) { started == 3 }
+        #expect(started == 3 && life.waitingHelperLoads == 0)
+        pending.removeFirst()(AVAudioUnitDelay())
+        try await waitUntil(10) { finished == [0, 1, 2] }
+        #expect(finished == [0, 1, 2])
+    }
+
+    @Test func unansweredHelperLoadDoesNotBlockTheRest() async throws {
+        let saved = PluginLifecycle.helperLoadTimeout
+        PluginLifecycle.helperLoadTimeout = 0.05
+        defer { PluginLifecycle.helperLoadTimeout = saved }
+        let life = PluginLifecycle(hostSync: HostSync(), recorder: AudioDiagnostics())
+        var started = 0
+        life._instantiateBackend = { _, _ in started += 1 }           // antwortet nie
+        let ref = PluginRef(description: AVAudioUnitDelay().audioComponentDescription, name: "Delay")
+        life.instantiate(ref) { _ in }
+        life.instantiate(ref) { _ in }
+        #expect(started == 1)
+        try await settle(300)
+        #expect(started == 2, "nach der Zeitgrenze beginnt der nächste")
+    }
+
     @Test func editorClosedBeforeArrivalStaysClosed() async throws {
         let life = PluginLifecycle(hostSync: HostSync(), recorder: AudioDiagnostics())
         let key = PluginLifecycle.Editor.effect(UUID())

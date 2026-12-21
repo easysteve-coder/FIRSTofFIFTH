@@ -66,6 +66,7 @@ struct GUI01PlaybackLoadTests {
         defer { UserDefaults.standard.removeObject(forKey: "appLanguage") }
         let engine = SequencerEngine()
         engine.addTrack(kind: .cc)
+        engine.workspaceState.showsArrangement = false   // Pattern-Ansicht: ein neues Projekt startet seit v1.20.163 im Arrangement.
         let notes = NotesStore()
         let root = MainView()
             .environmentObject(notes).environmentObject(engine).environmentObject(engine.transportState)

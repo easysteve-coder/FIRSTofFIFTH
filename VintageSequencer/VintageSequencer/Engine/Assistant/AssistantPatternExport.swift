@@ -51,11 +51,27 @@ enum AssistantPatternExport {
         }
         o["type"] = t.isDrum ? "drums" : "notes"
         let steps = Array(lane.steps.prefix(lane.stepCount))
+        // Anschläge in drei Klassen wie im Rezept (v1.20.324): X = 127, x = Spuranschlag, g = leise (unter 64);
+        // Spuranschlag und Ghost-Anschlag sind die häufigsten Werte ihrer Klasse, Abweichungen stehen als Ereignis.
+        func mostCommon(_ values: [Int], _ fallback: Int) -> Int {
+            var c: [Int: Int] = [:]
+            for v in values { c[v, default: 0] += 1 }
+            return c.max { ($0.value, -$0.key) < ($1.value, -$1.key) }?.key ?? fallback
+        }
+        let struck = steps.filter { $0.isActive && !$0.isHold }
+        let velocity = mostCommon(struck.map(\.velocity).filter { $0 >= 64 && $0 < 127 }, 100)
+        let ghost = mostCommon(struck.map(\.velocity).filter { $0 < 64 }, 35)
+        func expected(_ s: Step) -> Int { s.velocity >= 127 ? 127 : s.velocity < 64 ? ghost : velocity }
         let hits = steps.map { s -> Character in
             guard s.isActive else { return "." }
             if s.isHold { return "-" }
-            return s.velocity >= 127 ? "X" : "x"
+            return s.velocity >= 127 ? "X" : s.velocity < 64 ? "g" : "x"
         }
+        if velocity != 100 { o["velocity"] = velocity }
+        if struck.contains(where: { $0.velocity < 64 }), ghost != 35 { o["ghost"] = ghost }
+        if t.timingOffset != 0 { o["offsetMs"] = (t.timingOffset * 1000 * 10).rounded() / 10 }
+        if t.humanize.time > 0 { o["humanizeMs"] = (t.humanize.time * 1000 * 10).rounded() / 10 }
+        if t.humanize.velocity > 0 { o["humanizeVelocity"] = t.humanize.velocity }
         // In Vierergruppen wie in der Anleitung (v1.20.82).
         o["hits"] = stride(from: 0, to: hits.count, by: 4).map { String(hits[$0..<min($0 + 4, hits.count)]) }.joined(separator: " ")
         let played = steps.filter { $0.isActive && !$0.isHold }
@@ -75,6 +91,8 @@ enum AssistantPatternExport {
             if s.notes != common || common.count > 1 { e["notes"] = s.notes.map(noteName) }
             if s.probability < 1 { e["probability"] = Int((s.probability * 100).rounded()) }
             if s.ratchet != .x1 { e["ratchet"] = s.ratchet.rawValue }
+            if s.velocity != expected(s) { e["velocity"] = s.velocity }
+            if s.nudge != 0 { e["nudge"] = Int((s.nudge * 100).rounded()) }
             if !e.isEmpty { e["step"] = i + 1; events.append(e) }
         }
         if !events.isEmpty { o["events"] = events }

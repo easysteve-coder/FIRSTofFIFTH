@@ -86,28 +86,10 @@ struct Step: Identifiable, Codable {
         let label: String   // Anzeige im UI
     }
 
-    /// Musikalisch sinnvolle Gate-Stufen: staccato bis ganze Note.
-    /// Dotted-Werte mit ".", ganze/halbe/viertel als Standard-Notennamen.
-    static let gateSteps: [GateStep] = [
-        GateStep(value:  0.05, label: "stac"),   // Staccatissimo (~1/320)
-        GateStep(value:  0.25, label: "1/64"),   // Staccato     (= 1/64-Note)
-        GateStep(value:  0.50, label: "1/32"),   // Kurz         (= 1/32-Note)
-        GateStep(value:  1.00, label: "1/16"),   // Legato       (= 1 Step, füllt den Step)
-        GateStep(value:  1.50, label: "1/16."),  // Punkt.-16tel (= 3/32-Note)
-        GateStep(value:  2.00, label: "1/8"),    // Achtel       (= 2 Steps)
-        GateStep(value:  3.00, label: "1/8."),   // Punkt.-Achtel(= 3 Steps)
-        GateStep(value:  4.00, label: "1/4"),    // Viertel/Beat (= 4 Steps)
-        GateStep(value:  6.00, label: "1/4."),   // Punkt.-Viertel (= 6 Steps)
-        GateStep(value:  8.00, label: "1/2"),    // Halbe        (= 8 Steps)
-        GateStep(value: 12.00, label: "1/2."),   // Punkt.-Halbe (= 12 Steps)
-        GateStep(value: 16.00, label: "1/1"),    // Ganze        (= 16 Steps = 1 Takt)
-    ]
-
     /// Gate-Stufen für eine Spur, deren Step `stepSixteenths` Sechzehntel lang ist (v1.17.1).
     /// `gate` bleibt in Steps gespeichert; die Stufen sind echte Notenlängen (1/64 … 8 Takte),
     /// umgerechnet in Steps — die Beschriftung stimmt so auch bei Pad-Steps (Viertel bis
     /// 8 Takte) und anderen Steplängen. Obergrenze: ein Takt oder ein Step, was länger ist.
-    /// Bei 1/16-Steps ergibt das genau `gateSteps`.
     static func gateSteps(stepSixteenths: Double) -> [GateStep] {
         let u = stepSixteenths > 0 ? stepSixteenths : 1
         let longest = max(16, u)
@@ -121,16 +103,6 @@ struct Step: Identifiable, Codable {
         (4, "1/4"), (6, "1/4."), (8, "1/2"), (12, "1/2."), (16, "1/1"),
         (32, "2/1"), (48, "3/1"), (64, "4/1"), (128, "8/1"),
     ]
-
-    /// Nächstgelegener Gate-Stufenwert für einen rohen Double-Wert.
-    static func snapGate(_ raw: Double) -> Double {
-        gateSteps.min(by: { abs($0.value - raw) < abs($1.value - raw) })?.value ?? raw
-    }
-
-    /// Label des nächstgelegenen Gate-Stufenwerts.
-    static func gateLabel(_ gate: Double) -> String {
-        gateSteps.min(by: { abs($0.value - gate) < abs($1.value - gate) })?.label ?? "?"
-    }
 
     // Kurzname der Wurzelnote (z.B. "C4")
     var noteName: String {

@@ -24,9 +24,10 @@ import Atomics
     /// Flatterern). Gemessen 16.11.2026: unter Volllast lädt DLSMusicDevice gelegentlich > 30 s.
     @discardableResult
     func wait(_ rack: InstrumentRack, _ id: UUID) async throws -> TimeInterval {
-        let start = Date(), deadline = start.addingTimeInterval(90)
-        while (rack.instrumentStatus[id] == .loading || (rack.effectStatus[id] ?? []).contains(.loading)),
-              Date() < deadline { try await Task.sleep(nanoseconds: 50_000_000) }
+        let start = Date()
+        try await waitUntil(90, step: 50_000_000) {
+            !(rack.instrumentStatus[id] == .loading || (rack.effectStatus[id] ?? []).contains(.loading))
+        }
         return Date().timeIntervalSince(start)
     }
 

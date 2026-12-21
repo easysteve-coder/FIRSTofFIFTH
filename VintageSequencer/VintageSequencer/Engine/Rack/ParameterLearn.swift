@@ -96,6 +96,8 @@ final class ParameterLearn: ObservableObject {
         let parameters: [ParameterCatalog.Info]
         /// Identität der Plug-in-Instanz (Prüfung beim Anwenden, R29-12).
         var unit: ObjectIdentifier? = nil
+        /// Kanal der Quelle, wenn eine Sitzung mehrere Kanäle beobachtet (Controller-Zuweisung, v1.20.453).
+        var channel: UUID? = nil
     }
 
     /// Spur, für die gerade gelernt wird (nil = keine Sitzung).
@@ -113,7 +115,9 @@ final class ParameterLearn: ObservableObject {
     private var excluded: Set<String> = []
     private var escape: Any?
     private var timeout: DispatchWorkItem?
-    private var onLearned: ((UUID, ParameterRef) -> Void)?
+    private var onLearned: ((UUID, ParameterRef, UUID?) -> Void)?
+    /// Sitzung über mehrere Kanäle (Controller-Zuweisung): aktuelle Plug-in-Instanzen der beobachteten Kanäle.
+    private var unitsNow: (() -> [ObjectIdentifier?])?
     private var onEnd: ((Bool) -> Void)?
     /// Ring je Sitzung (R29b-08): ein spät eintreffender alter Beobachter schreibt in den Ring
     /// seiner Sitzung, nie unter einem Quellenindex der neuen.
@@ -123,12 +127,32 @@ final class ParameterLearn: ObservableObject {
     deinit { stopObserving() }
 
     private static func key(_ source: String, _ address: UInt64) -> String { "\(source)|\(address)" }
+    /// Kennung einer Quelle in Ausschluss und Meldung; mit Kanal, wenn die Sitzung mehrere Kanäle beobachtet.
+    private static func sourceKey(_ s: Source) -> String { s.channel.map { "\($0)/\(s.source.id)" } ?? s.source.id }
 
     /// Beginnt eine Sitzung. `exclude`: schon belegte Ziele (Quelle, Adresse) dieses Kanals.
     /// `learned` bekommt Spur und Ziel; `ended(true)` nach dem Lernen, `ended(false)` beim Abbruch.
     func start(track: UUID, channel: UUID, sources: [Source], exclude: [(String, UInt64)],
                learned: @escaping (UUID, ParameterRef) -> Void, ended: @escaping (Bool) -> Void) {
+        begin(track: track, channel: channel, sources: sources, exclude: exclude, units: nil,
+              learned: { id, ref, _ in learned(id, ref) }, ended: ended)
+    }
+
+    /// Sitzung über die Plug-ins mehrerer Kanäle (v1.20.453): jede Quelle trägt ihren Kanal, `learned` bekommt ihn.
+    /// `exclude` als (Kanal, Quelle, Adresse). `units`: aktuelle Instanzen der Quellen; weicht sie ab, bricht die
+    /// Sitzung bei der nächsten Strukturänderung ab.
+    func startAcrossChannels(key: UUID, sources: [Source], exclude: [(UUID, String, UInt64)],
+                             units: @escaping () -> [ObjectIdentifier?],
+                             learned: @escaping (ParameterRef, UUID) -> Void, ended: @escaping (Bool) -> Void) {
+        begin(track: key, channel: nil, sources: sources, exclude: exclude.map { ("\($0.0)/\($0.1)", $0.2) }, units: units,
+              learned: { _, ref, ch in if let ch { learned(ref, ch) } }, ended: ended)
+    }
+
+    private func begin(track: UUID, channel: UUID?, sources: [Source], exclude: [(String, UInt64)],
+                       units: (() -> [ObjectIdentifier?])?,
+                       learned: @escaping (UUID, ParameterRef, UUID?) -> Void, ended: @escaping (Bool) -> Void) {
         cancel()
+        unitsNow = units
         session &+= 1
         trackID = track; channelID = channel
         self.sources = sources
@@ -175,6 +199,7 @@ final class ParameterLearn: ObservableObject {
     func structureDidChange(trackAlive: (UUID) -> Bool, channelOf: (UUID) -> UUID?,
                             units: ((UUID) -> [ObjectIdentifier?])? = nil) {
         guard let t = trackID else { return }
+        if let u = unitsNow { if u() != sources.map(\.unit) { cancel() }; return }
         if !trackAlive(t) || channelOf(t) != channelID { cancel(); return }
         if let units, let ch = channelID, units(ch) != sources.map(\.unit) { cancel() }
     }
@@ -185,7 +210,7 @@ final class ParameterLearn: ObservableObject {
         var hits: [(Int, UInt64)] = []
         ring.drain { hits.append(($0, $1)) }
         for (i, a) in hits where s == session && sources.indices.contains(i) {
-            report(session: s, source: sources[i].source.id, address: a)
+            report(session: s, source: Self.sourceKey(sources[i]), address: a)
         }
     }
 
@@ -199,13 +224,13 @@ final class ParameterLearn: ObservableObject {
         guard !excluded.contains(k) else { return }
         if now().timeIntervalSince(started) < Self.baseline { ignored.insert(k); return }
         guard !ignored.contains(k),
-              let src = sources.first(where: { $0.source.id == source }),
+              let src = sources.first(where: { Self.sourceKey($0) == source }),
               let p = src.parameters.first(where: { $0.address == address }),
               let track = trackID else { return }
         let ref = ParameterCatalog.ref(p, of: src.source)
         let done = onLearned, end = onEnd
         finish()
-        done?(track, ref)
+        done?(track, ref, src.channel)
         end?(true)
     }
 
@@ -216,7 +241,7 @@ final class ParameterLearn: ObservableObject {
         timeout?.cancel(); timeout = nil
         trackID = nil; channelID = nil
         sources = []; ignored = []; excluded = []
-        onLearned = nil; onEnd = nil
+        onLearned = nil; onEnd = nil; unitsNow = nil
         session &+= 1
     }
 

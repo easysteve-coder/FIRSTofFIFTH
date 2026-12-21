@@ -19,12 +19,27 @@ import Foundation
 
 struct LogicExport {
 
-    struct Note: Equatable { var tick: Int; var length: Int; var pitch: Int; var velocity: Int; var channel: Int }
+    struct Note: Equatable { var tick: Int; var length: Int; var pitch: Int; var velocity: Int; var channel: Int
+                             /// Puls, in dem der Tick die Note ausgibt (ohne Versatz/Humanize), −1 = unbekannt. Ausrollen ordnet
+                             /// Noten darüber ihrem Abschnitt zu (Codex 94-3), nicht über die klingende Zeit.
+                             var emit: Int = -1 }
     struct Control: Equatable { var tick: Int; var number: Int; var value: Int; var channel: Int }
     struct Lane { var name: String; var notes: [Note] = []; var controls: [Control] = []
+                  /// Zeile der FoF-Spur und ihr tatsächlicher Ausgang (DAWproject ordnet darüber den Kanal zu, v1.20.217,
+                  /// Codex 10a-02): Route des Instrumentkanals (−1 = externes MIDI), MIDI-Kanal; CC auf ein Plug-in-Ziel.
+                  var row: UUID? = nil
+                  var route = -1
+                  var parameterBound = false
                   /// Gespielte Noten in Pulsen ab Songbeginn, vor dem Notenbuch (intern).
                   var played: [Played] = [] }
     struct Section { var name: String; var tick: Int; var meter: TimeSignature }
+    /// Tempowechsel (Etappe 8a): ab `tick` gilt `bpm`. Der erste liegt immer bei 0.
+    struct Tempo: Equatable { var tick: Int; var bpm: Double }
+    /// Marker und Taktartwechsel als eigene Listen (Z2a-4, Codex 118 §.403): im Arrangement unabhängig von hörbaren Teilen.
+    struct Marker: Equatable { var tick: Int; var name: String }
+    struct MeterChange: Equatable { var tick: Int; var meter: TimeSignature }
+    /// Zeitachse eines Arrangements für den Export: drei unabhängige Listen in Ticks ab 0.
+    struct Timeline { var markers: [Marker]; var meters: [MeterChange]; var tempos: [Tempo] }
 
     static let ppq = 960
     static let tpp = Double(MIDITime.ticksPerPulse)          // 40 Ticks je Puls
@@ -33,6 +48,10 @@ struct LogicExport {
     var lanes: [Lane] = []
     var sections: [Section] = []
     var bpm: Double = 120
+    /// Tempokarte des Exports: ein Eintrag je tatsächlichem Wechsel, der erste bei Tick 0 (`bpm`).
+    var tempos: [Tempo] = []
+    var markers: [Marker] = []
+    var meterChanges: [MeterChange] = []
     var endTick = 0
 
     // MARK: Berechnen
@@ -42,12 +61,7 @@ struct LogicExport {
     static func render(patterns: [Int: PatternSnapshot], names: [Int: [String]], rows: [Int: [UUID]],
                        patternNames: [Int: String], order: [(pattern: Int, pulses: Int)],
                        bpm: Double, swing: Double, seed: UInt64 = 0x464F46) -> LogicExport {
-        var out = LogicExport()
-        out.bpm = bpm
-        var laneIndex: [UUID: Int] = [:]
-        var rng = RTRandom(seed: seed)
-        let pulseSeconds = 60.0 / (bpm * Double(MIDITime.pulsesPerQuarter))
-        var start = 0                                            // Pulse
+        var parts: [Part] = []
         var i = 0
         while i < order.count {
             // Gleiche Folgeszenen laufen ohne Neustart weiter.
@@ -56,37 +70,218 @@ struct LogicExport {
             var j = i + 1
             while j < order.count, order[j].pattern == p { length += order[j].pulses; j += 1 }
             i = j
-            guard let snap = patterns[p] else { start += length; continue }
-            out.sections.append(Section(name: patternNames[p] ?? "\(p + 1)", tick: start * Int(tpp), meter: snap.meter))
+            guard let snap = patterns[p] else { parts.append(Part(snapshot: nil, pulses: length)); continue }
+            parts.append(Part(snapshot: snap, names: names[p] ?? [], rows: rows[p] ?? [], leads: [],
+                              pulses: length, name: patternNames[p] ?? "\(p + 1)"))
+        }
+        return render(parts: parts, bpm: bpm, swing: swing, seed: seed)
+    }
+
+    /// Ein Abschnitt des Exports (v1.20.200, R9x-01): die Spuren, die dort klingen (im Arrangement je Zeile aus ihrer
+    /// Quelle), und je Spur der Vorlauf ihres Zyklus am Abschnittsbeginn (Clip-Phase) — wie der Tick sie spielt.
+    struct Part {
+        var snapshot: PatternSnapshot?
+        var names: [String] = []
+        var rows: [UUID] = []
+        var leads: [Int] = []
+        /// Spurinstanzen (Arrangement): läuft dieselbe Spur lückenlos weiter, rechnet der Export mit ihrem Zustand weiter
+        /// wie der Tick (`continues`, R9z-01); sonst Einstieg über `join`.
+        var trackIDs: [UUID] = []
+        /// Raster je Spur (L2b, Codex R78-04): Fortsetzung nur bei gleichem Raster, wie der Tick.
+        var rasters: [TimeSignature] = []
+        /// Bereiche je Spur (L3b): Pulse ab Abschnittsanfang mit Zykluslage an ihrem Beginn; leer = ganzer Abschnitt
+        /// (dann gilt `leads`). Gerendert wird nur in den Bereichen, wie der Tick.
+        var spans: [[SectionWindow.Span]] = []
+        /// Der erste Einsatz der Spur im Abschnitt beginnt einen eigenen Clip (R1c, Codex 91-7): kein Weiterlauf aus dem
+        /// vorigen Abschnitt, wie `continues` im Tick.
+        var cuts: [Bool] = []
+        var pulses: Int
+        var name: String = ""
+        /// Tempo des Abschnitts (Etappe 8a); 0 = Grundtempo des Exports.
+        var bpm: Double = 0
+        /// Weiterlauf je Spur aus dem Plan (Z2a-4): gesetzt, entscheidet er allein (technische Grenze trotz anderem
+        /// Stückmeter weiter, Neustart trennt auch bei passender Lage); leer = bisherige Regel.
+        var continues: [Bool] = []
+    }
+
+    /// Lineare MIDI-Spur (Etappe 5): Ereignisse in Song-Pulsen ab Takt 1, wie der Tick sie im Song-Lauf spielt.
+    struct LinearPart {
+        var name: String
+        var row: UUID
+        var route: Int
+        var channel: Int
+        var events: [MIDIEventSnapshot]
+        var muted: Bool
+        /// Solo je Abschnitt wie im Tick (`hasSolo` des Abschnitts, R11a-06).
+        var solo = false
+    }
+
+    /// `focusRow` (Clip ausrollen): nur diese Zeile klingt, ohne Rücksicht auf Stumm/Solo; die übrigen laufen stumm mit
+    /// (gleiche Würfelfolge wie im Export), lineare Spuren fallen weg.
+    static func render(parts: [Part], bpm: Double, swing: Double, seed: UInt64 = 0x464F46,
+                       linear: [LinearPart] = [], focusRow: UUID? = nil, timeline: Timeline? = nil) -> LogicExport {
+        // Lineares Solo gilt im ganzen Song (Export nur im Song-Weg), wie aufgetaut (R11b-04).
+        let linearSolo = linear.contains { $0.solo }   // wie live: Solo auch bei stummer Spur (R11c-06)
+        var out = LogicExport()
+        // Abschnittstempi (Etappe 8a): je Abschnitt rechnet der Export mit der Pulsdauer, die der Tick dort spielt
+        // (Versatz, Humanize, Mindestdauern in Sekunden). Die Tempokarte nimmt nur echte Wechsel auf.
+        func tempo(_ part: Part) -> Double { part.bpm > 0 ? part.bpm : bpm }
+        func seconds(_ bpm: Double) -> Double { 60.0 / (bpm * Double(MIDITime.pulsesPerQuarter)) }
+        out.bpm = parts.first.map(tempo) ?? bpm
+        var at0 = 0
+        for part in parts {
+            let b = tempo(part)
+            if out.tempos.last?.bpm != b { out.tempos.append(Tempo(tick: at0 * Int(tpp), bpm: b)) }
+            at0 += part.pulses
+        }
+        if out.tempos.isEmpty { out.tempos = [Tempo(tick: 0, bpm: bpm)] }
+        if let timeline, !timeline.tempos.isEmpty { out.tempos = timeline.tempos; out.bpm = timeline.tempos[0].bpm }
+        var laneIndex: [String: Int] = [:]
+        var rng = RTRandom(seed: seed)
+        var start = 0                                            // Pulse
+        // `end` = Zykluslage am Ende, `at` = Ende in Song-Pulsen: fortgesetzt wird nur lückenlos (L3b, Codex 83-9).
+        var carry: [UUID: (rt: TrackRuntime, end: Int, meter: TimeSignature, raster: TimeSignature?, at: Int)] = [:]
+        var leftSeconds = 0.0                                    // Pulsdauer vor dem Abschnitt (negativer Nudge, Codex 131)
+        for part in parts {
+            let length = part.pulses
+            let pulseSeconds = seconds(tempo(part))
+            defer { leftSeconds = pulseSeconds }
+            guard let snap = part.snapshot else { start += length; continue }
+            out.sections.append(Section(name: part.name, tick: start * Int(tpp), meter: snap.meter))
             for (k, t) in snap.tracks.enumerated() {
-                let row = rows[p]?[k] ?? UUID()
+                let row = k < part.rows.count ? part.rows[k] : UUID()
+                // Je Zeile und Ausgang eine Spur (10a-02): spielt eine Zeile in einem Abschnitt woandershin, getrennt.
+                let key = "\(row)|\(t.route)|\(t.route >= 0 ? 0 : t.midiChannel)|\(t.parameter != nil || t.ccUnresolved)"
                 let li: Int
-                if let x = laneIndex[row] { li = x } else {
-                    li = out.lanes.count; laneIndex[row] = li
-                    out.lanes.append(Lane(name: names[p]?[k] ?? "Track \(li + 1)"))
+                if let x = laneIndex[key] { li = x } else {
+                    li = out.lanes.count; laneIndex[key] = li
+                    out.lanes.append(Lane(name: k < part.names.count ? part.names[k] : "Track \(li + 1)",
+                                          row: k < part.rows.count ? part.rows[k] : nil, route: t.route,
+                                          parameterBound: t.parameter != nil || t.ccUnresolved))
                 }
-                let muted = t.isMuted || (snap.hasSolo && !t.isSolo)
-                guard !muted, !t.isAudioLoop else { continue }
+                let muted = focusRow.map { row != $0 }
+                    ?? (t.isMuted || ((snap.hasSolo || linearSolo) && !t.isSolo))   // eine Solo-Menge (R11b-04)
+                guard !t.isAudioLoop else { continue }
                 let channel = t.route >= 0 ? 1 : max(1, min(16, t.midiChannel))
                 let offsetPulses = t.timingOffset / pulseSeconds
-                Self.renderTrack(t.lane, startPulse: Double(start), lengthPulses: Double(length), offsetPulses: offsetPulses,
-                                 swing: swing, channel: channel, rng: &rng, into: &out.lanes[li],
-                                 humanize: Humanize(time: t.humanTime, velocity: t.humanVelocity), pulseSeconds: pulseSeconds)
+                let id = k < part.trackIDs.count ? part.trackIDs[k] : nil
+                // Wie der Tick (`continues`): nur bei gleicher Taktart (R9za-01).
+                // Und bei gleichem Raster der Spur (L2b, Codex R77-04): gleiche Zykluslänge.
+                let raster: TimeSignature? = k < part.rasters.count ? part.rasters[k] : nil
+                // Teilstücke: der ganze Abschnitt oder seine Bereiche (L3b).
+                let own = k < part.spans.count ? part.spans[k] : []
+                let pieces = own.isEmpty
+                    ? [SectionWindow.Span(from: 0, to: length, lead: k < part.leads.count ? part.leads[k] : 0)] : own
+                let cut = k < part.cuts.count && part.cuts[k]
+                for (n, piece) in pieces.enumerated() {
+                    let lead = max(0, piece.lead)
+                    let from = max(0, min(length, piece.from)), len = max(0, min(length, piece.to) - from)
+                    guard len > 0 else { continue }
+                    // Fortsetzung: Zustand am Ende des vorigen Teilstücks, wenn derselbe Zyklus lückenlos weiterläuft.
+                    // Wie der Tick (R1c, Codex 91-7): nur in den ersten Bereich ab dem Abschnittsanfang und ohne Schnitt —
+                    // jeder weitere Bereich im Abschnitt ist ein eigener Einstieg.
+                    var state: TrackRuntime? = nil
+                    if k < part.continues.count {
+                        // Entscheidung des Plans (Z2a-4): nur lückenlos und nur im ersten Teilstück ab Abschnittsanfang.
+                        if part.continues[k], n == 0, from == 0, !cut, let id, let c = carry[id], c.at == start + from {
+                            state = c.rt
+                        }
+                    } else if n == 0, from == 0, !cut, let id, let c = carry[id], c.at == start + from, c.end == lead,
+                              c.meter == snap.meter, c.raster == raster { state = c.rt }
+                    // Stumm (auch über Solo) läuft die Spur im Tick weiter; ihr Ergebnis fällt weg (R9z-01).
+                    var scratch = Lane(name: "")
+                    if muted {
+                        Self.renderTrack(t.lane, startPulse: Double(start + from - lead), lengthPulses: Double(lead + len),
+                                         offsetPulses: offsetPulses, swing: swing, channel: channel, rng: &rng, into: &scratch,
+                                         humanize: Humanize(time: t.humanTime, velocity: t.humanVelocity),
+                                         pulseSeconds: pulseSeconds, diceSeed: t.diceSeed, emitFrom: Double(lead), state: &state,
+                                         muted: true, edgePulse: lead - from, leftPulseSeconds: leftSeconds)
+                    } else {
+                        let before = out.lanes[li].played.count
+                        Self.renderTrack(t.lane, startPulse: Double(start + from - lead), lengthPulses: Double(lead + len),
+                                         offsetPulses: offsetPulses, swing: swing, channel: channel, rng: &rng,
+                                         into: &out.lanes[li],
+                                         humanize: Humanize(time: t.humanTime, velocity: t.humanVelocity),
+                                         pulseSeconds: pulseSeconds, diceSeed: t.diceSeed, emitFrom: Double(lead), state: &state,
+                                         edgePulse: lead - from, leftPulseSeconds: leftSeconds)
+                        for j in before..<out.lanes[li].played.count { out.lanes[li].played[j].order = k }
+                    }
+                    if let id, let st = state { carry[id] = (st, lead + len, snap.meter, raster, start + from + len) }
+                }
             }
             start += length
         }
         out.endTick = start * Int(tpp)
+        if let timeline {
+            out.markers = timeline.markers
+            out.meterChanges = timeline.meters
+        } else {
+            out.markers = out.sections.map { Marker(tick: $0.tick, name: $0.name) }
+            for s in out.sections where out.meterChanges.last?.meter != s.meter {
+                out.meterChanges.append(MeterChange(tick: s.tick, meter: s.meter))
+            }
+        }
+        // Lineare MIDI-Spuren nach den Abschnitten in der Spurfolge (der Tick gibt sie vor den Spuren des Pulses aus;
+        // im gemeinsamen Buch zählt der Puls zuerst).
+        // Abschnittsgrenzen mit ihrer Solo-Menge (je Puls wie live).
+        var soloRanges: [(from: Int, to: Int, solo: Bool, pulseSeconds: Double)] = []
+        var at = 0
+        for part in parts {
+            soloRanges.append((at, at + part.pulses, (part.snapshot?.hasSolo ?? false) || linearSolo, seconds(tempo(part))))
+            at += part.pulses
+        }
+        for lp in linear where !lp.muted && focusRow == nil {
+            let li = out.lanes.count
+            out.lanes.append(Lane(name: lp.name, row: lp.row, route: lp.route))
+            var r = 0
+            for e in lp.events where e.pulse < start {
+                while r < soloRanges.count, soloRanges[r].to <= e.pulse { r += 1 }
+                if r < soloRanges.count, soloRanges[r].solo, !lp.solo { continue }
+                // Mindestdauer 5 ms im Tempo des Abschnitts, in dem das Ereignis klingt.
+                let pulseSeconds = r < soloRanges.count ? soloRanges[r].pulseSeconds : seconds(bpm)
+                out.lanes[li].played.append(Played(at: Double(e.pulse) + e.fraction, dur: max(e.durationPulses, 0.005 / pulseSeconds),
+                                                   pitch: e.pitch, value: e.velocity, emit: Double(e.pulse), first: true,
+                                                   channel: lp.channel))
+            }
+        }
+        // Über Tempokanten (Codex 73): Der Tick plant Versatz, Humanize und Notenlängen als Zeit im Tempo des Pulses, in dem
+        // er das Ereignis ausgibt — die Datei legt Beginn und Ende aber auf die stückweise Zeitachse. Daher Beginn und Ende
+        // als Sekunden ab dem Ausgabepuls rechnen und auf der Zeitachse zurück in Pulse legen. Ohne Tempowechsel gleich.
+        if out.tempos.count > 1 {
+            let axis = TempoAxis(parts.map { (pulses: $0.pulses, pulseSeconds: seconds(tempo($0))) })
+            for k in out.lanes.indices {
+                out.lanes[k].played = out.lanes[k].played.map { axis.remap($0) }
+            }
+        }
         // Notenbuch wie live (R29-07), Ende höchstens am Songende (dort hält der Transport an).
         let end = Double(start)
         func tick(_ pulse: Double) -> Int { max(0, Int((pulse * tpp).rounded())) }
+        // Controller erst nach der Umrechnung in Ticks (Codex 131).
         for k in out.lanes.indices {
-            out.lanes[k].notes = Self.noteBook(out.lanes[k].played).compactMap { n in
-                guard n.pitch >= 0, n.at < end else { return nil }
-                let a = tick(n.at)
-                guard a < out.endTick else { return nil }
-                let b = min(max(a + 1, tick(min(end, n.at + n.dur))), out.endTick)
-                return Note(tick: a, length: b - a, pitch: n.pitch, velocity: n.value, channel: n.channel)
+            for e in out.lanes[k].played where e.pitch < 0 {
+                out.lanes[k].controls.append(Control(tick: tick(e.at), number: e.number, value: e.value, channel: e.channel))
             }
+            out.lanes[k].played.removeAll { $0.pitch < 0 }
+        }
+        // Ein Buch je Ausgang wie live (10a-05): Spuren auf dasselbe Instrument bzw. auf externes MIDI teilen es
+        // (Kanal und Ton sind Teil des Schlüssels).
+        var notesOf = Array(repeating: [Note](), count: out.lanes.count)
+        for route in Set(out.lanes.map { max(-1, $0.route) }) {
+            var shared: [Played] = []
+            for k in out.lanes.indices where max(-1, out.lanes[k].route) == route {
+                shared += out.lanes[k].played.map { var p = $0; p.src = k; return p }
+            }
+            for n in Self.noteBook(shared) {
+                guard n.pitch >= 0, n.at < end else { continue }
+                let a = tick(n.at)
+                guard a < out.endTick else { continue }
+                let b = min(max(a + 1, tick(min(end, n.at + n.dur))), out.endTick)
+                notesOf[n.src].append(Note(tick: a, length: b - a, pitch: n.pitch, velocity: n.value, channel: n.channel,
+                                           emit: Int((n.emit ?? n.at).rounded(.down))))
+            }
+        }
+        for k in out.lanes.indices {
+            out.lanes[k].notes = notesOf[k]
             out.lanes[k].played = []
             // Controller hinter dem Songende (Versatz, Swing) gehören nicht mehr dazu (R29b-07).
             out.lanes[k].controls.removeAll { $0.tick >= out.endTick }
@@ -94,15 +289,66 @@ struct LogicExport {
         return out
     }
 
+    /// Stückweise Zeitachse der Abschnitte (Pulse ↔ Sekunden); vor dem ersten und hinter dem letzten Abschnitt mit
+    /// dessen Pulsdauer fortgesetzt.
+    struct TempoAxis {
+        private var starts: [Double] = [], secs: [Double] = [], ps: [Double] = []
+
+        init(_ parts: [(pulses: Int, pulseSeconds: Double)]) {
+            var p = 0.0, s = 0.0
+            for part in parts where part.pulses > 0 && part.pulseSeconds > 0 {
+                starts.append(p); secs.append(s); ps.append(part.pulseSeconds)
+                p += Double(part.pulses); s += Double(part.pulses) * part.pulseSeconds
+            }
+            if starts.isEmpty { starts = [0]; secs = [0]; ps = [60.0 / (120 * Double(MIDITime.pulsesPerQuarter))] }
+        }
+
+        private func segment(pulse p: Double) -> Int { max(0, (starts.lastIndex { $0 <= p }) ?? 0) }
+        func pulseSeconds(at p: Double) -> Double { ps[segment(pulse: p)] }
+        func seconds(atPulse p: Double) -> Double { let i = segment(pulse: p); return secs[i] + (p - starts[i]) * ps[i] }
+        func pulse(atSeconds s: Double) -> Double {
+            let i = max(0, (secs.lastIndex { $0 <= s }) ?? 0)
+            return starts[i] + (s - secs[i]) / ps[i]
+        }
+
+        /// Ereignis aus der Rechnung im Tempo seines Ausgabepulses auf die Zeitachse legen: Versatz und Dauer gelten als
+        /// Zeit ab dem Ausgabepuls (wie der Tick sie in Host-Zeit plant).
+        func remap(_ e: Played) -> Played {
+            let base = (e.emit ?? e.at).rounded(.down)
+            let local = pulseSeconds(at: base)
+            let s = seconds(atPulse: base) + (e.at - base) * local
+            var out = e
+            out.at = pulse(atSeconds: s)
+            out.dur = max(0, pulse(atSeconds: s + e.dur * local) - out.at)
+            return out
+        }
+    }
+
     /// Ein gespieltes Ereignis in Pulsen ab Abschnittsbeginn (Spurversatz und Swing eingerechnet).
     /// `pitch < 0`: Controller-Wert `value` (CC-Spur). `tie`: Drone (verlängert statt neu anzuschlagen).
     struct Played: Equatable { var at: Double; var dur: Double; var pitch: Int; var value: Int; var tie = false
-                               var channel = 1 }
+                               /// Herkunftsspur im gemeinsamen Notenbuch eines Ausgangs (10a-05).
+                               var src = 0
+                               /// Puls, in dem der Tick das Ereignis ausgibt (ohne Versatz/Nudge/Humanize); nil = `at`.
+                               /// Das Buch arbeitet in dieser Reihenfolge wie live (10b-03).
+                               var emit: Double? = nil
+                               /// Vor den Pattern-Spuren desselben Pulses ausgegeben (lineare Spur, R11a-07).
+                               var first = false
+                               var channel = 1
+                               /// Lage der Spur im Snapshot ihres Abschnitts (Codex 94-4): im selben Ausgabepuls gibt der Tick
+                               /// in dieser Reihenfolge aus, nicht in der Reihenfolge der ersten Verwendung der Exportspur.
+                               var order = 0
+                               /// Controller-Nummer eines CC-Werts (`pitch < 0`): CC laufen bis zur Umrechnung über die
+                               /// Tempokanten mit (Codex 131).
+                               var number = 0 }
 
     /// Spielt eine Spur `len` Pulse lang nach den Regeln von `TickKernel.advanceSteps` (auch für Freeze).
     static func play(_ lane: LaneSnapshot, lengthPulses len: Double, offsetPulses off: Double,
                      swing: Double, rng: inout RTRandom, humanize: Humanize = Humanize(),
-                     pulseSeconds: Double = 0) -> [Played] {
+                     pulseSeconds: Double = 0, diceSeed: UInt64 = 0,
+                     emitFrom: Double = 0, cutAtFire: Bool = false) -> [Played] {
+        // `emitFrom`: Einstieg mit Vorlauf — Zustand über `join` wie im Tick, Ausgabe ab diesem Puls. `cutAtFire`: nur
+        // Pulse vor dem Ende (am Abschnittsende wechselt der Tick vor der Step-Schleife, R9x-04). Freeze lässt beides aus.
         var out: [Played] = []
         if case let .midi(events, loopPulses) = lane.payload {
             guard loopPulses > 0, !events.isEmpty else { return [] }
@@ -110,38 +356,76 @@ struct LogicExport {
             while base < len {
                 for e in events {
                     let at = base + Double(e.pulse) + e.fraction
-                    guard at < len else { continue }
-                    out.append(Played(at: at + off, dur: e.durationPulses, pitch: e.pitch, value: e.velocity))
+                    // Erst ab dem Einstieg (R9y-01): der Tick spielt ein Ereignis in dem Puls, in dem es liegt.
+                    guard at < len, at.rounded(.down) >= emitFrom else { continue }
+                    // Mindestdauer wie im Tick: 5 ms (10a-10).
+                    let minDur = pulseSeconds > 0 ? 0.005 / pulseSeconds : 0
+                    out.append(Played(at: at + off, dur: max(minDur, e.durationPulses), pitch: e.pitch, value: e.velocity, emit: at))
                 }
                 base += Double(loopPulses)
             }
             return out
         }
-        let n = lane.stepCount
-        var current = -1, forward = true
-        var t = 0.0
-        while t < len {
-            // Nächster Step wie `TickKernel.advance`.
-            switch lane.direction {
-            case .forward:  current = (current + 1) % n
-            case .reverse:  current = current <= 0 ? n - 1 : current - 1
-            case .pingPong:
-                if forward { if current >= n - 1 { forward = false; current = max(0, n - 2) } else { current += 1 } }
-                else { if current <= 0 { forward = true; current = min(1, n - 1) } else { current -= 1 } }
-            case .random:   current = rng.nextInt(bound: n)
+        var rt = TrackRuntime()
+        var from = 0
+        if emitFrom >= 1 {                                   // Einstieg wie im Tick: `join` bis vor den Abschnitt
+            from = Int(emitFrom)
+            TickKernel.join(&rt, lane: lane, lastPulse: from - 1, diceSeed: diceSeed)
+        }
+        out += playSteps(lane, runtime: &rt, fromPulse: from, lengthPulses: len, offsetPulses: off, swing: swing,
+                         rng: &rng, humanize: humanize, pulseSeconds: pulseSeconds, diceSeed: diceSeed,
+                         emitFrom: emitFrom, cutAtFire: cutAtFire)
+        return out
+    }
+
+    /// Steps Puls für Puls genau wie `TickKernel.advanceSteps` (v1.20.202, R9z-01): Akkumulator, Grenzregel,
+    /// `advance`, Rasterplatz und Zeitkorrektur sind dieselben Rechnungen — keine Summe über den ganzen Clip, die vom Tick
+    /// abweichen könnte. `runtime` läuft weiter (Fortsetzung über Abschnitte). `cutAtFire`: nur Pulse vor dem Ende
+    /// (Abschnitt); sonst auch der Puls am Ende, wenn sein Step davor liegt (Freeze-Schleife).
+    static func playSteps(_ lane: LaneSnapshot, runtime rt: inout TrackRuntime, fromPulse from: Int, lengthPulses len: Double,
+                          offsetPulses off: Double, swing: Double, rng: inout RTRandom, humanize: Humanize,
+                          pulseSeconds: Double, diceSeed: UInt64, emitFrom: Double, cutAtFire: Bool,
+                          muted: Bool = false, edgePulse: Int = -1, leftPulseSeconds: Double = 0) -> [Played] {
+        var out: [Played] = []
+        let ts = TrackSnapshot(lane: lane, midiChannel: 1, isMuted: false, isSolo: false, timingOffset: 0, diceSeed: diceSeed)
+        let fixed = diceSeed != 0
+        let last = cutAtFire ? Int(len.rounded(.up)) - 1 : Int(len.rounded(.up))
+        guard from <= last else { return out }
+        for p in from...last {
+            if rt.armed {
+                rt.armed = false
+            } else {
+                rt.pulseAccumulator += 1.0
+                let pps = lane.pulses(ofStep: TickKernel.gridStep(rt, ts))
+                guard rt.pulseAccumulator + TickKernel.boundaryEpsilon >= pps else { continue }
+                rt.pulseAccumulator -= pps
             }
-            let k = current
-            let stepPulses = lane.pulses(ofStep: k)
-            defer { t += stepPulses }
+            let t = Double(p) - max(0, rt.pulseAccumulator)         // Zeit des Steps (Zeitkorrektur wie im Tick)
+            if !cutAtFire, t >= len - TickKernel.boundaryEpsilon { break }
+            let k = TickKernel.advance(&rt, snap: ts, rng: &rng)
+            // Stumm (Mute/Solo): wie im Tick nach dem Advance Schluss — keine Würfe, keine Ausgabe (R9za-07).
+            if muted { continue }
+            let index = rt.fired &- 1
+            let emit = Double(p) >= emitFrom
+            // Zeitbasis wie im Tick (Codex 132): ausgegeben im Puls `p`; der Überschuss (ideale Stepzeit vor `p`) und ein
+            // negativer Nudge zählen in der Pulsdauer links davon — an einer Tempokante die des vorigen Abschnitts —,
+            // Swing, Versatz und Gate in der des Abschnitts. `at` ist in Pulsen des Abschnitts ab `p` gerechnet.
+            let leftScale = p == edgePulse && leftPulseSeconds > 0 && pulseSeconds > 0 ? leftPulseSeconds / pulseSeconds : 1
+            let tOut = Double(p) - max(0, rt.pulseAccumulator) * leftScale
+            let out0 = Double(p)
+            var stepRng = RTRandom.keyed(diceSeed, index, 2)
+            let stepPulses = lane.pulses(ofStep: TickKernel.gridStep(rt, ts))
             let swingDelay = k % 2 == 1 ? stepPulses * ((swing / 100.0) - 0.5) * 0.66 : 0
             switch lane.payload {
             case let .cc(values, _, isMuted):
-                guard !isMuted, k < values.count else { continue }
-                out.append(Played(at: t + swingDelay + off, dur: 0, pitch: -1, value: max(0, min(127, values[k]))))
+                guard !isMuted, k < values.count, emit else { continue }
+                out.append(Played(at: tOut + swingDelay + off, dur: 0, pitch: -1, value: max(0, min(127, values[k])), emit: out0))
             case let .step(steps):
                 guard k < steps.count else { continue }
                 let step = steps[k]
-                guard step.isActive, !step.isHold, rng.nextUnitDouble() <= step.probability else { continue }
+                // Würfe wie im Tick verbrauchen, auch wenn der Step vor dem Einstieg liegt.
+                guard step.isActive, !step.isHold,
+                      (fixed ? stepRng.nextUnitDouble() : rng.nextUnitDouble()) <= step.probability else { continue }
                 let ratchets = (step.isDrone || step.holdSpan > 0) ? 1 : step.ratchet.rawValue
                 let rInterval = stepPulses / Double(ratchets)
                 var held = 0.0
@@ -152,15 +436,24 @@ struct LogicExport {
                         : step.holdSpan > 0 ? held + rInterval * min(gate, 1) : rInterval * gate
                     // Human Feel wie im Tick: Nudge, Humanize (einmal ausgewürfelt), Vorlaufgrenze.
                     var human = 0.0, vel = step.velocity
-                    if humanize.time > 0 { human = (rng.nextUnitDouble() * 2 - 1) * humanize.time }
-                    if humanize.velocity > 0 {
-                        vel = max(1, min(127, vel + Int(((rng.nextUnitDouble() * 2 - 1) * Double(humanize.velocity)).rounded())))
+                    if humanize.time > 0 {
+                        human = ((fixed ? stepRng.nextUnitDouble() : rng.nextUnitDouble()) * 2 - 1) * humanize.time
                     }
-                    var feel = off + step.nudge * stepPulses
+                    if humanize.velocity > 0 {
+                        let u = fixed ? stepRng.nextUnitDouble() : rng.nextUnitDouble()
+                        vel = max(1, min(127, vel + Int(((u * 2 - 1) * Double(humanize.velocity)).rounded())))
+                    }
+                    // Negativer Nudge im Tempo links der Kante wie im Tick (Codex 131): am ersten Puls nach einem
+                    // Tempowechsel die Pulsdauer davor, hier in Pulse des Abschnitts umgerechnet.
+                    let nudgeScale = step.nudge < 0 ? leftScale : 1
+                    var feel = off + step.nudge * stepPulses * nudgeScale
                     if pulseSeconds > 0 { feel = max(-TrackData.maxTimingOffset / pulseSeconds, feel + human / pulseSeconds) }
-                    let on = t + swingDelay + feel + Double(r) * rInterval
-                    for p in step.notes {
-                        out.append(Played(at: on, dur: dur, pitch: p, value: vel, tie: step.isDrone))
+                    let on = tOut + swingDelay + feel + Double(r) * rInterval
+                    guard emit else { continue }
+                    for note in step.notes {
+                        // Mindestdauer wie im Tick: 10 ms (10a-10), Drone ausgenommen.
+                        let minDur = (pulseSeconds > 0 && !step.isDrone) ? 0.010 / pulseSeconds : 0
+                        out.append(Played(at: on, dur: max(minDur, dur), pitch: note, value: vel, tie: step.isDrone, emit: out0))
                     }
                 }
             case .midi, .frozen:
@@ -178,14 +471,26 @@ struct LogicExport {
     static func noteBook(_ played: [Played]) -> [Played] {
         var out: [Played] = []
         var open: [Int: Int] = [:]
-        for n in played.filter({ $0.pitch >= 0 }).sorted(by: { ($0.at, $0.pitch) < ($1.at, $1.pitch) }) {
+        // Reihenfolge der Ausgabe: Puls des Ticks, darin Spurreihenfolge, dann Zeit (10b-03).
+        func order(_ a: Played, _ b: Played) -> Bool {
+            let ea = (a.emit ?? a.at).rounded(.down), eb = (b.emit ?? b.at).rounded(.down)
+            if ea != eb { return ea < eb }
+            if a.first != b.first { return a.first }
+            if a.order != b.order { return a.order < b.order }
+            if a.src != b.src { return a.src < b.src }
+            return (a.at, a.pitch) < (b.at, b.pitch)
+        }
+        for n in played.filter({ $0.pitch >= 0 }).sorted(by: order) {
             let key = n.pitch * 16 + max(0, n.channel - 1)
             if let i = open[key] {
                 let end = out[i].at + out[i].dur
                 if n.tie, end >= n.at { out[i].dur = max(out[i].dur, n.at + n.dur - out[i].at); continue }
                 if end > n.at {
-                    out[i].dur = n.at - out[i].at
-                    var m = n; m.dur = max(n.dur, end - n.at)
+                    let newEnd = max(n.at + n.dur, end)
+                    var m = n; m.dur = newEnd - n.at
+                    // Off auf dem neuen On (Neuanschlag); liegt die frühere Note selbst später (Versatz), endet sie mit
+                    // der neuen — live trifft ihr Anschlag eine klingende Taste, das gemeinsame Off beendet beide.
+                    if out[i].at <= n.at { out[i].dur = n.at - out[i].at } else { out[i].dur = newEnd - out[i].at }
                     open[key] = out.count; out.append(m); continue
                 }
             }
@@ -194,23 +499,38 @@ struct LogicExport {
         }
         return out.filter { $0.dur > 0 } + played.filter { $0.pitch < 0 }
     }
-    static func mergeTied(_ played: [Played]) -> [Played] { noteBook(played) }
 
     private static func renderTrack(_ lane: LaneSnapshot, startPulse s0: Double, lengthPulses len: Double,
                                     offsetPulses off: Double, swing: Double, channel: Int,
                                     rng: inout RTRandom, into out: inout Lane,
-                                    humanize: Humanize = Humanize(), pulseSeconds: Double = 0) {
+                                    humanize: Humanize = Humanize(), pulseSeconds: Double = 0, diceSeed: UInt64 = 0,
+                                    emitFrom: Double = 0, state: inout TrackRuntime?, muted: Bool = false,
+                                    edgePulse: Int = -1, leftPulseSeconds: Double = 0) {
         func tick(_ pulse: Double) -> Int { max(0, Int((pulse * tpp).rounded())) }
         var number = 0
         if case let .cc(_, n, _) = lane.payload { number = max(0, min(127, n)) }
-        for e in play(lane, lengthPulses: len, offsetPulses: off, swing: swing, rng: &rng,
-                      humanize: humanize, pulseSeconds: pulseSeconds) {
-            if e.pitch < 0 {
-                out.controls.append(Control(tick: tick(s0 + e.at), number: number, value: e.value, channel: channel))
-            } else {
-                var p = e; p.at = s0 + e.at; p.channel = channel
-                out.played.append(p)
-            }
+        let played: [Played]
+        switch lane.payload {
+        case .step, .cc:
+            var rt = state ?? TrackRuntime()
+            var from = Int(emitFrom)
+            if state == nil, from >= 1 { TickKernel.join(&rt, lane: lane, lastPulse: from - 1, diceSeed: diceSeed) }
+            if state == nil, from < 1 { from = 0 }
+            played = playSteps(lane, runtime: &rt, fromPulse: from, lengthPulses: len, offsetPulses: off, swing: swing,
+                               rng: &rng, humanize: humanize, pulseSeconds: pulseSeconds, diceSeed: diceSeed,
+                               emitFrom: emitFrom, cutAtFire: true, muted: muted,
+                               edgePulse: edgePulse, leftPulseSeconds: leftPulseSeconds)
+            state = rt
+        default:
+            played = play(lane, lengthPulses: len, offsetPulses: off, swing: swing, rng: &rng,
+                          humanize: humanize, pulseSeconds: pulseSeconds, diceSeed: diceSeed,
+                          emitFrom: emitFrom, cutAtFire: true)
+        }
+        for e in played {
+            // Auch CC über `played` (Codex 131): Ausgabepuls und Versatz bleiben bis zur Umrechnung über Tempokanten.
+            var p = e; p.at = s0 + e.at; p.emit = e.emit.map { s0 + $0 }; p.channel = channel
+            if e.pitch < 0 { p.number = number }
+            out.played.append(p)
         }
     }
 
@@ -218,18 +538,19 @@ struct LogicExport {
 
     func midiFile() -> Data {
         var tracks: [Data] = []
-        // Spur 0: Tempo, Taktarten, Marker.
+        // Spur 0: Tempo (je Wechsel, Etappe 8a), Taktarten, Marker.
         var meta: [(Int, [UInt8])] = []
-        let usq = Int((60_000_000 / max(1, bpm)).rounded())
-        meta.append((0, [0xFF, 0x51, 0x03, UInt8((usq >> 16) & 0xFF), UInt8((usq >> 8) & 0xFF), UInt8(usq & 0xFF)]))
-        var lastMeter: TimeSignature?
-        for s in sections {
-            if s.meter != lastMeter {
-                let dd = UInt8(max(0, Int(log2(Double(max(1, s.meter.denominator))))))
-                meta.append((s.tick, [0xFF, 0x58, 0x04, UInt8(s.meter.numerator), dd, 24, 8]))
-                lastMeter = s.meter
-            }
-            meta.append((s.tick, [0xFF, 0x06] + Self.vlq(s.name.utf8.count) + Array(s.name.utf8)))
+        for t in (tempos.isEmpty ? [Tempo(tick: 0, bpm: bpm)] : tempos) {
+            let usq = Self.microsecondsPerQuarter(t.bpm)
+            meta.append((t.tick, [0xFF, 0x51, 0x03, UInt8((usq >> 16) & 0xFF), UInt8((usq >> 8) & 0xFF), UInt8(usq & 0xFF)]))
+        }
+        // FF58 nur Taktarten, FF06 nur Marker (Codex 118 §.403): aus ihren eigenen Listen.
+        for m in meterChanges {
+            let dd = UInt8(max(0, Int(log2(Double(max(1, m.meter.denominator))))))
+            meta.append((m.tick, [0xFF, 0x58, 0x04, UInt8(m.meter.numerator), dd, 24, 8]))
+        }
+        for m in markers {
+            meta.append((m.tick, [0xFF, 0x06] + Self.vlq(m.name.utf8.count) + Array(m.name.utf8)))
         }
         tracks.append(Self.track(meta, name: "FIRSTofFIFTH", end: endTick))
         for lane in lanes {
@@ -261,11 +582,25 @@ struct LogicExport {
         let title = Array(name.utf8.prefix(120))
         d += [0x00, 0xFF, 0x03] + vlq(title.count) + title
         var last = 0
-        for (t, bytes) in sorted {
-            d += vlq(max(0, t - last)); d += bytes; last = max(last, t)
+        // SMF erlaubt höchstens vier VLQ-Bytes je Delta (Codex 131): längere Pausen mit leeren Textereignissen teilen.
+        func delta(_ v: Int) -> Data {
+            var v = max(0, v), out = Data()
+            while v > maxDelta { out += vlq(maxDelta) + [0xFF, 0x01, 0x00]; v -= maxDelta }
+            return out + vlq(v)
         }
-        d += vlq(max(0, end - last)) + [0xFF, 0x2F, 0x00]
+        for (t, bytes) in sorted {
+            d += delta(t - last); d += bytes; last = max(last, t)
+        }
+        d += delta(end - last) + [0xFF, 0x2F, 0x00]
         return d
+    }
+
+    /// Größtes Delta in vier VLQ-Bytes.
+    static let maxDelta = 0x0FFF_FFFF
+
+    /// FF 51: Mikrosekunden je Viertel, 24 Bit (1…0xFFFFFF).
+    static func microsecondsPerQuarter(_ bpm: Double) -> Int {
+        max(1, min(0xFF_FFFF, Int((60_000_000 / max(1, bpm)).rounded())))
     }
 
     static func vlq(_ v: Int) -> [UInt8] {

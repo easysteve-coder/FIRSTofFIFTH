@@ -1,0 +1,19 @@
+Groove MIDI Dataset (GMD), version 1.0.0
+Copyright Google LLC.
+https://magenta.tensorflow.org/datasets/groove
+
+This work is licensed under the Creative Commons Attribution 4.0 International License (CC BY 4.0).
+To view a copy of this license, visit http://creativecommons.org/licenses/by/4.0/
+
+Changes made for FIRSTofFIFTH: the MIDI performances were converted into the groove library
+Grooves.json. Two-bar phrases of the beats and one bar of each fill were taken, placed on a
+sixteenth or triplet-eighth grid with the remaining timing kept as a nudge per hit, the overall
+recording offset removed, drum notes mapped to General MIDI, and identical patterns removed.
+The converter is in the FIRSTofFIFTH source code (VintageSequencer/Tools/grooves).
+
+The dataset was introduced in:
+Jon Gillick, Adam Roberts, Jesse Engel, Douglas Eck, David Bamman.
+"Learning to Groove with Inverse Sequence Transformations."
+International Conference on Machine Learning (ICML), 2019.
+
+The material is provided as is, without warranties of any kind (CC BY 4.0, section 5).

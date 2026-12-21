@@ -1,7 +1,5 @@
 # Xcode
-*.xcworkspace/xcuserdata/
-*.xcodeproj/xcuserdata/
-*.xcodeproj/project.xcworkspace/xcuserdata/
+**/xcuserdata/
 DerivedData/
 build/
 *.pbxuser
@@ -20,8 +18,13 @@ build/
 # Swift Package Manager
 .build/
 .swiftpm/
-VintageSequencer/VintageSequencer.xcodeproj/xcuserdata/
-VintageSequencer/VintageSequencer.xcodeproj/project.xcworkspace/xcuserdata/
 
 # Local agent handoffs
 .agent_handoff/
+
+# Python
+__pycache__/
+*.pyc
+
+# Coverage-Rohdaten (LLVM)
+*.profraw

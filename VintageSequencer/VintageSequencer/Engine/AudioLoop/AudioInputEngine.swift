@@ -40,6 +40,10 @@ final class AudioInputEngine {
     private(set) var sampleRate: Double = 0
     /// Latenz des Eingangsgeräts in Frames (Gerätelatenz + Sicherheitsabstand).
     private(set) var latencyFrames = 0
+    /// Aufnahmeseiten der linearen Spuren (v1.20.176); vor dem Start gesetzt, lebt so lange wie das Rack.
+    var linearHub: LinearInputHub?
+    /// Freie erste Aufnahme des Looper-Pedals (v1.20.461); vor dem Start gesetzt, lebt so lange wie das Rack.
+    var freeCapture: LooperFreeCapture?
 
     init(cores: UnsafeMutablePointer<Unmanaged<AudioLoopCore>>, count: Int) {
         self.cores = cores; self.coreCount = count
@@ -96,8 +100,10 @@ final class AudioInputEngine {
 
     /// Geräte-/Formatwechsel: die Engine hat angehalten. Neu aufbauen (neues Format, neue
     /// Latenz) und dem Rack melden (Codex H6).
-    private func handleConfigurationChange() {
-        guard engine != nil else { return }
+    /// Nur für die Engine, die die Meldung geschickt hat (Codex 153): eine zweite, noch ausstehende Meldung derselben
+    /// alten Engine oder eine nach Stop und Neustart darf die neue Engine nicht anhalten.
+    private func handleConfigurationChange(from sender: AVAudioEngine) {
+        guard let e = engine, e === sender else { return }
         stop()
         let ok = startEngine()
         onRestart?(ok)
@@ -109,17 +115,30 @@ final class AudioInputEngine {
         let format = input.outputFormat(forBus: 0)
         guard format.channelCount > 0, format.sampleRate > 0 else { return fail("noInput") }
         let cores = cores, count = coreCount, ptrs = channelPointers
+        let hub = linearHub.map { Unmanaged.passUnretained($0) }
+        let free = freeCapture.map { Unmanaged.passUnretained($0) }
         let maxCh = Self.maxInputChannels
         let sr = format.sampleRate
         let clock = DeviceClockBox()
         let nominal = AudioLoopCore.hostTicksPerSecond / sr
+        // Eingangslatenz dieses Geräts für die lineare Aufnahme, ab dem ersten Block (Codex R9b-07).
+        let latFrames = AudioDevices.current(of: input.audioUnit).map { AudioDevices.latencyFrames($0, input: true) }
+            ?? Self.deviceLatency(scope: kAudioDevicePropertyScopeInput, selector: kAudioHardwarePropertyDefaultInputDevice)
+        let latTicks = Int(Double(latFrames) * nominal)
         let sink = AVAudioSinkNode { timestamp, frameCount, abl -> OSStatus in
             let list = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: abl))
             // Nicht verschachtelt: ein Puffer je Kanal (Standardformat der Engine).
             let n = min(list.count, maxCh)
             for i in 0..<n { ptrs[i] = list[i].mData?.assumingMemoryBound(to: Float.self) }
             let ts = timestamp.pointee
-            guard ts.mFlags.contains(.hostTimeValid) else { return noErr }
+            guard ts.mFlags.contains(.hostTimeValid) else {
+                // Ohne Zeitstempel: die lineare Aufnahme erfährt es trotzdem (beendet einen Take, R9d-02).
+                hub?._withUnsafeGuaranteedRef {
+                    $0.consume(host: 0, frames: Int(frameCount), tpf: nominal, sampleRate: sr, inputLatencyTicks: 0,
+                               discontinuity: true, channels: ptrs, channelCount: n)
+                }
+                return noErr
+            }
             // Geglättete Gerätezeit statt zitternder Zeitstempel (v1.20.41, DeviceClock).
             let sm = clock.clock.smooth(sampleTime: ts.mSampleTime, sampleValid: ts.mFlags.contains(.sampleTimeValid),
                                         host: ts.mHostTime, frames: Int(frameCount), nominal: nominal,
@@ -131,6 +150,14 @@ final class AudioInputEngine {
                                     rateScalar: rate, discontinuity: sm.discontinuity,
                                     channels: ptrs, channelCount: n)
                 }
+            }
+            hub?._withUnsafeGuaranteedRef {
+                $0.consume(host: sm.host, frames: Int(frameCount), tpf: sm.ticksPerFrame, sampleRate: sr,
+                           inputLatencyTicks: latTicks, discontinuity: sm.discontinuity, channels: ptrs, channelCount: n)
+            }
+            free?._withUnsafeGuaranteedRef {
+                $0.write(host: sm.host, frames: Int(frameCount), ticksPerFrame: sm.ticksPerFrame, sampleRate: sr,
+                         discontinuity: sm.discontinuity, channels: ptrs, channelCount: n)
             }
             return noErr
         }
@@ -154,8 +181,11 @@ final class AudioInputEngine {
                                   selector: kAudioHardwarePropertyDefaultInputDevice)
         lastError = nil
         configObserver = NotificationCenter.default.addObserver(
-            forName: .AVAudioEngineConfigurationChange, object: e, queue: nil) { [weak self] _ in
-            DispatchQueue.main.async { self?.handleConfigurationChange() }   // nie warten lassen (v1.18.20)
+            forName: .AVAudioEngineConfigurationChange, object: e, queue: nil) { [weak self, weak e] _ in
+            DispatchQueue.main.async {                                       // nie warten lassen (v1.18.20)
+                guard let e else { return }
+                self?.handleConfigurationChange(from: e)
+            }
         }
         return true
     }

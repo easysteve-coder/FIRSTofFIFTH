@@ -239,7 +239,7 @@ final class PerformanceBaselineTests: XCTestCase {
 
         let clock = ClockSource()
         clock.bpm = bpm
-        clock.onTick = { _, _ in callTimes.append(mach_absolute_time()) }
+        clock.onTick = { _, _ in callTimes.append(mach_absolute_time()); return .rejected }
         clock.start(token: 0)
         // Warten durch Suspendieren statt Thread.sleep (v1.16.1, Codex V16-5): ein synchroner
         // XCTest läuft in einem Main-Queue-Block; 60 s Schlaf (und auch ein verschachtelter

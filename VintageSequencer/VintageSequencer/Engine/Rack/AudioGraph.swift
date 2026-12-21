@@ -13,6 +13,9 @@ import AVFoundation
 // `onConfigurationChange` (das Rack verbindet die Kanäle neu). Nur Main.
 
 final class AudioGraph {
+    /// Tests (R24-02): liefert für einen Knoten eine Ausnahme statt zu verbinden.
+    var _connectFault: ((AVAudioNode) -> String?)?
+
 
     /// Pegel der Summe (gehört dem Rack, der Graph setzt nur den Tap).
     private let masterMeter: LevelMeter
@@ -119,7 +122,10 @@ final class AudioGraph {
         guard faulted == nil, !masterTapInstalled, let e = engineIfCreated, mixFormat != nil else { return }
         let meter = masterMeter
         masterTapNode = masterGainWired ? masterGain : e.mainMixerNode
-        masterTapNode?.installTap(onBus: 0, bufferSize: 1024, format: nil) { buffer, _ in meter.feed(buffer) }
+        masterTapNode?.installTap(onBus: 0, bufferSize: 1024, format: nil) { buffer, time in
+            meter.bounce.feed(buffer, time)
+            meter.feed(buffer)
+        }
         masterTapInstalled = true
     }
 
@@ -176,10 +182,43 @@ final class AudioGraph {
         return true
     }
 
+    /// Ziele eines Ausgangsbusses, ohne Ausnahme (v1.20.159). Eine werfende Abfrage zählt
+    /// `outputQueryFaults` hoch und liefert [] (AppKit fing die Ausnahme sonst still ab, der
+    /// laufende Vorgang brach mittendrin ab).
+    private(set) var outputQueryFaults = 0
+    func outputPoints(_ node: AVAudioNode, bus: AVAudioNodeBus = 0) -> [AVAudioConnectionPoint] {
+        queriedOutputs(node, bus: bus) ?? []
+    }
+
+    private func queriedOutputs(_ node: AVAudioNode, bus: AVAudioNodeBus) -> [AVAudioConnectionPoint]? {
+        guard let e = engineIfCreated, node.engine === e else { return [] }
+        var fault: NSString?
+        guard let points = FoFEngineOutputPoints(e, node, UInt(bus), &fault) else {
+            outputQueryFaults += 1
+            onDiagnostic?("outputQueryFault", (fault as String?) ?? "?")
+            return nil
+        }
+        return points
+    }
+    /// Meldung an die Diagnose (Ereignis, Text).
+    var onDiagnostic: ((String, String) -> Void)?
+
     /// Trennt den Ausgang eines Knotens. false: gescheitert, Graph außer Betrieb.
     @discardableResult
     func disconnectOutput(_ node: AVAudioNode) -> Bool {
         guard faulted == nil, let e = engineIfCreated else { return false }
+        // Mehrfachziel (Sends, v1.20.158): erst auf ein Ziel zurück, dann trennen. Nie einen Zweig am
+        // Eingang seines Ziels trennen (v1.20.159, gemessen in `ZZSplitterProbeTests`: danach wirft
+        // jede Abfrage der Ziele) und nie ein Ziel ablösen, solange ein Mehrfachziel darauf zeigt.
+        // Eine gescheiterte Abfrage kann einen defekten Verteiler verbergen.
+        // Dann ist auch ein anschließendes detach seiner Ziele unsicher.
+        guard let points = queriedOutputs(node, bus: 0) else {
+            enterFault("disconnect: output query failed")
+            return false
+        }
+        if points.count > 1, let f = FoFEngineConnectPoints(e, node, [points[0]], 0, nil) {
+            enterFault("disconnect: \(f)"); return false
+        }
         if let f = FoFEngineDisconnectOutput(e, node) { enterFault("disconnect: \(f)"); return false }
         return true
     }
@@ -189,6 +228,26 @@ final class AudioGraph {
     func connect(_ a: AVAudioNode, to b: AVAudioNode, format: AVAudioFormat?) -> String? {
         guard faulted == nil, let e = engineIfCreated else { return faulted ?? "no engine" }
         return FoFEngineConnect(e, a, b, format)
+    }
+
+    /// Mehrere Ziele (v1.20.158, Sends): Ausgang von `a` auf alle `points` (ersetzt die bisherigen,
+    /// auch beim Verkleinern). nil = verbunden.
+    ///
+    /// Format (v1.20.162, gemessen): bei laufender Engine übernimmt der Anschluss über Verbindungspunkte
+    /// das Format nicht — ein später angehängter Mixer blieb auf seinen 44,1 kHz, die Summe rechnete um und
+    /// rief über Verteiler die Quellen zusätzlich ab (Audio-Spur mit Send klang wie Tremolo). Weicht das
+    /// Ausgabeformat eines noch nicht angeschlossenen Knotens ab, setzt erst ein einfacher Anschluss an das
+    /// erste Ziel das Format (wirft dieser, bleibt es beim Anschluss über Verbindungspunkte).
+    func connect(_ a: AVAudioNode, to points: [AVAudioConnectionPoint], format: AVAudioFormat?) -> String? {
+        guard faulted == nil, let e = engineIfCreated else { return faulted ?? "no engine" }
+        if let f = _connectFault?(a) { return f }               // Tests: Anschlussfehler gezielt einspeisen
+        if let format, let first = points.first, let target = first.node, outputPoints(a).isEmpty,
+           a.outputFormat(forBus: 0).sampleRate != format.sampleRate
+            || a.outputFormat(forBus: 0).channelCount != format.channelCount,
+           FoFEngineConnectBus(e, a, 0, target, UInt(first.bus), format) == nil, points.count == 1 {
+            return nil
+        }
+        return FoFEngineConnectPoints(e, a, points, 0, format)
     }
 
     /// Busgenau verbinden (v1.19.0): Ausgangsbus `fromBus` von `a` auf Eingangsbus `toBus` von
@@ -285,8 +344,25 @@ final class AudioGraph {
 
     // MARK: Lauf
 
+    /// Umbau bei angehaltenem Renderweg (v1.20.149, Absturz iMac 28.11.): Trennt ein Umbau ein
+    /// Plug-in im Hilfsprozess vom Ausgang, gibt AVAudioEngine dessen Render-Ressourcen frei. Lief
+    /// zugleich ein Renderdurchlauf in dieses Plug-in (stark ausgelasteter Hilfsprozess, macOS 12),
+    /// starb FoF in `AUAudioUnit_XPC internalDeallocateRenderResources`. `pause` wartet, bis kein
+    /// Durchlauf mehr läuft, und behält die Ressourcen der übrigen Knoten; danach Start wie immer.
+    private(set) var pausedRebuilds = 0
+    @discardableResult
+    func paused<T>(if needed: Bool, _ body: () -> T) -> T {
+        guard needed, faulted == nil, let e = engineIfCreated, e.isRunning else { return body() }
+        if let f = FoFEnginePause(e) { enterFault("pause: \(f)", stopFailed: true); return body() }
+        pausedRebuilds += 1
+        let result = body()
+        if faulted == nil, !e.isRunning { start() }
+        return result
+    }
+
     /// (Neu-)Start: vorbereiten, starten, `onStarted` melden. Außer Betrieb: nichts.
     func start() {
+        HangWatchdog.mark("Audio-Engine starten"); defer { HangWatchdog.mark("Audio-Engine starten fertig") }
         guard faulted == nil, let e = engineIfCreated else { return }
         if !e.isRunning { onWillStart?() }
         applyIOBuffer()
@@ -311,12 +387,14 @@ final class AudioGraph {
     }
 
     func stop() {
+        HangWatchdog.mark("Audio-Engine stoppen"); defer { HangWatchdog.mark("Audio-Engine stoppen fertig") }
         guard let e = engineIfCreated, faulted == nil else { return }
         if let f = FoFEngineStop(e) { enterFault("stop: \(f)", stopFailed: true) }
     }
 
     /// Wiederherstellung: Knotenzustand verwerfen (NaN im Filtergedächtnis).
     func stopAndReset() {
+        HangWatchdog.mark("Audio-Engine stoppen und zurücksetzen"); defer { HangWatchdog.mark("Audio-Engine stoppen und zurücksetzen fertig") }
         guard let e = engineIfCreated, faulted == nil else { return }
         if let f = FoFEngineStop(e) { enterFault("stop: \(f)", stopFailed: true); return }
         e.reset()

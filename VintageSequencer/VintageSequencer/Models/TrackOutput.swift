@@ -66,7 +66,15 @@ enum ChannelSource: Equatable {
     /// Aux-Kanal (v1.19.0, Multi-Out wie in Logic): gespeist von einem weiteren Ausgangsbus des
     /// Instruments eines anderen Kanals. Keine Spur spielt auf einen Aux.
     case aux(AuxInput)
+    /// Bus-Kanal (v1.20.158, Send/Return wie in Logic): gespeist von den Sends anderer Kanäle,
+    /// eigene Effekte, Fader, Panorama, EQ. Keine Spur spielt auf einen Bus. Format `{"bus":{}}`.
+    case bus
+    /// Lineare Audiospur (v1.20.167): Regionen auf dem Zeitstrahl, Material von der Platte.
+    /// Format `{"audioLinear":{…}}`; steht in der Projektdatei unter `linearChannels`.
+    case audioLinear(LinearAudioSettings)
 
+    var isAudioLinear: Bool { if case .audioLinear = self { return true } else { return false } }
+    var isBus: Bool { if case .bus = self { return true } else { return false } }
     var isAudioLoop: Bool { if case .audioLoop = self { return true } else { return false } }
     var isAux: Bool { if case .aux = self { return true } else { return false } }
     /// Instrumentenkanal (Ziel von Noten-/CC-Spuren). Positiv geprüft: Aux ist keiner.
@@ -95,7 +103,7 @@ struct AuxInput: Codable, Equatable {
 }
 
 extension ChannelSource: Codable {
-    private enum CodingKeys: String, CodingKey { case instrument, audioLoop, aux }
+    private enum CodingKeys: String, CodingKey { case instrument, audioLoop, aux, bus, audioLinear }
     private struct Empty: Codable {}
 
     init(from decoder: Decoder) throws {
@@ -117,6 +125,11 @@ extension ChannelSource: Codable {
             self = .audioLoop(try c.decode(AudioLoopSettings.self, forKey: .audioLoop))
         case .aux:
             self = .aux(try c.decode(AuxInput.self, forKey: .aux))
+        case .bus:
+            _ = try c.decode(Empty.self, forKey: .bus)
+            self = .bus
+        case .audioLinear:
+            self = .audioLinear(try c.decode(LinearAudioSettings.self, forKey: .audioLinear))
         }
     }
 
@@ -127,6 +140,8 @@ extension ChannelSource: Codable {
         case .instrument(nil):      try c.encode(Empty(), forKey: .instrument)
         case .audioLoop(let s):     try c.encode(s, forKey: .audioLoop)
         case .aux(let a):           try c.encode(a, forKey: .aux)
+        case .bus:                  try c.encode(Empty(), forKey: .bus)
+        case .audioLinear(let s):   try c.encode(s, forKey: .audioLinear)
         }
     }
 }

@@ -11,6 +11,8 @@ import Atomics
 struct DisplayEvent {
     var slot:     UInt8
     var stepIdx:  UInt8
+    /// Lauflicht aus (L3a: Austritt aus dem Fenster); `stepIdx` ist dann bedeutungslos.
+    var off:      Bool = false
     var epoch:    UInt32
     var hostTime: UInt64      // geplanter Tick-Zeitpunkt (MIDITimeStamp)
 }
@@ -49,11 +51,11 @@ final class DisplayEventBuffer {
     // MARK: - Producer (Tick-Thread)
 
     @inline(__always)
-    func push(slot: UInt8, stepIdx: UInt8, epoch: UInt32, hostTime: UInt64) {
+    func push(slot: UInt8, stepIdx: UInt8, epoch: UInt32, hostTime: UInt64, off: Bool = false) {
         let t = tail.load(ordering: .relaxed)          // nur der Producer schreibt tail
         let h = head.load(ordering: .acquiring)
         guard t &- h < Self.capacity else { return }   // voll → verwerfen
-        slots[t & mask] = DisplayEvent(slot: slot, stepIdx: stepIdx, epoch: epoch, hostTime: hostTime)
+        slots[t & mask] = DisplayEvent(slot: slot, stepIdx: stepIdx, off: off, epoch: epoch, hostTime: hostTime)
         tail.store(t &+ 1, ordering: .releasing)       // Slot veröffentlichen
     }
 

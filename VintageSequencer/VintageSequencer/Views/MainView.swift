@@ -11,29 +11,33 @@ struct MainView: View {
     // MainView liest scrollState im Body nicht — die Deklaration war ein reiner
     // Subscription-Leak. DEBUG-Logging nutzt jetzt viewportController.scrollState.
     @EnvironmentObject var viewportController: ViewportController
-    @EnvironmentObject private var stepWidthState: StepWidthState
     @Environment(\.documentUndo) private var undoManager
     @AppStorage("appLanguage") private var lang: String = "en"
-    @AppStorage("showMixer") private var showMixer: Bool = false
     private var s: Str { Str(lang) }
     private let writer = ModelWriter()
     @State private var scrollMonitor: Any?
+    @State private var clickMonitor: Any?
     @State private var titlebarOverlap: CGFloat = 0
     /// Ziehen von Spuren (v1.17.10). Als @State gehalten, NICHT beobachtet: nur die Blätter
     /// (`TrackDragOffset`, Ziehgriff) lesen es — MainView baut beim Ziehen nicht neu.
     @State private var trackDrag = TrackDragState()
 
+
+    /// Punkt eines Ereignisses im Raum der Arbeitsfläche (SwiftUI global, oben links) — nur im Hauptfenster.
+    static func workspacePoint(_ event: NSEvent) -> CGPoint? {
+        guard let w = event.window, w === MainWindowFrame.mainWindow, let content = w.contentView else { return nil }
+        let p = content.convert(event.locationInWindow, from: nil)
+        return CGPoint(x: p.x, y: content.isFlipped ? p.y : content.bounds.height - p.y)
+    }
+
     private func addTrack(kind: LaneKind) {
         engine.addTrackUndoable(kind: kind, actionName: s.undoAddTrack)
     }
 
-    var body: some View {
+    /// Pattern-Ansicht: Spurraster und horizontale Scrollbar (Song nur im Arrangement, Plan B1).
+    @ViewBuilder
+    private var patternWorkspace: some View {
         VStack(spacing: 0) {
-
-            // ── Transport bar ────────────────────────────────────────────
-            TransportView()
-
-            // ── Track grid ───────────────────────────────────────────────
             // Arch-Slice-20: GeometryReader liefert viewWidth für GlobalPinchZoomModifier.
             // Ein globaler Pinch-Handler ersetzt N per-Lane-PinchZoomModifier-Instanzen.
             GeometryReader { geo in
@@ -43,16 +47,14 @@ struct MainView: View {
                     // melden mussten, kommt aus dem Modell (Lane-Topologie) bzw. aus der Reihenfolge
                     // (Ziehen, `TrackDragState`).
                     LazyVStack(spacing: 8) {
-                        // Song-Lane über allen Patterns (v1.14.0).
-                        SongLaneView(songState: engine.songState)
                         ForEach(
-                            Array(engine.currentPattern.tracks.enumerated()),
+                            Array(engine.editedPattern.tracks.enumerated()),
                             id: \.element.id
                         ) { idx, td in
                             TrackRowView(
                                 track:       engine.viewModel(for: td),
                                 trackIndex:  idx,
-                                trackCount:  engine.currentPattern.tracks.count,
+                                trackCount:  engine.editedPattern.tracks.count,
                                 onRandomize: { engine.randomize(track: td) },
                                 onClear: {
                                     let lane = td.lane
@@ -66,19 +68,21 @@ struct MainView: View {
                                                  to: td,
                                                  undoManager: undoManager)
                                 },
-                                onDelete: engine.currentPattern.tracks.count > 1
-                                    ? { engine.removeTrackUndoable(at: idx, actionName: s.undoDeleteTrack) }
-                                    : nil
+                                onDelete: { engine.removeTrackUndoable(at: idx, actionName: s.undoDeleteTrack) }
                             )
                             .equatable()
                             .trackDragOffset(td.id)
                         }
 
+                        // Lineare Spuren (v1.20.318): Ausschnitt des laufenden Abschnitts unter den Pattern-Spuren.
+                        LinearPatternRows(rows: engine.rack.linear.rows, midi: engine.linearMIDI,
+                                          songState: engine.songState, transport: engine.transportState,
+                                          record: engine.midiRecorder.state)
+
                         // Add track menu — Step oder CC, kein hartes Limit.
                         MenuKey(menu: {
                             .of([
-                                ClosureMenuItem(title: s.addStepTrack, checked: false) { addTrack(kind: .step) }
-                                    .with(image: "square.grid.3x2"),
+                                InstrumentChoiceMenu.addTrack(engine, s, linear: false),
                                 ClosureMenuItem(title: s.addCCTrack, checked: false) { addTrack(kind: .cc) }
                                     .with(image: "dial.min"),
                                 ClosureMenuItem(title: s.addMIDITrack, checked: false) { addTrack(kind: .midi) }
@@ -87,6 +91,12 @@ struct MainView: View {
                                     engine.addAudioLoopTrackUndoable(actionName: s.undoAddTrack)
                                 }
                                 .with(image: "waveform.circle", enabled: engine.rack.canAddChannel),
+                                ClosureMenuItem(title: s.addLinearAudioTrack, checked: false) {
+                                    // Seit v1.20.318 auch in der Pattern-Ansicht sichtbar: kein Wechsel ins Arrangement.
+                                    engine.addLinearAudioTrackUndoable(actionName: s.undoAddTrack)
+                                }
+                                .with(image: "waveform", enabled: engine.rack.canAddChannel),
+                                InstrumentChoiceMenu.addTrack(engine, s, linear: true),
                             ])
                         }) {
                             HStack(spacing: 6) {
@@ -110,7 +120,7 @@ struct MainView: View {
                     .onAppear {
                         // Nie gebaute Zeilen (faule Liste): Höhe aus dem Modell geschätzt.
                         trackDrag.estimatedHeight = { [weak engine = engine] id in
-                            let td = engine?.currentPattern.tracks.first { $0.id == id }
+                            let td = engine?.editedPattern.tracks.first { $0.id == id }
                             return td?.isCollapsed == true ? collapsedTrackRowHeight : 102
                         }
                     }
@@ -128,14 +138,33 @@ struct MainView: View {
             // ── Globale horizontale Scrollbar ────────────────────────────
             // G01: Clip und Dokument kommen aus der gemessenen Lane-Geometrie.
             GlobalHScrollbar(metrics: viewportController.laneMetrics)
+        }
+    }
 
-            // ── Mixer (v1.13.1): unten angedockt, über die Transportleiste ein-/ausblendbar ──
-            if showMixer { MixerDock() }
+    var body: some View {
+        let _ = LayoutDiag.mark() ? Self._printChanges() : ()
+        VStack(spacing: 0) {
+
+            // ── Transport bar ────────────────────────────────────────────
+            TransportView()
+
+            // ── Track grid ───────────────────────────────────────────────
+            // Arrangement (v1.20.163): Zeitstrahl statt Spurraster; die Umschaltung beobachtet nur
+            // `WorkspaceState`, MainView selbst nicht.
+            DockLayout(state: engine.workspaceState) {
+                WorkspaceSwitch(state: engine.workspaceState) {
+                    ArrangementView(songState: engine.songState)
+                } pattern: {
+                    patternWorkspace
+                }
+            }
 
             // ── Status bar ───────────────────────────────────────────────
             StatusBar()
                 // Tastenbefehle der Step-Markierung, einmal je Fenster (v1.20.17).
-                .background(StepSelectionCommands())
+                .background(StepSelectionCommands(workspace: engine.workspaceState))
+                .background(RegionKeyCommands(workspace: engine.workspaceState, selection: engine.regionSelection, engine: engine))
+                .background(MixerWindowBridge())
         }
         // G01: Lane-Viewport/Inhaltsausdehnung kommen von den gerenderten Lanes (Preference), nicht aus
         // Fensterbreite minus Konstanten. Der Raum misst den Viewport-Beginn für die Scrollbar.
@@ -143,11 +172,11 @@ struct MainView: View {
         .onPreferenceChange(LaneViewportKey.self) { viewportController.reportLaneViewport($0) }
         // Lane-Topologien aus dem Modell (v1.20.10): Strukturänderung und Patternwechsel hier,
         // Inhaltsänderungen meldet die Engine (`scheduleLaneShapes`).
-        .onValueChange(of: LaneShapes.of(engine.currentPattern.tracks), initial: true) {
+        .onValueChange(of: LaneShapes.of(engine.editedPattern.tracks), initial: true) {
             viewportController.reportLaneShapes($0)
         }
         // Wirksame WIDTH des Controllers == committeter Zustand (außer innerhalb des Pinch-Handlers, der sie vorab setzt).
-        .onValueChange(of: stepWidthState.size, initial: true) { w in viewportController.setStepWidth(w) }
+        .background(StepWidthSync(width: engine.stepWidthState, viewport: viewportController))
         // Liegt der Inhalt unter der Titelleiste des Fensters, rückt er um das gemessene Maß
         // nach unten (v1.13.10). Gemessen, nicht angenommen: je nach System legt das Fenster
         // den Inhalt unter die Titelleiste oder darunter.
@@ -157,7 +186,7 @@ struct MainView: View {
         .frame(minWidth: 920, minHeight: 540)
         // Engine für Aktionen in Spur-/Step-Views, ohne deren Beobachtung (EngineEnvironment.swift).
         .environment(\.sequencerEngine, engine)
-        .environment(\.projectMeter, engine.timeSignature)
+        .environment(\.projectMeter, engine.editedPattern.timeSignature)   // Raster des gezeigten Patterns (Plan A1)
 #if DEBUG
         // Handle-drag / scroll analysis overlay — remove this block to disable.
         .overlay(alignment: .bottomTrailing) {
@@ -180,8 +209,15 @@ struct MainView: View {
             // Arch-Slice-6: replaces direct scrollState.hScrollOffset write.
             // Wird nur ausgelöst wenn horizontal dominiert (abs(dx) > abs(dy)).
             scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { event in
-                // Die Piano Roll scrollt selbst (v1.20.93).
-                if event.window?.identifier == PianoRollWindow.identifier { return event }
+                // Nur über dem Pattern-Editor des Hauptfensters (Plan A2, Codex A-9): Piano Roll, Mixer-Fenster und
+                // der Zeitstrahl scrollen selbst.
+                // Empfänger bei Gestenbeginn bestimmen und samt Momentum behalten (Codex 97-4); Mausrad je Ereignis.
+                let ws = engine.workspaceState
+                let begins = event.phase.contains(.began) || event.phase.contains(.mayBegin)
+                    || (event.phase.isEmpty && event.momentumPhase.isEmpty)
+                if begins { ws.lanesTakeScroll = Self.workspacePoint(event).map(ws.lanesScroll(at:)) ?? false }
+                // Empfänger verschwunden (Editor ausgeblendet, Codex 98 zu 97-4): die Folge endet für die Lanes.
+                guard ws.lanesTakeScroll, ws.showsEditor else { ws.lanesTakeScroll = false; return event }
                 let dx = event.scrollingDeltaX
                 let dy = event.scrollingDeltaY
                 guard abs(dx) > abs(dy), abs(dx) > 0.5 else { return event }
@@ -198,8 +234,20 @@ struct MainView: View {
                 return event   // pass on so the NSScrollbar thumb follows
             }
         }
+        .onAppear {
+            // Fokus folgt dem Klick (Plan A2): Arrangement oder Pattern-Editor. Das Ereignis geht unverändert weiter.
+            clickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { event in
+                if let p = Self.workspacePoint(event), let area = engine.workspaceState.area(at: p) {
+                    engine.workspaceState.focus(area)
+                }
+                return event
+            }
+        }
         .onDisappear {
             if let m = scrollMonitor { NSEvent.removeMonitor(m); scrollMonitor = nil }
+            if let m = clickMonitor { NSEvent.removeMonitor(m); clickMonitor = nil }
+            // Ohne Hauptfenster kein Mixer-Fenster (Codex 97-6); der gewählte Ort bleibt gespeichert.
+            MixerWindowController.shared.hide()
             // Fenster weg: nur anhalten. MIDI baut das Beenden der App ab (R23-03).
             engine.stop()
         }
@@ -224,6 +272,7 @@ struct GlobalHScrollbar: View {
     private var fallbackLeadingPad: CGFloat { 12 + VintageTheme.trackHeaderWidth + 1 }
 
     var body: some View {
+        let _ = LayoutDiag.mark() ? Self._printChanges() : ()
         HStack(spacing: 0) {
             if metrics.hasViewport, let minX = metrics.viewportMinX {
                 // Beginn bündig mit dem Lane-Viewport; rechts davon (feste Zone/Rand) bleibt Leerfläche.
@@ -368,6 +417,7 @@ struct StatusBar: View {
     private var s: Str { Str(lang) }
 
     var body: some View {
+        let _ = LayoutDiag.mark() ? Self._printChanges() : ()
         HStack(spacing: 14) {
             // Play indicator LED
             Circle()
@@ -432,7 +482,7 @@ struct StatusBar: View {
                 .foregroundColor(VintageTheme.textSecondary)
 
             // Markierte Steps: Zahl und Kürzel (v1.20.17, vorher Leiste über den Steps).
-            StepSelectionStatus()
+            StepSelectionStatus(workspace: engine.workspaceState)
                 .padding(.leading, 6)
 
             Spacer()
@@ -491,7 +541,10 @@ private struct GlobalPinchZoomModifier: ViewModifier {
     private var interactionController: InteractionController { engine.interactionController }
     @EnvironmentObject private var stepWidthState: StepWidthState
 
-    @State private var pinchActive       = false
+    @State private var pinchActive = false
+    @GestureState private var tracking = false
+    @State private var pinchID = UUID()
+    @State private var lastWidth: Double = 0
     /// Breite zu Beginn der Geste — gespiegelt aus IC.pinchSnapshotStepWidth,
     /// damit wir die Quantisierungs-Vorschau berechnen können, ohne IC aufzurufen.
     @State private var pinchSnapshotWidth: Double = 0
@@ -500,6 +553,25 @@ private struct GlobalPinchZoomModifier: ViewModifier {
     /// = VStack-Padding + trackHeaderWidth + Separator-Breite.
     private var stepAreaOffsetX: CGFloat {
         laneMinX ?? (12 + VintageTheme.trackHeaderWidth + 1)
+    }
+
+    private func show(_ width: Double) {
+        lastWidth = width
+        let spacing = VintageTheme.stepSpacing
+        stepWidthState.preview.update(pinchID, value: width,
+            factor: (width + spacing) / (pinchSnapshotWidth + spacing))
+    }
+
+    private func finish() {
+        guard pinchActive else { return }
+        pinchActive = false
+        interactionController.endPinchZoom()
+        if let final = stepWidthState.preview.end(pinchID), final != stepWidthState.size {
+            stepWidthState.size = final
+        } else {
+            // Der Controller kann der Breite bei einer abgelösten Geste voraus sein.
+            engine.viewportController.setStepWidth(stepWidthState.size)
+        }
     }
 
     /// Berechnet die erwartete neue Breite aus Snapshot + Magnification.
@@ -516,8 +588,11 @@ private struct GlobalPinchZoomModifier: ViewModifier {
         if #available(macOS 14.0, *) {
             content.simultaneousGesture(
                 MagnifyGesture(minimumScaleDelta: 0.01)
+                    .updating($tracking) { _, active, _ in active = true }
                     .onChanged { value in
                         if !pinchActive {
+                            stepWidthState.preview.begin(pinchID)
+                            lastWidth = stepWidthState.size
                             pinchActive        = true
                             pinchSnapshotWidth = stepWidthState.size
                             interactionController.beginPinchZoom(
@@ -528,26 +603,26 @@ private struct GlobalPinchZoomModifier: ViewModifier {
 
                         // Vorschau ohne IC-Aufruf: hat sich ein ganzer Pixel geändert?
                         let quantized = previewWidth(magnification: Double(value.magnification)).rounded()
-                        guard quantized != stepWidthState.size else { return }
+                        guard stepWidthState.preview.owns(pinchID), quantized != lastWidth else { return }
 
-                        // Erst jetzt IC aufrufen — adjustScroll läuft synchron mit dem
-                        // Layout-Commit. Kein Frame pumpt mehr den Scroll-Offset ohne
-                        // gleichzeitigen Width-Commit.
+                        // Der Controller führt den Scrollanker synchron mit der Vorschau.
                         let committed = interactionController.updatePinchZoom(
                             magnification: CGFloat(value.magnification),
                             anchorX: anchorX)
-                        stepWidthState.size = committed.rounded()
+                        show(committed.rounded())
                     }
-                    .onEnded { _ in
-                        interactionController.endPinchZoom()
-                        pinchActive = false
-                    }
+                    .onEnded { _ in finish() }
             )
+            .onChange(of: tracking) { if !$0 { finish() } }
+            .onDisappear { finish() }
         } else {
             content.simultaneousGesture(
                 MagnificationGesture(minimumScaleDelta: 0.01)
+                    .updating($tracking) { _, active, _ in active = true }
                     .onChanged { value in
                         if !pinchActive {
+                            stepWidthState.preview.begin(pinchID)
+                            lastWidth = stepWidthState.size
                             pinchActive        = true
                             pinchSnapshotWidth = stepWidthState.size
                             interactionController.beginPinchZoom(
@@ -556,18 +631,17 @@ private struct GlobalPinchZoomModifier: ViewModifier {
                         let anchorX  = max(0, (viewWidth - stepAreaOffsetX) / 2)
 
                         let quantized = previewWidth(magnification: Double(value)).rounded()
-                        guard quantized != stepWidthState.size else { return }
+                        guard stepWidthState.preview.owns(pinchID), quantized != lastWidth else { return }
 
                         let committed = interactionController.updatePinchZoom(
                             magnification: CGFloat(value),
                             anchorX: anchorX)
-                        stepWidthState.size = committed.rounded()
+                        show(committed.rounded())
                     }
-                    .onEnded { _ in
-                        interactionController.endPinchZoom()
-                        pinchActive = false
-                    }
+                    .onEnded { _ in finish() }
             )
+            .onChange(of: tracking) { if !$0 { finish() } }
+            .onDisappear { finish() }
         }
     }
 }
@@ -624,5 +698,14 @@ struct TitlebarOverlapReader: NSViewRepresentable {
         }
 
         deinit { observers.forEach(NotificationCenter.default.removeObserver) }
+    }
+}
+
+/// Nur dieses Blatt muss die fertige Breite an den Controller melden.
+private struct StepWidthSync: View {
+    @ObservedObject var width: StepWidthState
+    let viewport: ViewportController
+    var body: some View {
+        Color.clear.onValueChange(of: width.size, initial: true) { viewport.setStepWidth($0) }
     }
 }

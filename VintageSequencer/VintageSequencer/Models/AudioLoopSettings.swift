@@ -58,8 +58,30 @@ struct GateSettings: Codable, Equatable, Sendable {
     }
 }
 
+/// Ein Materialzyklus. Der Anker ist nur modulo Zyklus relevant.
+struct LoopMeter: Codable, Equatable, Sendable {
+    var beats: Int
+    var unit: Int
+    var repeats = 1
+    var origin = 0
+    /// Im Längenmenü vorgegeben (true) statt aus einer spontanen Aufnahme übernommen (v1.20.479): nur eine Vorgabe
+    /// bleibt stehen, wenn die Spur wieder leer wird. Ältere Fassungen ignorieren das Feld.
+    var preset: Bool? = nil
+
+    var valid: Bool {
+        (1...2400).contains(beats) && TimeSignature.denominators.contains(unit)
+            && (1...16).contains(repeats) && beats * repeats <= 2400
+            && origin >= 0 && origin < pulses
+    }
+    var pulses: Int { beats * repeats * (96 / unit) }
+    var quarters: Double { Double(pulses) / 24 }
+    var label: String { "\(beats)/\(unit)" + (repeats > 1 ? " ×\(repeats)" : "") }
+}
+
 struct AudioLoopSettings: Codable, Equatable, Sendable {
-    /// Loop-Länge in Takten (4/4). Nur änderbar, solange der Loop leer ist.
+    /// Ohne Vorgabe gilt die Taktzahl. Mit Vorgabe umfasst ein Speicherzyklus die ganze Phrase.
+    var meter: LoopMeter?
+    var resetAtBar: Bool?
     var bars:            Int = 4
     /// Erster Eingangskanal des Audiogeräts (0-basiert).
     var inputChannel:    Int = 0
@@ -88,6 +110,9 @@ struct AudioLoopSettings: Codable, Equatable, Sendable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        meter = try c.decodeIfPresent(LoopMeter.self, forKey: .meter)
+        if meter?.valid == false { meter = nil }
+        resetAtBar = try c.decodeIfPresent(Bool.self, forKey: .resetAtBar)
         bars            = try c.decodeIfPresent(Int.self, forKey: .bars) ?? 4
         inputChannel    = try c.decodeIfPresent(Int.self, forKey: .inputChannel) ?? 0
         stereo          = try c.decodeIfPresent(Bool.self, forKey: .stereo) ?? false
@@ -101,6 +126,8 @@ struct AudioLoopSettings: Codable, Equatable, Sendable {
     mutating func clamp() {
         // Geladene Dateien bringen jede Taktzahl 1…16 mit (v1.20.33/34); das Menü bietet barOptions.
         if !AudioLoopStorage.barRange.contains(bars) { bars = 4 }
+        if meter?.valid == false { meter = nil }
+        if meter != nil { bars = 1; trim = nil }
         inputChannel    = max(0, min(63, inputChannel))
         latencyOffsetMs = min(max(latencyOffsetMs, Self.latencyRange.lowerBound), Self.latencyRange.upperBound)
         gate.clamp()

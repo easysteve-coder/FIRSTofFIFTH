@@ -20,6 +20,7 @@ struct AudioLoopFile: Codable, Equatable {
     var audio:       Data
     /// Skalierung vor der Quantisierung (1 = keine). Optional seit v1.15.1.
     var scale:       Float?
+    var meter: LoopMeter?
 }
 
 enum AudioLoopCodec {
@@ -30,7 +31,7 @@ enum AudioLoopCodec {
 
     /// Kodiert das Material (Main). nil bei Fehlern.
     static func encode(_ s: AudioLoopStorage, channel: UUID) -> AudioLoopFile? {
-        guard let format = AVAudioFormat(standardFormatWithSampleRate: s.sampleRate, channels: 2),
+        guard !s.pending, let format = AVAudioFormat(standardFormatWithSampleRate: s.sampleRate, channels: 2),
               let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(s.frames)),
               let ch = buffer.floatChannelData else { return nil }
         buffer.frameLength = AVAudioFrameCount(s.frames)
@@ -67,7 +68,7 @@ enum AudioLoopCodec {
             let data = try Data(contentsOf: url)
             return AudioLoopFile(channel: channel, bars: s.bars, barFrames: s.barFrames,
                                  sampleRate: s.sampleRate, recordedBPM: s.recordedBPM, audio: data,
-                                 scale: scale == 1 ? nil : scale)
+                                 scale: scale == 1 ? nil : scale, meter: s.meter)
         } catch {
             return nil
         }
@@ -102,7 +103,7 @@ enum AudioLoopCodec {
         s.right.read(into: ch[1], from: 0, count: s.frames)
         let barFrames = Int((Double(s.barFrames) * sr / s.sampleRate).rounded())
         guard let dst = convert(src, to: sr), let out = dst.floatChannelData,
-              let st = AudioLoopStorage(bars: s.bars, sampleRate: sr, bpm: s.recordedBPM, barFrames: barFrames)
+              let st = AudioLoopStorage(bars: s.bars, sampleRate: sr, bpm: s.recordedBPM, barFrames: barFrames, meter: s.meter)
         else { return nil }
         let n = min(Int(dst.frameLength), st.frames)
         st.left.write(from: out[0], at: 0, count: n)
@@ -154,7 +155,7 @@ enum AudioLoopCodec {
             let ratio = sr / srcFormat.sampleRate   // tatsächliche Rate der Datei
             let barFrames = Int((Double(f.barFrames) * ratio).rounded())
             guard let st = AudioLoopStorage(bars: f.bars, sampleRate: sr, bpm: f.recordedBPM,
-                                            barFrames: barFrames) else { return nil }
+                                            barFrames: barFrames, meter: f.meter) else { return nil }
             var buffer = src
             if abs(ratio - 1) > 1e-9 || srcFormat.channelCount != 2 {
                 guard let dst = convert(src, to: sr) else { return nil }

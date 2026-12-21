@@ -118,6 +118,11 @@ enum MixerChrome {
     static let purple = Color(red: 0.57, green: 0.31, blue: 0.75)   // Instrument
     static let blue   = Color(red: 0.25, green: 0.43, blue: 0.72)   // Insert
     static let teal   = Color(red: 0.20, green: 0.62, blue: 0.62)   // Aux-Eingang (v1.19.0)
+    static let orange = Color(red: 0.88, green: 0.48, blue: 0.14)   // Aux-Eingang ab v1.20.158
+    static let red    = Color(red: 0.74, green: 0.20, blue: 0.18)   // Bus-Eingang und Sends (v1.20.158)
+    static let yellow = Color(red: 0.95, green: 0.78, blue: 0.22)   // Pre-Fader-Send (v1.20.159)
+    /// Eingefroren (v1.20.150): Instrument und Effekte des Kanals in Eisblau, weiße Schrift lesbar.
+    static let ice    = Color(red: 0.33, green: 0.66, blue: 0.90)
     static let labelSize: CGFloat = 10
 }
 
@@ -135,6 +140,9 @@ enum MixerChrome {
     private var pending: Task<Void, Never>?
     private var escapeMonitor: Any?
     private var write: ((Double) -> Void)?
+    /// Abbruch (Esc, Doppelklick, Verschwinden): im selben Ereignis gemeldet, z. B. Ende eines Automationsgriffs (R21-08).
+    /// true: der Abbruch gehörte einem Automationsgriff, der Anfangswert wird nicht zurückgeschrieben (R22-03).
+    var onCancel: (() -> Bool)?
     private var lastWritten: Double?
     var isActive: Bool { initial != nil }
 
@@ -173,9 +181,10 @@ enum MixerChrome {
         pending?.cancel(); pending = nil; flush(); clear()
     }
     func cancel() {
+        let automated = onCancel?() ?? false
         guard let initial else { return }
         pending?.cancel(); pending = nil
-        if lastWritten != initial { write?(initial) }
+        if lastWritten != initial, !automated { write?(initial) }
         clear(); cancelledUntilRelease = true
     }
     private func clear() {
@@ -213,7 +222,58 @@ struct MixerSlotChoice: Identifiable {
     let id: String
     let title: String
     let selected: Bool
+    var effectCategory: EffectCategory? = nil
+    var manufacturer = ""
+    /// Plug-in-Kennung für die eigene Kategorie (v1.20.475); nur bei Effekten.
+    var componentKey: String? = nil
     let action: () -> Void
+
+    // Erst beim Öffnen gruppieren. Platzbefehle und Instrumente bleiben auf der ersten Ebene.
+    static func menu(_ choices: [Self], _ s: Str) -> NSMenu {
+        func item(_ c: Self) -> NSMenuItem {
+            ClosureMenuItem(title: c.title, checked: c.selected, handler: c.action)
+        }
+        func branch(_ title: String, _ items: [NSMenuItem]) -> NSMenuItem {
+            let entry = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            entry.submenu = .of(items)
+            entry.state = items.contains { $0.state == .on } ? .on : .off
+            return entry
+        }
+        let groups = Dictionary(grouping: choices, by: \.effectCategory)
+        var items = (groups[nil] ?? []).map(item)
+        for category in EffectCategory.allCases {
+            guard let effects = groups[category] else { continue }
+            let makers = Dictionary(grouping: effects, by: \.manufacturer)
+            items.append(branch(s.effectCategory(category), makers.keys.sorted().map { maker in
+                branch(maker, (makers[maker] ?? []).map(item))
+            }))
+        }
+        // Eigene Zuordnung (v1.20.475): Hersteller ▸ Plug-in ▸ Kategorie, wie die Plug-in-Verwaltung in Logic.
+        let assignable = choices.filter { $0.componentKey != nil && $0.effectCategory != nil }
+        if !assignable.isEmpty {
+            let makers = Dictionary(grouping: assignable, by: \.manufacturer)
+            items.append(.separator())
+            items.append(branch(s.effectCategoryAssign, makers.keys.sorted().map { maker in
+                branch(maker, (makers[maker] ?? []).map { c in
+                    let key = c.componentKey!
+                    let own = EffectCategory.override(for: key)
+                    var entries: [NSMenuItem] = EffectCategory.allCases.map { cat in
+                        ClosureMenuItem(title: s.effectCategory(cat), checked: c.effectCategory == cat) {
+                            EffectCategory.setOverride(cat, for: key)
+                        }
+                    }
+                    entries.append(.separator())
+                    entries.append(ClosureMenuItem(title: s.effectCategoryAutomatic, checked: own == nil) {
+                        EffectCategory.setOverride(nil, for: key)
+                    })
+                    let entry = NSMenuItem(title: c.title, action: nil, keyEquivalent: "")
+                    entry.submenu = .of(entries)
+                    return entry
+                })
+            }))
+        }
+        return .of(items.isEmpty ? [.note(s.mixerNoAudioUnits)] : items)
+    }
 }
 
 /// Ein Platz im Kanalzug. In Ruhe steht der Name; unter dem Mauszeiger teilt er sich in
@@ -235,9 +295,12 @@ struct MixerSlotRow: View {
     var height: CGFloat = MixerSlotRow.height
     /// Ziehbarer Platz (Effekte, v1.20.107): Nutzlast beim Ziehen; nil = nicht ziehbar.
     var dragPayload: (() -> String?)? = nil
+    /// Ablageziel (v1.20.159): Nutzlast und ⌥ (Kopieren); nil = kein Ziel.
+    var drop: ((String, Bool) -> Void)? = nil
 
     @State private var hoveredPart: Part?
     @State private var isHovered = false
+    @State private var dropTargeted = false
 
     var body: some View {
         ZStack {
@@ -251,8 +314,7 @@ struct MixerSlotRow: View {
                     .disabled(!canOpen)
                     .accessibilityLabel(s.mixerOpenEditorHelp(title))
                 MenuKey(menu: {
-                    .of(choices.isEmpty ? [.note(s.mixerNoAudioUnits)]
-                        : choices.map { c in ClosureMenuItem(title: c.title, checked: c.selected, handler: c.action) })
+                    MixerSlotChoice.menu(choices, s)
                 }) {
                     part("chevron.up.chevron.down", .choice, width: 20)
                 }
@@ -285,13 +347,15 @@ struct MixerSlotRow: View {
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: 3))
+        .overlay(RoundedRectangle(cornerRadius: 3).stroke(Color.white.opacity(dropTargeted ? 0.8 : 0), lineWidth: 1.5)
+                    .allowsHitTesting(false))
         // Eine AppKit-Verfolgung für den ganzen Platz (v1.20.74): verschachtelte `onHover`/`.help`
         // bauten ihre Verfolgungsbereiche beim Umschalten neu auf und ließen den Platz flackern.
         .overlay(HoverTracker(edge: 20, tips: [
             isOn ? s.mixerSlotOffHelp : s.mixerSlotOnHelp, s.mixerOpenEditorHelp(title), s.mixerChooseHelp,
         ], dragPayload: dragPayload, dragTitle: title, click: dragPayload == nil ? nil : { zone in
             if zone == 0, canToggle { toggle() } else if zone == 1, canOpen { open() }
-        }) { zone in
+        }, drop: drop, dropTargeted: drop == nil ? nil : { on in if dropTargeted != on { dropTargeted = on } }) { zone in
             let part: Part? = zone.map { [.power, .editor, .choice][$0] }
             if part != hoveredPart { hoveredPart = part }
             if (part != nil) != isHovered { isHovered = part != nil }
@@ -323,15 +387,30 @@ struct HoverTracker: NSViewRepresentable {
     var dragPayload: (() -> String?)? = nil
     var dragTitle: String = ""
     var click: ((Int) -> Void)? = nil
+    /// Ablageziel in AppKit (v1.20.159, Stephan: Plug-ins ziehen geht auf dem iMac nicht, auch nicht
+    /// im selben Kanal). Unter macOS 12 kam das Ablegen beim SwiftUI-`onDrop` unter dieser Ansicht nie
+    /// an: Quelle und Ziel sind jetzt beide AppKit. Nutzlast nur mit Präfix `fofx|`.
+    var drop: ((String, Bool) -> Void)? = nil
+    var dropTargeted: ((Bool) -> Void)? = nil
     let changed: (Int?) -> Void
 
     final class View: NSView, NSDraggingSource {
+        /// Läuft ein Ziehen aus einem Platz: dann nehmen alle Plätze Treffer an (auch leere, deren
+        /// `hitTest` sonst durchlässt), damit AppKit sie als Ablageziel findet.
+        static var effectDragActive = false
         var edge: CGFloat = 20
         var tips: [String] = []
         var changed: ((Int?) -> Void)?
         var dragPayload: (() -> String?)?
         var dragTitle = ""
         var click: ((Int) -> Void)?
+        var drop: ((String, Bool) -> Void)? {
+            didSet {
+                guard (drop == nil) != (oldValue == nil) else { return }
+                if drop != nil { registerForDraggedTypes([.string]) } else { unregisterDraggedTypes() }
+            }
+        }
+        var dropTargeted: ((Bool) -> Void)?
         private var zone: Int?
         private var area: NSTrackingArea?
         private var downAt: NSPoint?
@@ -340,6 +419,9 @@ struct HoverTracker: NSViewRepresentable {
         private func zone(at x: CGFloat) -> Int { x < edge ? 0 : (x > bounds.width - edge ? 2 : 1) }
 
         override func hitTest(_ point: NSPoint) -> NSView? {
+            if Self.effectDragActive, drop != nil, let sv = superview {
+                return bounds.contains(convert(point, from: sv)) ? self : nil
+            }
             guard dragPayload != nil, click != nil, let sv = superview else { return nil }
             let p = convert(point, from: sv)
             guard bounds.contains(p), zone(at: p.x) != 2 else { return nil }
@@ -356,7 +438,41 @@ struct HoverTracker: NSViewRepresentable {
             dragging = true
             let item = NSDraggingItem(pasteboardWriter: payload as NSString)
             item.setDraggingFrame(bounds, contents: dragImage())
+            Self.effectDragActive = true
             beginDraggingSession(with: [item], event: event, source: self)
+        }
+        func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
+            Self.effectDragActive = false
+        }
+
+        // MARK: Ablegen (v1.20.159)
+
+        private func payload(_ info: NSDraggingInfo) -> String? {
+            guard let s = info.draggingPasteboard.string(forType: .string), s.hasPrefix("fofx|") else { return nil }
+            return s
+        }
+        private func operation(_ info: NSDraggingInfo) -> NSDragOperation {
+            guard drop != nil, payload(info) != nil else { return [] }
+            let mask = info.draggingSourceOperationMask
+            // ⌥ = Kopieren (AppKit schränkt die Maske dann auf Kopieren ein).
+            if NSEvent.modifierFlags.contains(.option), mask.contains(.copy) { return .copy }
+            return mask.contains(.move) ? .move : (mask.contains(.copy) ? .copy : [])
+        }
+        override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+            let op = operation(sender); dropTargeted?(op != []); return op
+        }
+        override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { operation(sender) }
+        override func draggingExited(_ sender: NSDraggingInfo?) { dropTargeted?(false) }
+        override func draggingEnded(_ sender: NSDraggingInfo) { dropTargeted?(false) }
+        override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool { operation(sender) != [] }
+        override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+            dropTargeted?(false)
+            guard let drop, let s = payload(sender) else { return false }
+            let op = operation(sender)
+            guard op != [] else { return false }
+            let copy = op == .copy
+            DispatchQueue.main.async { drop(s, copy) }      // nach dem Ende der Ziehsitzung umbauen
+            return true
         }
         override func mouseUp(with event: NSEvent) {
             defer { downAt = nil; dragging = false }
@@ -407,6 +523,7 @@ struct HoverTracker: NSViewRepresentable {
     func updateNSView(_ v: View, context: Context) {
         v.edge = edge; v.tips = tips; v.changed = changed
         v.dragPayload = dragPayload; v.dragTitle = dragTitle; v.click = click
+        v.drop = drop; v.dropTargeted = dropTargeted
     }
 }
 
@@ -418,10 +535,19 @@ struct MixerPanKnob: View {
     let setPan: (Double) -> Void
     var diameter: CGFloat = 32
     let s: Str
+    /// Angefasst/losgelassen (v1.20.243, Automation des Panoramas); je Griff genau ein Anfang und ein Ende (R20-08).
+    var onTouch: ((Bool) -> Bool)? = nil
+    /// Angezeigter Wert während der Automation (nil: `pan`); Ziehen beginnt hier, relative Eingaben am eigenen Wert.
+    var automated: Double? = nil
     @StateObject private var drag = ControlDragSession()
+    @State private var touchActive = false
+
+    /// Der Griff gehört der Automation (die Engine hat ihn angenommen): Esc schreibt dann keinen Anfangswert zurück.
+    @State private var touchAccepted = false
+    private func endTouch() { if touchActive { touchActive = false; _ = onTouch?(false) } }
 
     var body: some View {
-        let shown = drag.displayed ?? pan
+        let shown = drag.displayed ?? automated ?? pan
         ZStack {
             Circle().fill(Color.black.opacity(0.34))
             Circle().stroke(Color.black.opacity(0.8), style: StrokeStyle(lineWidth: 3, dash: [1, 2]))
@@ -446,20 +572,23 @@ struct MixerPanKnob: View {
         .gesture(
             DragGesture(minimumDistance: 1)
                 .onChanged { event in
-                    drag.begin(pan, write: setPan)
+                    drag.onCancel = { let was = touchActive && touchAccepted; endTouch(); return was }
+                    drag.begin(automated ?? pan, write: setPan)
+                    if drag.isActive, !touchActive { touchActive = true; touchAccepted = onTouch?(true) ?? false }
+                    if !drag.isActive { endTouch(); return }
                     let t = drag.translated(Double(event.translation.height), fine: NSEvent.modifierFlags.contains(.option))
                     drag.change(PanDisplay.dragged(startPan: drag.initial ?? pan, translationY: t))
                 }
-                .onEnded { _ in drag.finish() }
+                .onEnded { _ in drag.finish(); endTouch() }
         )
-        .onDisappear { drag.cancel(); drag.finish() }
-        .simultaneousGesture(TapGesture(count: 2).onEnded { drag.cancel(); drag.finish(); setPan(0) })
+        .onDisappear { drag.cancel(); drag.finish(); endTouch() }
+        .simultaneousGesture(TapGesture(count: 2).onEnded { endTouch(); drag.cancel(); drag.finish(); setPan(0) })
         .modifier(ControlScrollAction { delta, fine in
             setPan(min(1, max(-1, pan + (delta > 0 ? 0.05 : -0.05) * (fine ? 0.1 : 1))))
         })
         .help(s.mixerPanHelp)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Pan")
+        .accessibilityLabel(s.automationPan)
         .accessibilityValue(PanDisplay.label(shown))
         .accessibilityAdjustableAction { direction in
             switch direction {
@@ -467,6 +596,88 @@ struct MixerPanKnob: View {
             case .decrement: setPan(max(pan - 0.05, -1))
             @unknown default: break
             }
+        }
+    }
+}
+
+// MARK: - Sendpegel (v1.20.158)
+
+/// Kleiner Regler für den Pegel eines Sends: senkrecht ziehen (⌥ = fein), Doppelklick 0 dB,
+/// Scrollrad. Skala wie der Fader, höchstens 0 dB.
+struct MixerSendKnob: View {
+    let level: Double
+    let enabled: Bool
+    /// Pre-Fader (v1.20.159): Ring in Gelb statt Rot.
+    var pre: Bool = false
+    var diameter: CGFloat = 20
+    let set: (Double) -> Void
+    let help: String
+    /// Automation (v1.20.247): Griffe melden (je Griff genau ein Anfang und ein Ende), angezeigter Pegel der Stufe.
+    var onTouch: ((Bool) -> Bool)? = nil
+    var automated: Double? = nil
+    /// Name für VoiceOver, z. B. „Send Bus 1“ (R23-07).
+    var name: String = "Send"
+    @StateObject private var drag = ControlDragSession()
+    @State private var touchActive = false
+    @State private var touchAccepted = false
+    private func endTouch() { if touchActive { touchActive = false; _ = onTouch?(false) } }
+    /// Tasten/VoiceOver verstellen den Handwert in kleinen Schritten (wie das Scrollrad).
+    private func nudge(_ up: Bool, fine: Bool = false) {
+        guard enabled else { return }
+        set(Self.gain(min(Self.top, max(0, Self.position(level) + (up ? 0.03 : -0.03) * (fine ? 0.1 : 1)))))
+    }
+
+    private static let top = FaderLaw.position(forGain: Double(InstrumentRack.maxSendLevel))
+    private static func position(_ gain: Double) -> Double { min(top, FaderLaw.position(forGain: gain)) }
+    private static func gain(_ position: Double) -> Double {
+        position <= 0 ? 0 : min(Double(InstrumentRack.maxSendLevel), FaderLaw.gain(forPosition: position))
+    }
+
+    var body: some View {
+        let shown = drag.displayed ?? Self.position(automated ?? level)
+        let angle = -135 + 270 * (Self.top > 0 ? shown / Self.top : 0)
+        ZStack {
+            Circle().fill(LinearGradient(colors: [Color(white: 0.36), Color(white: 0.06)],
+                                         startPoint: .topLeading, endPoint: .bottomTrailing))
+                .shadow(color: .black.opacity(0.6), radius: 1, y: 1)
+            Circle().trim(from: 0, to: 0.75 * (Self.top > 0 ? shown / Self.top : 0))
+                .stroke(enabled ? (pre ? MixerChrome.yellow : MixerChrome.red).opacity(0.95) : Color.clear, lineWidth: 2)
+                .rotationEffect(.degrees(135)).padding(1)
+            Capsule().fill(Color.white.opacity(enabled ? 0.8 : 0.3))
+                .frame(width: 1.5, height: diameter * 0.3)
+                .offset(y: -diameter * 0.2)
+                .rotationEffect(.degrees(angle))
+        }
+        .frame(width: diameter, height: diameter)
+        .contentShape(Circle())
+        .opacity(enabled ? 1 : 0.45)
+        .gesture(
+            DragGesture(minimumDistance: 1)
+                .onChanged { event in
+                    guard enabled else { return }
+                    drag.onCancel = { let was = touchActive && touchAccepted; endTouch(); return was }
+                    drag.begin(Self.position(automated ?? level)) { set(Self.gain($0)) }
+                    if drag.isActive, !touchActive { touchActive = true; touchAccepted = onTouch?(true) ?? false }
+                    if !drag.isActive { endTouch(); return }
+                    let t = drag.translated(Double(event.translation.height), fine: NSEvent.modifierFlags.contains(.option))
+                    drag.change(min(Self.top, max(0, (drag.initial ?? 0) - t / 140)))
+                }
+                .onEnded { _ in drag.finish(); endTouch() }
+        )
+        .onDisappear { drag.cancel(); drag.finish(); endTouch() }
+        .simultaneousGesture(TapGesture(count: 2).onEnded {
+            guard enabled else { return }
+            endTouch(); drag.cancel(); drag.finish(); set(Double(InstrumentRack.maxSendLevel))
+        })
+        .modifier(ControlScrollAction { delta, fine in nudge(delta > 0, fine: fine) })
+        .help(help + " · " + FaderLaw.decibelLabel(forPosition: shown) + " dB" + (pre ? " · Pre" : " · Post"))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(name + (pre ? " · Pre" : " · Post"))
+        // VoiceOver verstellt den eigenen Pegel (R24-06): der wird vorgelesen; läuft eine Kurve, ihr Wert dazu.
+        .accessibilityValue(FaderLaw.decibelLabel(forPosition: Self.position(level)) + " dB"
+            + (automated.map { " · Automation " + FaderLaw.decibelLabel(forPosition: Self.position($0)) + " dB" } ?? ""))
+        .accessibilityAdjustableAction { dir in
+            switch dir { case .increment: nudge(true); case .decrement: nudge(false); @unknown default: break }
         }
     }
 }
@@ -505,12 +716,23 @@ struct MixerFader: View {
     @Binding var value: Double
     let label: String
     let help: String
+    /// Angefasst/losgelassen (v1.20.241, Automation Touch/Latch). Genau ein Anfang und ein Ende je Griff, auch bei
+    /// Esc und Verschwinden (R20-08).
+    var onTouch: ((Bool) -> Bool)? = nil
+    /// Angezeigter Wert während der Automation (nil: `value`). Ziehen beginnt hier; Scrollrad, Tasten und VoiceOver
+    /// verstellen den eigenen Wert `value` (R20-08).
+    var shown: Double? = nil
     @StateObject private var drag = ControlDragSession()
+    @State private var touchActive = false
+
+    /// Der Griff gehört der Automation (die Engine hat ihn angenommen): Esc schreibt dann keinen Anfangswert zurück.
+    @State private var touchAccepted = false
+    private func endTouch() { if touchActive { touchActive = false; _ = onTouch?(false) } }
 
     var body: some View {
         GeometryReader { geometry in
             let travel = max(1, geometry.size.height - Self.capHeight)
-            let clamped = max(0, min(1, drag.displayed ?? value))
+            let clamped = max(0, min(1, drag.displayed ?? shown ?? value))
             ZStack(alignment: .top) {
                 RoundedRectangle(cornerRadius: 1)
                     .fill(Color.black.opacity(0.58))
@@ -522,18 +744,21 @@ struct MixerFader: View {
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { event in
-                        drag.begin(value, write: { value = $0 })
+                        drag.onCancel = { let was = touchActive && touchAccepted; endTouch(); return was }
+                        drag.begin(shown ?? value, write: { value = $0 })
+                        if drag.isActive, !touchActive { touchActive = true; touchAccepted = onTouch?(true) ?? false }
+                        if !drag.isActive { endTouch(); return }          // Esc: Griff zu Ende
                         let t = drag.translated(Double(event.translation.height), fine: NSEvent.modifierFlags.contains(.option))
                         drag.change(FaderMath.dragged(startValue: drag.initial ?? value, translationY: t, travel: Double(travel)))
                     }
-                    .onEnded { _ in drag.finish() }
+                    .onEnded { _ in drag.finish(); endTouch() }
             )
         }
-        .simultaneousGesture(TapGesture(count: 2).onEnded { drag.cancel(); drag.finish(); value = FaderLaw.unityPosition })
+        .simultaneousGesture(TapGesture(count: 2).onEnded { endTouch(); drag.cancel(); drag.finish(); value = FaderLaw.unityPosition })
         .modifier(ControlScrollAction { delta, fine in
             value = min(1, max(0, value + (delta > 0 ? 0.01 : -0.01) * (fine ? 0.1 : 1)))
         })
-        .onDisappear { drag.cancel(); drag.finish() }
+        .onDisappear { drag.cancel(); drag.finish(); endTouch() }     // Griff endet auch beim Schließen (R19-01)
         .focusable()
         .onMoveCommand { direction in
             switch direction {
@@ -545,7 +770,7 @@ struct MixerFader: View {
         .help(help)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(label)
-        .accessibilityValue("\(FaderLaw.decibelLabel(forPosition: drag.displayed ?? value)) dB")
+        .accessibilityValue("\(FaderLaw.decibelLabel(forPosition: drag.displayed ?? shown ?? value)) dB")
         .accessibilityAdjustableAction { direction in
             switch direction {
             case .increment: value = FaderMath.stepped(value, up: true)
@@ -683,5 +908,54 @@ struct RenameEntryField: View {
         let value = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         if save, !value.isEmpty, value != initial { commit(value) }
         end()
+    }
+}
+
+
+/// Kanalfader mit Automation (v1.20.241): zeigt während der Wiedergabe den Wert der Automationsstufe und meldet
+/// Anfassen/Loslassen. Eigenes Blatt: nur dieser Fader beobachtet seine Anzeige.
+struct AutomatedMixerFader: View {
+    @ObservedObject var display: InstrumentRack.FaderDisplay
+    let level: Binding<Double>
+    let label: String
+    let help: String
+    let onTouch: (Bool) -> Bool
+
+    var body: some View {
+        MixerFader(value: level, label: label, help: help, onTouch: onTouch,
+                   shown: display.gain.map { FaderLaw.position(forGain: Double($0)) })
+    }
+}
+
+/// Send-Regler mit Automation (v1.20.247): zeigt während der Wiedergabe den Pegel der Send-Stufe, meldet Griffe.
+struct AutomatedSendKnob: View {
+    @ObservedObject var display: InstrumentRack.FaderDisplay
+    let bus: UUID?
+    let level: Double
+    let enabled: Bool
+    var pre: Bool = false
+    var diameter: CGFloat = 20
+    let set: (Double) -> Void
+    let help: String
+    var name: String = "Send"
+    let onTouch: (Bool) -> Bool
+
+    var body: some View {
+        MixerSendKnob(level: level, enabled: enabled, pre: pre, diameter: diameter, set: set, help: help,
+                      onTouch: onTouch, automated: bus.flatMap { display.sends[$0] }.map(Double.init), name: name)
+    }
+}
+
+/// Panoramaknopf mit Automation (v1.20.243): zeigt während der Wiedergabe den Wert der Stufe, meldet Griffe.
+struct AutomatedPanKnob: View {
+    @ObservedObject var display: InstrumentRack.FaderDisplay
+    let pan: Double
+    let setPan: (Double) -> Void
+    var diameter: CGFloat = 32
+    let s: Str
+    let onTouch: (Bool) -> Bool
+
+    var body: some View {
+        MixerPanKnob(pan: pan, setPan: setPan, diameter: diameter, s: s, onTouch: onTouch, automated: display.pan.map(Double.init))
     }
 }

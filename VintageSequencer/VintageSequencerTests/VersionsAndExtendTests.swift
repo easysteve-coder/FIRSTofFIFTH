@@ -139,6 +139,52 @@ private func tempVersions(limit: Int = 100) -> ProjectVersions {
         #expect(ProjectVersions(folder: store.folder).versions.map(\.title) == ["3"])
     }
 
+    /// Architektur 12/2026 D7: ein gescheiterter Auftrag an der Grenze verliert keinen bestätigten Stand; die Liste auf
+    /// Main ist danach gleich der auf der Platte.
+    @Test func failedAddKeepsTheConfirmedList() async throws {
+        let store = tempVersions(limit: 2)
+        defer { try? FileManager.default.removeItem(at: store.folder) }
+        var results: [Bool] = []
+        store.add(Data("eins".utf8), title: "1", project: "P", path: nil) { results.append($0) }
+        store.add(Data("zwei".utf8), title: "2", project: "P", path: nil) { results.append($0) }
+        await wait { results.count == 2 }
+        // Liste nicht mehr schreibbar: index.json durch einen Ordner ersetzen.
+        let index = store.folder.appendingPathComponent("index.json")
+        try FileManager.default.removeItem(at: index)
+        try FileManager.default.createDirectory(at: index, withIntermediateDirectories: false)
+        store.add(Data("drei".utf8), title: "3", project: "P", path: nil) { results.append($0) }
+        await wait { results.count == 3 }
+        #expect(results == [true, true, false])
+        #expect(store.versions.map(\.title) == ["2", "1"], "verdrängter Stand bleibt gelistet")
+        let files = try FileManager.default.contentsOfDirectory(atPath: store.folder.path).filter { $0.hasSuffix(".fof") }
+        #expect(files.count == 2, "neue Datei entfernt, alte erhalten")
+    }
+
+    /// Codex 106-3: Fehler bei intakter alter Liste (Ordner schreibgeschützt). Add und Remove scheitern ohne Spuren;
+    /// Anzeige, Liste auf der Platte und Neuöffnung stimmen in IDs überein.
+    @Test func readOnlyFolderKeepsListAndDisplayEqual() async throws {
+        let store = tempVersions(limit: 3)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: store.folder.path)
+            try? FileManager.default.removeItem(at: store.folder)
+        }
+        var results: [Bool] = []
+        store.add(Data("eins".utf8), title: "1", project: "P", path: nil) { results.append($0) }
+        store.add(Data("zwei".utf8), title: "2", project: "P", path: nil) { results.append($0) }
+        await wait { results.count == 2 }
+        let ids = store.versions.map(\.id)
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: store.folder.path)
+        store.add(Data("drei".utf8), title: "3", project: "P", path: nil) { results.append($0) }
+        store.remove(store.versions[0])
+        #expect(store.versions.map(\.id) == [ids[1]], "Löschen sofort aus der Anzeige")
+        await wait { results.count == 3 }
+        store._drain()
+        await wait { store.versions.count == 2 }
+        #expect(results == [true, true, false])
+        #expect(store.versions.map(\.id) == ids, "gescheitertes Löschen stellt den Stand wieder her")
+        #expect(ProjectVersions(folder: store.folder).versions.map(\.id) == ids, "Platte gleich Anzeige")
+    }
+
     @Test func restoreBringsTheWholeStateBackAndKeepsAWayBack() async throws {
         let engine = SequencerEngine()
         engine.projectVersions = tempVersions()

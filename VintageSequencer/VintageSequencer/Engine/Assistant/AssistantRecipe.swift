@@ -27,7 +27,24 @@ struct AssistantContext: Equatable, Sendable {
         var effects: [String] = []
         /// Kennung des geladenen Instruments (gleiches Plug-in: Klang ohne Neuladen).
         var componentKey: String? = nil
+        /// Sends des Kanals (v1.20.160).
+        var sends: [Send] = []
     }
+    /// Send eines Kanals, wie die KI ihn sieht: Busname, Pegel in dB, Abgriff.
+    struct Send: Equatable, Sendable {
+        let bus: UUID
+        let busName: String
+        let decibels: Double
+        let pre: Bool
+    }
+    /// Bus-Kanal des Projekts (v1.20.160): Ziel von Sends.
+    struct Bus: Equatable, Sendable {
+        let id: UUID
+        let name: String
+        var effects: [String] = []
+    }
+    /// Bus-Kanäle des offenen Projekts; sie bleiben auch in einem neuen Projekt.
+    var busses: [Bus] = []
     /// Ein installiertes AU-Instrument, wie die KI es wählt („Hersteller: Name“).
     struct Installed: Equatable, Sendable {
         let label: String
@@ -64,7 +81,7 @@ struct AssistantContext: Equatable, Sendable {
         guard let keep else { return self }
         var c = self
         c.channels = channels.filter { keep.contains($0.id) }
-        c.freeChannels = max(0, InstrumentRack.maxChannels - 2 * c.channels.count)   // Aux je Kanal eingerechnet
+        c.freeChannels = max(0, InstrumentRack.maxChannels - 2 * c.channels.count - c.busses.count)   // Aux je Kanal, Busse bleiben
         return c
     }
     /// Offenes Dokument (`documentEpoch`, R26-06): ein Vorschlag gilt nur für das Projekt seiner Anfrage.
@@ -98,7 +115,9 @@ struct AssistantContext: Equatable, Sendable {
         let ch = channels.map { c in
             "\(c.id.uuidString):\(c.name):\(c.plugin ?? "-"):\(c.drumKit):\(c.componentKey ?? "-"):"
                 + c.parameters.map { "\($0.address)=\($0.name)" }.joined(separator: ",")
-        }.joined(separator: ";") + "|free \(freeChannels)|doc \(document)"
+                + ":" + c.sends.map(\.bus.uuidString).joined(separator: ",")
+        }.joined(separator: ";") + "|busses " + busses.map { "\($0.id.uuidString):\($0.name)" }.joined(separator: ";")
+            + "|free \(freeChannels)|doc \(document)"
         var content = ""
         if case .extendPattern(let i) = target { content = "|content " + (patternDigests.indices.contains(i) ? patternDigests[i] : "-") }
         return ch + "|" + defaultMeter(for: target).label + (defaultMeter(for: target).grouping.map(TimeSignature.groupingText) ?? "") + content
@@ -154,6 +173,8 @@ struct CompiledRecipe {
     var removeTracks: [String] = []
     /// Von FoF selbst behobene Zählfehler (v1.20.83), in der Vorschau genannt.
     var corrections: [RecipeCorrection] = []
+    /// Busse und Sends (v1.20.160).
+    var routing = AssistantRouting()
 }
 
 enum RecipeCompiler {
@@ -201,7 +222,7 @@ enum RecipeCompiler {
     // MARK: Lesen
 
     /// Sammelt Fehler mit Pfad, statt beim ersten abzubrechen.
-    private final class Reader {
+    final class Reader {
         var problems: [String] = []
         var corrections: [RecipeCorrection] = []
         func fail(_ path: String, _ text: String) { problems.append("\(path): \(text)") }
@@ -278,7 +299,7 @@ enum RecipeCompiler {
         let r = Reader()
         guard let top = r.object(root, "root") else { return .failure(RecipeProblems(r.problems)) }
         let isProject = target == .newProject
-        r.keys(top, allowed: ["version", "name", "tempo", "swing", "patterns", "song", "instruments", "remove"], "root")
+        r.keys(top, allowed: ["version", "name", "tempo", "swing", "patterns", "song", "instruments", "remove", "busses", "sends"], "root")
         if let v = r.int(top, "version", "root", range: 1...1000), v != version { r.fail("root.version", "write \"version\": \(version)") }
         let name = (r.string(top, "name", "root") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if name.count > 60 { r.fail("root.name", "at most 60 characters") }
@@ -305,6 +326,10 @@ enum RecipeCompiler {
         for plan in plans where plan.isNew {
             outputs.channels.append(.init(id: plan.channelID, name: plan.channel, plugin: plan.plugin.name, drumKit: false))
         }
+        // Busse und Sends (v1.20.160): Busse zählen zum Platz der neuen Kanäle.
+        let newInstruments = plans.filter(\.isNew).count
+        let busPlans = top["busses"].map { busses($0, context: context, room: context.freeChannels - newInstruments, reader: r) } ?? []
+        let sendPlans = top["sends"].map { sends($0, channels: outputs.channels, busses: context.busses, plans: busPlans, reader: r) } ?? []
         // Ein neues oder anderes Instrument: seine Regler kennt FoF erst nach dem Laden. Ein Preset kann
         // den Reglerbaum ändern (R26-04): auch dann keine Bindung im selben Rezept.
         for i in outputs.channels.indices {
@@ -355,7 +380,8 @@ enum RecipeCompiler {
         // Zeilen nach Namen (v1.20.85): gleichnamige Spuren der Patterns sind eine Spur.
         if isProject { Pattern.assignRowsByName(patterns) }
         return .success(CompiledRecipe(name: name, instruments: plans, tempo: tempo, swing: swing, patterns: patterns, song: song,
-                                       removeTracks: removeTracks, corrections: r.corrections))
+                                       removeTracks: removeTracks, corrections: r.corrections,
+                                       routing: AssistantRouting(busses: busPlans, sends: sendPlans)))
     }
 
     static let maxInstruments = 16
@@ -371,7 +397,7 @@ enum RecipeCompiler {
         for (i, rawItem) in list.prefix(maxInstruments).enumerated() {
             let path = "root.instruments[\(i)]"
             guard let o = r.object(rawItem, path) else { continue }
-            r.keys(o, allowed: ["channel", "plugin", "preset", "sound", "parameters", "effects"], path)
+            r.keys(o, allowed: ["channel", "plugin", "preset", "sound", "parameters", "effects", "cardinal"], path)
             let channel = (r.string(o, "channel", path, required: true) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             if channel.isEmpty || channel.count > maxNameLength { r.fail("\(path).channel", "1…\(maxNameLength) characters"); continue }
             guard names.insert(channel).inserted else { r.fail("\(path).channel", "\"\(channel)\" appears twice in \"instruments\""); continue }
@@ -406,6 +432,16 @@ enum RecipeCompiler {
                                                             : "\"\(t)\" is not one of the catalog sounds listed")
                 }
             }
+            if let rawPatch = o["cardinal"] {
+                // Cardinal-Patch (v1.20.161): nur für Cardinal Synth, nicht mit Preset oder Katalogklang.
+                if let chosen, !CardinalCatalog.isCardinalSynth(chosen.ref) {
+                    r.fail("\(path).cardinal", "only with the instrument \"DISTRHO: Cardinal Synth\"")
+                } else if sound.preset != nil || sound.catalogName != nil {
+                    r.fail("\(path).cardinal", "use \"cardinal\" without \"preset\" and \"sound\"")
+                } else {
+                    sound.cardinal = cardinal(rawPatch, path: "\(path).cardinal", reader: r)
+                }
+            }
             if let rawParams = o["parameters"] {
                 if let params = r.object(rawParams, "\(path).parameters") {
                     if params.count > maxSoundParameters { r.fail("\(path).parameters", "at most \(maxSoundParameters) parameters") }
@@ -420,22 +456,8 @@ enum RecipeCompiler {
             }
             var effects: [PluginRef]?
             var effectLabels: [String] = []
-            if let rawFX = o["effects"] {
-                if let list = rawFX as? [Any], list.count <= InstrumentRack.maxEffectsPerChannel {
-                    var refs: [PluginRef] = []
-                    for (fi, item) in list.enumerated() {
-                        let t = ((item as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                        let byLabel = context.installedEffects.filter { $0.label == t }
-                        let byName = context.installedEffects.filter { $0.ref.name == t }
-                        if let fx = byLabel.count == 1 ? byLabel[0] : byName.count == 1 ? byName[0] : nil {
-                            var ref = fx.ref; ref.state = nil; ref.instance = nil
-                            refs.append(ref); effectLabels.append(fx.label)
-                        } else {
-                            r.fail("\(path).effects[\(fi)]", "\"\(t)\" is not one of the installed effects listed")
-                        }
-                    }
-                    effects = refs
-                } else { r.fail("\(path).effects", "expected a list of 0…\(InstrumentRack.maxEffectsPerChannel) installed effects") }
+            if let rawFX = o["effects"], let fx = effectList(rawFX, path: "\(path).effects", context: context, reader: r) {
+                effects = fx.refs; effectLabels = fx.labels
             }
             let existing = context.channels.filter { $0.name == channel }
             if existing.count > 1 { r.fail("\(path).channel", "several instrument channels are called \"\(channel)\"; choose another name"); continue }
@@ -450,6 +472,114 @@ enum RecipeCompiler {
                                                  effects: effects, effectLabels: effectLabels))
         }
         return plans
+    }
+
+    static let maxBusses = 8
+    /// Pegel eines Sends in dB (v1.20.160): −60 dB … 0 dB (`InstrumentRack.maxSendLevel`).
+    static let sendDecibels: ClosedRange<Double> = -60...0
+
+    /// "busses": Bus-Kanäle nach Namen, bestehend oder neu, optional mit Effektkette.
+    private static func busses(_ raw: Any, context: AssistantContext, room: Int, reader r: Reader) -> [AssistantBusPlan] {
+        guard let list = raw as? [Any] else { r.fail("root.busses", "expected a list"); return [] }
+        if list.count > maxBusses { r.fail("root.busses", "at most \(maxBusses) busses") }
+        var plans: [AssistantBusPlan] = []
+        var names = Set<String>(), newCount = 0
+        for (i, rawItem) in list.prefix(maxBusses).enumerated() {
+            let path = "root.busses[\(i)]"
+            guard let o = r.object(rawItem, path) else { continue }
+            r.keys(o, allowed: ["name", "effects"], path)
+            let name = (r.string(o, "name", path, required: true) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if name.isEmpty || name.count > maxNameLength { r.fail("\(path).name", "1…\(maxNameLength) characters"); continue }
+            guard names.insert(name).inserted else { r.fail("\(path).name", "\"\(name)\" appears twice in \"busses\""); continue }
+            if context.channels.contains(where: { $0.name == name }) {
+                r.fail("\(path).name", "\"\(name)\" is an instrument channel; give the bus another name"); continue
+            }
+            var effects: [PluginRef]?, labels: [String] = []
+            if let rawFX = o["effects"] {
+                if let fx = effectList(rawFX, path: "\(path).effects", context: context, reader: r) { effects = fx.refs; labels = fx.labels }
+            }
+            let existing = context.busses.filter { $0.name == name }
+            if existing.count > 1 { r.fail("\(path).name", "several busses are called \"\(name)\"; choose another name"); continue }
+            if existing.isEmpty {
+                newCount += 1
+                if newCount > room { r.fail("\(path).name", "no room for another channel"); continue }
+                if effects == nil { r.fail("\(path).effects", "a new bus needs its effects, e.g. a reverb or a delay from the installed effects"); continue }
+            }
+            plans.append(AssistantBusPlan(channelID: existing.first?.id ?? UUID(), name: name, isNew: existing.isEmpty,
+                                          effects: effects, effectLabels: labels))
+        }
+        return plans
+    }
+
+    /// "sends": Instrumentenkanal → Bus mit Pegel in dB und optional "pre".
+    private static func sends(_ raw: Any, channels: [AssistantContext.Channel], busses: [AssistantContext.Bus],
+                              plans: [AssistantBusPlan], reader r: Reader) -> [AssistantSendPlan] {
+        guard let list = raw as? [Any] else { r.fail("root.sends", "expected a list"); return [] }
+        let limit = InstrumentRack.maxSendsPerChannel * RecipeCompiler.maxInstruments
+        if list.count > limit { r.fail("root.sends", "at most \(limit) sends") }
+        // Ziele: bestehende Busse und die des Rezepts (gleicher Name = derselbe Bus).
+        var targets: [(id: UUID, name: String)] = plans.map { ($0.channelID, $0.name) }
+        for b in busses where !targets.contains(where: { $0.name == b.name }) { targets.append((b.id, b.name)) }
+        var out: [AssistantSendPlan] = []
+        for (i, rawItem) in list.prefix(limit).enumerated() {
+            let path = "root.sends[\(i)]"
+            guard let o = r.object(rawItem, path) else { continue }
+            r.keys(o, allowed: ["from", "to", "level", "pre"], path)
+            let from = (r.string(o, "from", path, required: true) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let to = (r.string(o, "to", path, required: true) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let db = r.number(o, "level", path, range: sendDecibels)
+            var pre = false
+            if let raw = o["pre"] {
+                if RecipeCompiler.isBoolean(raw), let b = raw as? Bool { pre = b } else { r.fail("\(path).pre", "expected true or false") }
+            }
+            let source = channels.filter { $0.name == from }
+            let bus = targets.filter { $0.name == to }
+            if source.count != 1 {
+                r.fail("\(path).from", source.isEmpty ? "\"\(from)\" is not one of the instrument channels listed or created in \"instruments\""
+                                                    : "several instrument channels are called \"\(from)\"")
+            }
+            if bus.count != 1 {
+                r.fail("\(path).to", bus.isEmpty ? "\"\(to)\" is not one of the busses listed or created in \"busses\""
+                                                : "several busses are called \"\(to)\"")
+            }
+            guard source.count == 1, bus.count == 1, let db else { continue }
+            if out.contains(where: { $0.channelID == source[0].id && $0.busID == bus[0].id }) {
+                r.fail(path, "\"\(from)\" already sends to \"\(to)\" in this recipe"); continue
+            }
+            let level = Float(pow(10, db / 20))
+            out.append(AssistantSendPlan(channelID: source[0].id, channel: from, busID: bus[0].id, bus: to,
+                                         level: min(InstrumentRack.maxSendLevel, level), pre: pre))
+        }
+        // Je Kanal höchstens `maxSendsPerChannel` Sends, bestehende auf andere Busse eingerechnet.
+        let routing = AssistantRouting(sends: out)
+        for ch in Set(out.map(\.channelID)) {
+            let existing = (channels.first { $0.id == ch }?.sends ?? []).map { ChannelSend(bus: $0.bus, level: 1) }
+            if routing.sends(for: ch, from: existing) == nil {
+                let name = out.first { $0.channelID == ch }?.channel ?? "?"
+                r.fail("root.sends", "\"\(name)\" would have more than \(InstrumentRack.maxSendsPerChannel) sends (its existing sends count too)")
+            }
+        }
+        return out
+    }
+
+    /// Effektliste (Instrumente und Busse): installierte Effekte, genau wie gelistet.
+    private static func effectList(_ raw: Any, path: String, context: AssistantContext, reader r: Reader) -> (refs: [PluginRef], labels: [String])? {
+        guard let list = raw as? [Any], list.count <= InstrumentRack.maxEffectsPerChannel else {
+            r.fail(path, "expected a list of 0…\(InstrumentRack.maxEffectsPerChannel) installed effects"); return nil
+        }
+        var refs: [PluginRef] = [], labels: [String] = []
+        for (fi, item) in list.enumerated() {
+            let t = ((item as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let byLabel = context.installedEffects.filter { $0.label == t }
+            let byName = context.installedEffects.filter { $0.ref.name == t }
+            if let fx = byLabel.count == 1 ? byLabel[0] : byName.count == 1 ? byName[0] : nil {
+                var ref = fx.ref; ref.state = nil; ref.instance = nil
+                refs.append(ref); labels.append(fx.label)
+            } else {
+                r.fail("\(path)[\(fi)]", "\"\(t)\" is not one of the installed effects listed")
+            }
+        }
+        return (refs, labels)
     }
 
     private static func pattern(_ raw: Any, path: String, slot: Int, target: AssistantTarget, context: AssistantContext, reader r: Reader) -> Pattern? {
@@ -475,8 +605,20 @@ enum RecipeCompiler {
         if !(1...maxTracks).contains(rawTracks.count) { r.fail("\(path).tracks", "write 1…\(maxTracks) tracks") }
         let p = Pattern(name: Pattern.slotNames[max(0, min(Pattern.slotNames.count - 1, slot))], trackCount: 0)
         p.timeSignature = meter
+        var fromGroove = Set<String>()
         for (ti, rawTrack) in rawTracks.prefix(maxTracks).enumerated() {
-            if let t = track(rawTrack, path: "\(path).tracks[\(ti)]", index: ti, meter: meter, context: context, reader: r) { p.tracks.append(t) }
+            let tp = "\(path).tracks[\(ti)]"
+            if let o = rawTrack as? [String: Any], o["type"] as? String == "groove" {
+                let made = grooveTracks(o, path: tp, firstIndex: p.tracks.count, meter: meter, context: context, reader: r)
+                fromGroove.formUnion(made.map(\.name))
+                p.tracks.append(contentsOf: made)
+            } else if let t = track(rawTrack, path: tp, index: ti, meter: meter, context: context, reader: r) { p.tracks.append(t) }
+        }
+        if p.tracks.count > maxTracks { r.fail("\(path).tracks", "\(p.tracks.count) tracks with the groove tracks, at most \(maxTracks)") }
+        // Groove-Spuren tragen feste Namen; eine eigene Spur gleichen Namens im selben Pattern wäre doppelt.
+        var seenNames = Set<String>()
+        for t in p.tracks where !seenNames.insert(t.name).inserted && fromGroove.contains(t.name) {
+            r.fail("\(path).tracks", "two tracks called \"\(t.name)\": the groove makes \(GrooveLibrary.trackOrder.joined(separator: ", ")); leave one out with \"parts\" or rename your own track")
         }
         let sounding = p.tracks.contains { t in
             t.lane.kind == .cc || t.lane.steps.prefix(t.lane.stepCount).contains { $0.isActive }
@@ -493,35 +635,30 @@ enum RecipeCompiler {
         let common: Set<String> = ["name", "type", "output", "midiChannel", "steps", "stepLength", "direction"]
         let isCC = kindText == "cc"
         switch kindText {
-        case "notes"?, "drums"?: r.keys(o, allowed: common.union(["scale", "hits", "on", "accents", "note", "velocity", "gate", "events"]), path)
+        case "notes"?, "drums"?: r.keys(o, allowed: common.union(["scale", "hits", "on", "accents", "ghosts", "note", "velocity",
+                                                                   "ghost", "gate", "events", "offsetMs", "humanizeMs",
+                                                                   "humanizeVelocity", "repeat", "variations"]), path)
         case "cc"?: r.keys(o, allowed: common.union(["controller", "parameter", "values"]), path)
-        case let other?: r.fail("\(path).type", "\"\(other)\" is not one of notes, drums, cc"); return nil
+        case let other?: r.fail("\(path).type", "\"\(other)\" is not one of notes, drums, groove, cc"); return nil
         case nil: return nil
         }
         let isDrum = kindText == "drums"
         let name = (r.string(o, "name", path, required: true) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if name.isEmpty || name.count > maxNameLength { r.fail("\(path).name", "1…\(maxNameLength) characters") }
         let steps = r.int(o, "steps", path, range: 1...64) ?? 16
-        let lane = LaneData(stepCount: steps, kind: isCC ? .cc : .step)
-        let td = TrackData(name: name, stepCount: steps, midiChannel: 1, colorIndex: index % 16, lane: lane)
+        // Wiederholen mit Abweichungen (v1.20.325, KI als Drummer Schritt 2): "steps" ist die Länge einer Phrase,
+        // "repeat" spielt sie mehrmals hintereinander auf derselben Spur, "variations" ersetzt einzelne Durchgänge
+        // (z. B. ein Fill im vierten Takt). Die Spur ist dann steps × repeat lang (höchstens 64).
+        var repeatCount = 1
+        if o["repeat"] != nil, !isCC, let n = r.int(o, "repeat", path, range: 1...64) {
+            if steps * n > 64 { r.fail("\(path).repeat", "\(steps) steps × \(n) = \(steps * n), at most 64 steps in all") } else { repeatCount = n }
+        }
+        let lane = LaneData(stepCount: steps * repeatCount, kind: isCC ? .cc : .step)
+        let td = TrackData(name: name, stepCount: steps * repeatCount, midiChannel: 1, colorIndex: index % 16, lane: lane)
         td.isDrum = isDrum
 
         // Ausgabe
-        let output = r.string(o, "output", path, required: true) ?? "midi"
-        if output == "midi" {
-            td.output = .midi
-            td.midiChannel = r.int(o, "midiChannel", path, range: 1...16, default: isDrum ? 10 : 1) ?? 1
-        } else {
-            let matches = context.channels.filter { $0.name == output }
-            if matches.count == 1 {
-                td.output = .instrument(matches[0].id)
-                if o["midiChannel"] != nil { r.fail("\(path).midiChannel", "only for \"output\": \"midi\"; an instrument channel always plays channel 1") }
-            } else if matches.isEmpty {
-                r.fail("\(path).output", "\"\(output)\" is neither \"midi\" nor one of the instrument channels listed")
-            } else {
-                r.fail("\(path).output", "several instrument channels are called \"\(output)\"; use \"midi\" or another channel")
-            }
-        }
+        applyOutput(o, to: td, path: path, isDrum: isDrum, context: context, reader: r)
 
         // Steplänge, Richtung
         if let text = r.string(o, "stepLength", path) {
@@ -592,6 +729,14 @@ enum RecipeCompiler {
             if let n = noteNumber(raw) { baseNotes = [n] } else { r.fail("\(path).note", "expected a MIDI note 0…127 or a name like \"C2\"") }
         } else if isDrum { baseNotes = [36] }
         let velocity = r.int(o, "velocity", path, range: 1...127, default: 100) ?? 100
+        // Gefühl (v1.20.324, „die KI als guter Drummer“): leise Zwischenschläge, Lage der ganzen Spur, Humanize.
+        let ghost = r.int(o, "ghost", path, range: 1...127, default: 35) ?? 35
+        if o["offsetMs"] != nil, let ms = r.number(o, "offsetMs", path, range: -TrackData.maxTimingOffset * 1000...TrackData.maxTimingOffset * 1000) {
+            td.timingOffset = ms / 1000
+        }
+        let hms = r.number(o, "humanizeMs", path, range: 0...Humanize.maxTime * 1000, default: 0) ?? 0
+        let hvel = r.int(o, "humanizeVelocity", path, range: 0...Humanize.maxVelocity, default: 0) ?? 0
+        td.humanize = Humanize(time: hms / 1000, velocity: hvel).clamped
         var gate = 0.5
         if let text = r.string(o, "gate", path) {
             if let g = gateSteps(text, stepSixteenths: stepSixteenths) { gate = g } else { r.fail("\(path).gate", gateHint(stepSixteenths)) }
@@ -601,99 +746,135 @@ enum RecipeCompiler {
             lane.steps[i].velocity = v; lane.steps[i].gate = gate
         }
 
-        // hits: ein Zeichen je Step
-        if let hits = r.string(o, "hits", path) {
-            var chars = Array(hits.replacingOccurrences(of: " ", with: "").replacingOccurrences(of: "|", with: ""))
-            // Eindeutige Zählfehler behebt FoF selbst (v1.20.83, Stephan: „es braucht … ein Tool,
-            // das es zur korrekten Bearbeitung zwingt“): überzählige Pausen am Ende fallen weg,
-            // fehlen höchstens zwei Schritte am Ende, kommen Pausen dazu. Alles andere geht zurück.
-            let patternIndex = Int(path.split(separator: "]").first?.split(separator: "[").last ?? "") ?? 0
-            if chars.count > steps, chars[steps...].allSatisfy({ $0 == "." }) {
-                r.corrections.append(RecipeCorrection(track: name, pattern: patternIndex, wrote: chars.count, steps: steps, kind: .trimmedRests))
-                chars = Array(chars[..<steps])
-            } else if chars.count < steps, steps - chars.count <= 2, !chars.isEmpty {
-                r.corrections.append(RecipeCorrection(track: name, pattern: patternIndex, wrote: chars.count, steps: steps, kind: .paddedRests))
-                chars += Array(repeating: ".", count: steps - chars.count)
-            }
-            if chars.count != steps {
-                // Gruppiert zurückmelden (v1.20.82): so sieht das Modell, wo es sich verzählt hat.
-                // Die eigenen Gruppen der KI mit ihren Größen; ohne Gruppen in Vierern.
-                let own = hits.split(whereSeparator: { $0 == " " || $0 == "|" }).map(String.init)
-                let groups = own.count > 1 ? own
-                    : stride(from: 0, to: chars.count, by: 4).map { String(chars[$0..<min($0 + 4, chars.count)]) }
-                let sizes = groups.map { "\($0.count)" }.joined(separator: "+")
-                r.fail("\(path).hits", "\(chars.count) characters, expected \(steps) (one per step; spaces and | are ignored). You wrote \"\(groups.joined(separator: " "))\" = \(sizes) = \(chars.count); the groups must add up to \(steps)")
-            }
-            for (i, c) in chars.prefix(64).enumerated() {
-                switch c {
-                case "x": hit(i, velocity: velocity)
-                case "X": hit(i, velocity: 127)
-                case ".": break
-                case "-":
-                    if i == 0 || !lane.steps[i - 1].isActive { r.fail("\(path).hits", "\"-\" at step \(i + 1) holds nothing: it must follow a hit or another \"-\"") }
-                    lane.steps[i].isActive = true; lane.steps[i].isHold = true
-                default: r.fail("\(path).hits", "\"\(c)\" at step \(i + 1): use x (hit), X (accent), - (hold the previous note), . (rest)")
+        let patternIndex = Int(path.split(separator: "]").first?.split(separator: "[").last ?? "") ?? 0
+        /// Schläge einer Phrase aus "hits", "on"/"accents"/"ghosts" und "events" in die Steps offset ..< offset + count.
+        func content(_ o: [String: Any], offset: Int, count steps: Int, path: String) {
+            // hits: ein Zeichen je Step
+            if let hits = r.string(o, "hits", path) {
+                var chars = Array(hits.replacingOccurrences(of: " ", with: "").replacingOccurrences(of: "|", with: ""))
+                // Eindeutige Zählfehler behebt FoF selbst (v1.20.83, Stephan: „es braucht … ein Tool,
+                // das es zur korrekten Bearbeitung zwingt“): überzählige Pausen am Ende fallen weg,
+                // fehlen höchstens zwei Schritte am Ende, kommen Pausen dazu. Alles andere geht zurück.
+                if chars.count > steps, chars[steps...].allSatisfy({ $0 == "." }) {
+                    r.corrections.append(RecipeCorrection(track: name, pattern: patternIndex, wrote: chars.count, steps: steps, kind: .trimmedRests))
+                    chars = Array(chars[..<steps])
+                } else if chars.count < steps, steps - chars.count <= 2, !chars.isEmpty {
+                    r.corrections.append(RecipeCorrection(track: name, pattern: patternIndex, wrote: chars.count, steps: steps, kind: .paddedRests))
+                    chars += Array(repeating: ".", count: steps - chars.count)
                 }
-            }
-        }
-
-        // on/accents: Schläge als Stepnummern, ohne Zeichen zu zählen (v1.20.83).
-        if o["on"] != nil || o["accents"] != nil {
-            if o["hits"] != nil { r.fail(path, "use either \"hits\" or \"on\", not both") }
-            func numbers(_ key: String) -> [Int] {
-                guard let raw = o[key] else { return [] }
-                guard let list = raw as? [Any] else { r.fail("\(path).\(key)", "expected a list of step numbers 1…\(steps)"); return [] }
-                var out: [Int] = []
-                for v in list.prefix(64) {
-                    guard let n = RecipeCompiler.exactInt(v), (1...steps).contains(n) else {
-                        r.fail("\(path).\(key)", "\(v) is not a step number 1…\(steps)"); continue
+                if chars.count != steps {
+                    // Gruppiert zurückmelden (v1.20.82): so sieht das Modell, wo es sich verzählt hat.
+                    // Die eigenen Gruppen der KI mit ihren Größen; ohne Gruppen in Vierern.
+                    let own = hits.split(whereSeparator: { $0 == " " || $0 == "|" }).map(String.init)
+                    let groups = own.count > 1 ? own
+                        : stride(from: 0, to: chars.count, by: 4).map { String(chars[$0..<min($0 + 4, chars.count)]) }
+                    let sizes = groups.map { "\($0.count)" }.joined(separator: "+")
+                    r.fail("\(path).hits", "\(chars.count) characters, expected \(steps) (one per step; spaces and | are ignored). You wrote \"\(groups.joined(separator: " "))\" = \(sizes) = \(chars.count); the groups must add up to \(steps)")
+                }
+                for (k, c) in chars.prefix(steps).enumerated() {
+                    let i = offset + k
+                    switch c {
+                    case "x": hit(i, velocity: velocity)
+                    case "X": hit(i, velocity: 127)
+                    case "g": hit(i, velocity: ghost)
+                    case ".": break
+                    case "-":
+                        if i == 0 || !lane.steps[i - 1].isActive { r.fail("\(path).hits", "\"-\" at step \(k + 1) holds nothing: it must follow a hit or another \"-\"") }
+                        lane.steps[i].isActive = true; lane.steps[i].isHold = true
+                    default: r.fail("\(path).hits", "\"\(c)\" at step \(k + 1): use x (hit), X (accent), g (ghost note), - (hold the previous note), . (rest)")
                     }
-                    if out.contains(n) { r.fail("\(path).\(key)", "step \(n) appears twice") } else { out.append(n) }
                 }
-                return out
             }
-            let on = numbers("on"), accents = numbers("accents")
-            for n in accents where !on.contains(n) && o["on"] != nil {
-                r.fail("\(path).accents", "step \(n) is not in \"on\"")
-            }
-            for n in Set(on).union(accents) { hit(n - 1, velocity: accents.contains(n) ? 127 : velocity) }
-        }
 
-        // events: einzelne Steps mit eigenen Werten
-        if let raw = o["events"] {
-            guard let events = raw as? [Any] else { r.fail("\(path).events", "expected a list"); return td }
-            if events.count > steps { r.fail("\(path).events", "\(events.count) events, at most one per step (\(steps))") }
-            var seenSteps = Set<Int>()
-            for (ei, rawEvent) in events.prefix(64).enumerated() {
-                let ep = "\(path).events[\(ei)]"
-                guard let e = r.object(rawEvent, ep) else { continue }
-                r.keys(e, allowed: ["step", "notes", "velocity", "gate", "probability", "ratchet"], ep)
-                guard let s = r.int(e, "step", ep, range: 1...steps) else { continue }
-                guard seenSteps.insert(s).inserted else { r.fail("\(ep).step", "step \(s) already has an event; write a chord as one event with several notes"); continue }
-                let i = s - 1
-                var notes = baseNotes
-                if let rawNotes = e["notes"] {
-                    let list = (rawNotes as? [Any]) ?? [rawNotes]
-                    let parsed = list.map(noteNumber)
-                    let valid = parsed.compactMap { $0 }
-                    if list.isEmpty || list.count > 8 || valid.count != list.count {
-                        r.fail("\(ep).notes", "1…8 MIDI notes 0…127 or names like \"A2\"")
-                    } else if Set(valid).count != valid.count {
-                        r.fail("\(ep).notes", "the same note twice")
-                    } else { notes = valid.sorted() }
+            // on/accents/ghosts: Schläge als Stepnummern, ohne Zeichen zu zählen (v1.20.83).
+            if o["on"] != nil || o["accents"] != nil || o["ghosts"] != nil {
+                if o["hits"] != nil { r.fail(path, "use either \"hits\" or \"on\", not both") }
+                func numbers(_ key: String) -> [Int] {
+                    guard let raw = o[key] else { return [] }
+                    guard let list = raw as? [Any] else { r.fail("\(path).\(key)", "expected a list of step numbers 1…\(steps)"); return [] }
+                    var out: [Int] = []
+                    for v in list.prefix(64) {
+                        guard let n = RecipeCompiler.exactInt(v), (1...steps).contains(n) else {
+                            r.fail("\(path).\(key)", "\(v) is not a step number 1…\(steps)"); continue
+                        }
+                        if out.contains(n) { r.fail("\(path).\(key)", "step \(n) appears twice") } else { out.append(n) }
+                    }
+                    return out
                 }
-                lane.steps[i].isActive = true; lane.steps[i].isHold = false
-                lane.steps[i].notes = notes
-                lane.steps[i].velocity = r.int(e, "velocity", ep, range: 1...127, default: velocity) ?? velocity
-                lane.steps[i].gate = gate
-                if let text = r.string(e, "gate", ep) {
-                    if let g = gateSteps(text, stepSixteenths: stepSixteenths) { lane.steps[i].gate = g } else { r.fail("\(ep).gate", gateHint(stepSixteenths)) }
+                let on = numbers("on"), accents = numbers("accents"), ghosts = numbers("ghosts")
+                for n in accents where !on.contains(n) && o["on"] != nil {
+                    r.fail("\(path).accents", "step \(n) is not in \"on\"")
                 }
-                lane.steps[i].probability = (r.number(e, "probability", ep, range: 0...100, default: 100) ?? 100) / 100
-                if let n = r.int(e, "ratchet", ep, range: 1...4, default: 1) {
-                    if let rc = RatchetCount(rawValue: n) { lane.steps[i].ratchet = rc } else { r.fail("\(ep).ratchet", "1, 2 or 4") }
+                for n in ghosts where accents.contains(n) { r.fail("\(path).ghosts", "step \(n) is also an accent") }
+                for n in Set(on).union(accents) { hit(offset + n - 1, velocity: accents.contains(n) ? 127 : velocity) }
+                for n in ghosts { hit(offset + n - 1, velocity: ghost) }
+            }
+
+            // events: einzelne Steps mit eigenen Werten
+            if let raw = o["events"] {
+                guard let events = raw as? [Any] else { r.fail("\(path).events", "expected a list"); return }
+                if events.count > steps { r.fail("\(path).events", "\(events.count) events, at most one per step (\(steps))") }
+                var seenSteps = Set<Int>()
+                for (ei, rawEvent) in events.prefix(64).enumerated() {
+                    let ep = "\(path).events[\(ei)]"
+                    guard let e = r.object(rawEvent, ep) else { continue }
+                    r.keys(e, allowed: ["step", "notes", "velocity", "gate", "probability", "ratchet", "nudge"], ep)
+                    guard let s = r.int(e, "step", ep, range: 1...steps) else { continue }
+                    guard seenSteps.insert(s).inserted else { r.fail("\(ep).step", "step \(s) already has an event; write a chord as one event with several notes"); continue }
+                    let i = offset + s - 1
+                    var notes = baseNotes
+                    if let rawNotes = e["notes"] {
+                        let list = (rawNotes as? [Any]) ?? [rawNotes]
+                        let parsed = list.map(noteNumber)
+                        let valid = parsed.compactMap { $0 }
+                        if list.isEmpty || list.count > 8 || valid.count != list.count {
+                            r.fail("\(ep).notes", "1…8 MIDI notes 0…127 or names like \"A2\"")
+                        } else if Set(valid).count != valid.count {
+                            r.fail("\(ep).notes", "the same note twice")
+                        } else { notes = valid.sorted() }
+                    }
+                    lane.steps[i].isActive = true; lane.steps[i].isHold = false
+                    lane.steps[i].notes = notes
+                    lane.steps[i].velocity = r.int(e, "velocity", ep, range: 1...127, default: velocity) ?? velocity
+                    lane.steps[i].gate = gate
+                    if let text = r.string(e, "gate", ep) {
+                        if let g = gateSteps(text, stepSixteenths: stepSixteenths) { lane.steps[i].gate = g } else { r.fail("\(ep).gate", gateHint(stepSixteenths)) }
+                    }
+                    lane.steps[i].probability = (r.number(e, "probability", ep, range: 0...100, default: 100) ?? 100) / 100
+                    // Nudge in Prozent des Steps: − früher, + später (v1.20.324).
+                    lane.steps[i].nudge = (r.number(e, "nudge", ep, range: -Step.maxNudge * 100...Step.maxNudge * 100, default: 0) ?? 0) / 100
+                    if let n = r.int(e, "ratchet", ep, range: 1...4, default: 1) {
+                        if let rc = RatchetCount(rawValue: n) { lane.steps[i].ratchet = rc } else { r.fail("\(ep).ratchet", "1, 2 or 4") }
+                    }
                 }
             }
+        }
+        content(o, offset: 0, count: steps, path: path)
+        // Wiederholungen: frische Steps (eigene Identität) mit den Werten der ersten Phrase.
+        for k in 1..<repeatCount {
+            for i in 0..<steps {
+                var c = lane.steps[i]; c.id = UUID()
+                lane.steps[k * steps + i] = c
+            }
+        }
+        if let raw = o["variations"] {
+            if repeatCount < 2 { r.fail("\(path).variations", "only with \"repeat\" of 2 or more") }
+            else if let list = raw as? [Any] {
+                var seen = Set<Int>()
+                for (vi, rawVar) in list.prefix(64).enumerated() {
+                    let vp = "\(path).variations[\(vi)]"
+                    guard let v = r.object(rawVar, vp) else { continue }
+                    r.keys(v, allowed: ["bar", "hits", "on", "accents", "ghosts", "events"], vp)
+                    guard let bar = r.int(v, "bar", vp, range: 1...repeatCount) else { continue }
+                    guard seen.insert(bar).inserted else { r.fail("\(vp).bar", "repeat \(bar) already has a variation"); continue }
+                    if v["hits"] == nil, v["on"] == nil, v["events"] == nil {
+                        r.fail(vp, "give it \"hits\", \"on\" or \"events\" (only rests = the track pauses in this repeat)")
+                    }
+                    let offset = (bar - 1) * steps
+                    for i in offset..<offset + steps { lane.steps[i] = Step() }
+                    content(v, offset: offset, count: steps, path: vp)
+                }
+            } else { r.fail("\(path).variations", "expected a list like [{\"bar\": 4, \"hits\": \"…\"}]") }
         }
         // Nur Pausen sind erlaubt, wenn sie ausdrücklich in "hits" stehen: eine Spur setzt im Break
         // aus (v1.20.82). Ohne "hits" und "events" bleibt es ein Fehler.
@@ -701,6 +882,153 @@ enum RecipeCompiler {
             r.fail(path, "the track plays nothing: give it \"hits\" or \"events\" (only rests in \"hits\" = the track pauses here)")
         }
         return td
+    }
+
+    /// "output" und "midiChannel" einer Spur.
+    private static func applyOutput(_ o: [String: Any], to td: TrackData, path: String, isDrum: Bool,
+                                    context: AssistantContext, reader r: Reader) {
+        let output = r.string(o, "output", path, required: true) ?? "midi"
+        if output == "midi" {
+            td.output = .midi
+            td.midiChannel = r.int(o, "midiChannel", path, range: 1...16, default: isDrum ? 10 : 1) ?? 1
+        } else {
+            let matches = context.channels.filter { $0.name == output }
+            if matches.count == 1 {
+                td.output = .instrument(matches[0].id)
+                if o["midiChannel"] != nil { r.fail("\(path).midiChannel", "only for \"output\": \"midi\"; an instrument channel always plays channel 1") }
+            } else if matches.isEmpty {
+                r.fail("\(path).output", "\"\(output)\" is neither \"midi\" nor one of the instrument channels listed")
+            } else {
+                r.fail("\(path).output", "several instrument channels are called \"\(output)\"; use \"midi\" or another channel")
+            }
+        }
+    }
+
+    /// Groove aus der Bibliothek (v1.20.327): eine Rezeptzeile wird zu den Spuren Kick, Snare, Hat, Toms, Ride, Crash
+    /// mit dem Spiel eines echten Drummers (Anschläge, Timing als Nudge, Wirbel als Ratchet).
+    private static func grooveTracks(_ o: [String: Any], path: String, firstIndex: Int, meter: TimeSignature,
+                                     context: AssistantContext, reader r: Reader) -> [TrackData] {
+        r.keys(o, allowed: ["type", "output", "midiChannel", "style", "tempo", "variant", "cymbal", "feel", "bars", "fill",
+                            "crash", "parts"], path)
+        let meterText = "\(meter.numerator)/\(meter.denominator)"
+        let style = r.string(o, "style", path, required: true) ?? ""
+        let tempo = r.number(o, "tempo", path, range: 20...300, default: 100) ?? 100
+        let variant = r.int(o, "variant", path, range: 1...999, default: 1) ?? 1
+        var cymbal: String?
+        if let c = r.string(o, "cymbal", path) {
+            if ["hat", "ride"].contains(c) { cymbal = c } else { r.fail("\(path).cymbal", "\"hat\" or \"ride\"") }
+        }
+        var shuffle: Bool?
+        if let f = r.string(o, "feel", path) {
+            if f == "straight" { shuffle = false } else if f == "shuffle" { shuffle = true } else { r.fail("\(path).feel", "\"straight\" or \"shuffle\"") }
+        }
+        let bars = r.int(o, "bars", path, range: 1...4, default: 2) ?? 2
+        var crash = false
+        if let raw = o["crash"] {
+            if RecipeCompiler.isBoolean(raw), let b = raw as? Bool { crash = b } else { r.fail("\(path).crash", "true or false") }
+        }
+        var parts = GrooveLibrary.trackOrder
+        if let raw = o["parts"] {
+            let list = (raw as? [Any])?.compactMap { $0 as? String } ?? []
+            let wrong = list.filter { !GrooveLibrary.trackOrder.contains($0) }
+            if list.isEmpty || !wrong.isEmpty || (raw as? [Any])?.count != list.count {
+                r.fail("\(path).parts", "a list of track names from \(GrooveLibrary.trackOrder.joined(separator: ", "))")
+            } else { parts = GrooveLibrary.trackOrder.filter(list.contains) }
+        }
+        func explain(_ e: GrooveLibrary.PickError, _ key: String, _ style: String) {
+            switch e {
+            case .unknownStyle: r.fail("\(path).\(key)", "\"\(style)\" is not one of \(GrooveLibrary.styles.joined(separator: ", "))")
+            case .noMatch(let why): r.fail(path, "no groove matches: \(why)")
+            case .variantTooHigh(let n): r.fail("\(path).\(key == "style" ? "variant" : "fill.variant")", "only \(n) matching grooves; write 1…\(n)")
+            }
+        }
+        // Aufnahme in der Taktart des Patterns, sonst Baukasten aus einem geraden 4/4-Groove (v1.20.328).
+        let native = meterText == "4/4" || GrooveLibrary.all.contains { $0.style == style && $0.kind == "beat" && $0.meter == meterText }
+        if !native, shuffle == true {
+            r.fail("\(path).feel", "\"shuffle\" needs a \(meterText) recording of \(style); built \(meterText) grooves are straight"); return []
+        }
+        let groove: Groove
+        switch GrooveLibrary.pick(style: style, kind: "beat", meter: native ? meterText : "4/4", tempo: tempo, cymbal: cymbal,
+                                  shuffle: native ? shuffle : false, variant: variant) {
+        case .success(let g): groove = g
+        case .failure(let e): explain(e, "style", style); return []
+        }
+        var fill: Groove?
+        if let raw = o["fill"] {
+            if bars < 2 { r.fail("\(path).fill", "a fill replaces the last bar: write \"bars\": 2 or more") }
+            else if let f = r.object(raw, "\(path).fill") {
+                r.keys(f, allowed: ["variant", "style"], "\(path).fill")
+                let fs = r.string(f, "style", "\(path).fill") ?? style
+                let fv = r.int(f, "variant", "\(path).fill", range: 1...999, default: 1) ?? 1
+                // Fills gibt es nur in 4/4; in anderen Taktarten zählt ihr Ende (gerades Raster).
+                switch GrooveLibrary.pick(style: fs, kind: "fill", meter: "4/4", tempo: tempo, cymbal: nil,
+                                          shuffle: meterText == "4/4" ? nil : false, variant: fv) {
+                case .success(let g): fill = g
+                case .failure(let e): explain(e, "fill.style", fs)
+                }
+            }
+        }
+        // Steps je Takt: Aufnahme wie aufgenommen, gebaute Takte in Sechzehnteln.
+        let grid = native ? groove.grid : meter.sixteenthsPerBar
+        let unit = native ? groove.unit : 16
+        let steps = bars * grid
+        if steps > 64 { r.fail("\(path).bars", "\(bars) bars of \(grid) steps = \(steps), at most 64 steps: write \"bars\": 1…\(max(1, 64 / grid))"); return [] }
+        typealias Placed = GrooveLibrary.Placed
+        let sourceBars = GrooveLibrary.bars(of: groove)
+        var barsOut: [[String: [Int: Placed]]] = (0..<bars).map { b in
+            let src = sourceBars[b % sourceBars.count]
+            return native ? src : GrooveLibrary.assembleBar(src, meter: meter)
+        }
+        if let fill, let lastBar = barsOut.last {
+            if native && meterText == "4/4" {
+                // Gleiche Taktart: der ganze Fill-Takt, auf das Raster des Grooves umgerechnet (Raster können abweichen).
+                var bar: [String: [Int: Placed]] = [:]
+                for (name, hits) in GrooveLibrary.bars(of: fill).last ?? [:] {
+                    for (i, h) in hits {
+                        let pos = (Double(i) + Double(h.nudge) / 100) / Double(fill.grid) * Double(grid)
+                        let step = min(grid - 1, max(0, Int(pos.rounded())))
+                        let nudge = max(-50, min(50, Int(((pos - Double(step)) * 100).rounded())))
+                        if let old = bar[name]?[step], old.velocity >= h.velocity { continue }
+                        bar[name, default: [:]][step] = Placed(notes: h.notes, velocity: h.velocity, nudge: nudge, ratchet: h.ratchet)
+                    }
+                }
+                barsOut[bars - 1] = bar
+            } else if unit == 16, fill.unit == 16 {
+                barsOut[bars - 1] = GrooveLibrary.tail(of: fill, length: grid, lead: lastBar)
+            } else {
+                r.fail("\(path).fill", "fills fit only straight sixteenth grooves in \(meterText)")
+            }
+        }
+        var placed: [String: [Int: Placed]] = [:]
+        for (b, bar) in barsOut.enumerated() {
+            for (name, hits) in bar { for (i, h) in hits where i < grid { placed[name, default: [:]][b * grid + i] = h } }
+        }
+        if crash, placed["Crash"]?[0] == nil {
+            placed["Crash", default: [:]][0] = Placed(notes: [49], velocity: 112, nudge: 0, ratchet: 1)
+        }
+        let length = stepLength("1/\(unit)") ?? (1, 1)
+        let template = TrackData(name: "Groove")          // Ausgabe einmal prüfen, für alle Spuren gleich
+        applyOutput(o, to: template, path: path, isDrum: true, context: context, reader: r)
+        var out: [TrackData] = []
+        for name in parts {
+            guard let m = placed[name], !m.isEmpty else { continue }
+            let lane = LaneData(stepCount: steps, kind: .step)
+            lane.stepLengthNumerator = length.num; lane.stepLengthDenominator = length.den
+            let td = TrackData(name: name, stepCount: steps, midiChannel: 1, colorIndex: (firstIndex + out.count) % 16, lane: lane)
+            td.isDrum = true
+            td.output = template.output; td.midiChannel = template.midiChannel
+            for (i, h) in m where i < steps {
+                lane.steps[i].isActive = true
+                lane.steps[i].notes = Array(Set(h.notes)).sorted()
+                lane.steps[i].velocity = h.velocity
+                lane.steps[i].gate = 0.5
+                lane.steps[i].nudge = Double(h.nudge) / 100
+                lane.steps[i].ratchet = RatchetCount(rawValue: h.ratchet) ?? .x1
+            }
+            out.append(td)
+        }
+        if out.isEmpty { r.fail(path, "the chosen parts play nothing in this groove") }
+        return out
     }
 
     /// Gate als Notenwert → Vielfaches eines Steps (Modellgrenze 0,001 … 8 Steps).

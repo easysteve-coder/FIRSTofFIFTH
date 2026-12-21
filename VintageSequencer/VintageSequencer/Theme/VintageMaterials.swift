@@ -39,6 +39,13 @@ enum Mat {
     /// Anzeigeglas (versenkt).
     static let glass        = Color(red: 0.035, green: 0.035, blue: 0.04)
 
+    /// Eloxalfarben (v1.20.153): eingefroren hellblau; Bus rot, Master gold (Bus-Paket).
+    static let anodizedIce  = Color(red: 0.66, green: 0.85, blue: 1.00)
+    // Bus tiefrot, Aux orange (v1.20.158): nebeneinander als Bild geprüft, klar unterscheidbar.
+    static let anodizedRed  = Color(red: 0.86, green: 0.30, blue: 0.27)
+    static let anodizedOrange = Color(red: 1.00, green: 0.64, blue: 0.30)
+    static let anodizedGold = Color(red: 0.95, green: 0.76, blue: 0.36)
+
     // Kunststofftaster (Basis, ungetönt).
     static let keyTop       = Color(red: 0.26, green: 0.26, blue: 0.28)
     static let keyBottom    = Color(red: 0.15, green: 0.15, blue: 0.165)
@@ -127,17 +134,29 @@ struct MetalSurface: View {
     }
 }
 
-/// Plattenform: Metallfläche, abgerundet, mit feiner Außenkante.
-struct MetalPlate<Content: View>: View {
-    var tone: MaterialTone = .darkMetal
-    var cornerRadius: CGFloat = 7
-    @ViewBuilder var content: () -> Content
+/// Eloxalschicht über hellem Aluminium (v1.20.153): die Bürstung bleibt sichtbar (Multiplizieren),
+/// ein leichter Glanz hebt die Farbe. `fill` 0…1 füllt von unten (Fortschritt, z. B. Einfrieren);
+/// an der Füllkante eine helle Linie, solange nicht voll.
+struct AnodizedLayer: View {
+    let color: Color
+    var fill: Double = 1
     var body: some View {
-        content()
-            .background(MetalSurface(tone: tone))
-            .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
-            .overlay(RoundedRectangle(cornerRadius: cornerRadius)
-                .strokeBorder(Color.black.opacity(tone == .lightAluminium ? 0.45 : 0.6), lineWidth: 0.75))
+        GeometryReader { geo in
+            let f = min(1, max(0, fill))
+            let h = geo.size.height * CGFloat(f)
+            VStack(spacing: 0) {
+                Spacer(minLength: 0)
+                ZStack(alignment: .top) {
+                    Rectangle().fill(color).blendMode(.multiply)
+                    Rectangle().fill(color.opacity(0.18)).blendMode(.screen)
+                    if f < 1 { Rectangle().fill(Color.white.opacity(0.55)).frame(height: 1) }
+                }
+                .frame(height: h)
+            }
+            .animation(.linear(duration: 0.25), value: f)
+        }
+        .opacity(fill > 0 ? 1 : 0)
+        .allowsHitTesting(false)
     }
 }
 

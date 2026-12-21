@@ -65,6 +65,8 @@ struct ChordProgressionFamily: Identifiable {
         case hub(tonic: ChordSymbol, others: [ChordSymbol])
         /// Terzkette: abwechselnd Dur und Moll, jeder Akkord auf der Terz des vorigen.
         case thirdChain
+        /// Gezählte Kette (v1.20.329): Startakkord und jeder nächste Akkord nach Häufigkeiten aus Chart-Hits.
+        case chain(ChordChain)
     }
 
     let id: String
@@ -72,6 +74,14 @@ struct ChordProgressionFamily: Identifiable {
     let nameDE: String
     let source: String
     let shape: Shape
+    /// Weitere Folgen aus den Büchern (v1.20.326), im Menü unter „Mehr aus den Büchern“.
+    var more = false
+    /// Gezählt aus Chart-Hits (v1.20.329), im Menü unter „Wie in Chart-Hits“.
+    var charts = false
+    /// Gezählt je Stil (v1.20.330), im Menü unter „Wie im Stil“.
+    var styles = false
+    /// Gezählte Kette (Chart-Hits oder Stil): nur auf ausdrückliche Wahl, nie in der zufälligen Bücherwahl.
+    var isCounted: Bool { charts || styles }
 
     func name(german: Bool) -> String { german ? nameDE : nameEN }
 }
@@ -93,7 +103,10 @@ enum PadChords {
 
     // Seitenangaben übernommen aus den Planarium-Harmonievorlagen (Lizzio, Chord
     // Progression Codex; Callipari, Illustrierte Harmonie).
-    static let families: [ChordProgressionFamily] = [
+    /// Bücher und gezählte Ketten (v1.20.329) — eine Liste für Würfel, Menü und Anleitung.
+    static let families: [ChordProgressionFamily] = bookFamilies + ChordChain.chartFamilies + ChordChain.styleFamilies
+
+    private static let bookFamilies: [ChordProgressionFamily] = [
         .init(id: "popNet", nameEN: "Pop net", nameDE: "Pop-Netz",
               source: "Lizzio, Chord Progression Codex, p. 62–77, 102–105",
               shape: .net([.init(0, .maj), .init(2, .min), .init(4, .min),
@@ -159,6 +172,64 @@ enum PadChords {
               shape: .sequence([[.init(0, .dom7), .init(0, .dom7), .init(0, .dom7), .init(0, .dom7),
                                  .init(5, .dom7), .init(5, .dom7), .init(0, .dom7), .init(0, .dom7),
                                  .init(7, .dom7), .init(5, .dom7), .init(0, .dom7), .init(7, .dom7)]])),
+        // Weitere Folgen (v1.20.326): aus beiden Büchern nachgelesen, Seiten der gedruckten Ausgabe.
+        .init(id: "minorLoopIV", nameEN: "Minor loop with iv", nameDE: "Moll-Schleife mit iv",
+              source: "Lizzio, Chord Progression Codex, p. 91",
+              shape: .sequence([[.init(0, .min), .init(5, .min), .init(8, .maj), .init(10, .maj)], [.init(0, .min), .init(8, .maj), .init(5, .min), .init(10, .maj)], [.init(0, .min), .init(3, .maj), .init(10, .maj), .init(5, .min)], [.init(0, .min), .init(10, .maj), .init(8, .maj), .init(5, .min)]]), more: true),
+        .init(id: "minorMajorV", nameEN: "Minor with major V", nameDE: "Moll mit Dur-V",
+              source: "Lizzio, Chord Progression Codex, p. 94, 180",
+              shape: .sequence([[.init(0, .min), .init(8, .maj), .init(7, .maj)], [.init(0, .min), .init(5, .min7), .init(2, .dom7), .init(7, .maj)], [.init(0, .min), .init(3, .dom7), .init(8, .maj), .init(7, .maj)]]), more: true),
+        .init(id: "minorTwoFiveOne", nameEN: "Minor 2-5-1", nameDE: "Moll-2-5-1",
+              source: "Lizzio, Chord Progression Codex, p. 95; Callipari, Illustrierte Harmonie, p. 97–98",
+              shape: .sequence([[.init(2, .dim), .init(7, .dom7), .init(0, .min), .init(0, .min)], [.init(2, .dim), .init(7, .dom7), .init(0, .min), .init(5, .dom7), .init(10, .maj)]]), more: true),
+        .init(id: "harmonicMinor", nameEN: "Harmonic minor", nameDE: "Harmonisch Moll",
+              source: "Lizzio, Chord Progression Codex, p. 216",
+              shape: .sequence([[.init(0, .min), .init(5, .min), .init(8, .maj), .init(7, .dom7)], [.init(0, .min), .init(8, .maj), .init(2, .dim), .init(7, .dom7)]]), more: true),
+        .init(id: "borrowedLoops", nameEN: "Borrowed chords", nameDE: "Geliehene Akkorde",
+              source: "Lizzio, Chord Progression Codex, p. 266–275",
+              shape: .sequence([[.init(0, .maj), .init(7, .maj), .init(10, .maj), .init(5, .maj)], [.init(0, .maj), .init(9, .min), .init(7, .maj), .init(5, .min)], [.init(0, .maj), .init(9, .min), .init(8, .maj), .init(7, .maj)], [.init(0, .maj), .init(2, .min), .init(3, .maj), .init(5, .maj)], [.init(0, .maj), .init(10, .maj), .init(5, .maj), .init(7, .maj)]]), more: true),
+        .init(id: "keyOfRock", nameEN: "Key of rock", nameDE: "Rock-Tonart",
+              source: "Lizzio, Chord Progression Codex, p. 279–281",
+              shape: .sequence([[.init(0, .maj), .init(10, .maj), .init(3, .maj), .init(5, .maj)], [.init(0, .maj), .init(2, .maj), .init(3, .maj), .init(10, .maj), .init(5, .maj)]]), more: true),
+        .init(id: "dorianLoop", nameEN: "Dorian loop", nameDE: "Dorische Schleife",
+              source: "Lizzio, Chord Progression Codex, p. 300–302",
+              shape: .sequence([[.init(0, .min), .init(10, .maj), .init(5, .maj)], [.init(0, .min), .init(3, .maj), .init(10, .maj), .init(5, .maj)]]), more: true),
+        .init(id: "hotelLoop", nameEN: "Eight-bar minor epic", nameDE: "Achttakt-Moll-Epos",
+              source: "Lizzio, Chord Progression Codex, p. 302",
+              shape: .sequence([[.init(0, .min), .init(7, .maj), .init(10, .maj), .init(5, .maj), .init(8, .maj), .init(3, .maj), .init(5, .min), .init(7, .maj)]]), more: true),
+        .init(id: "phrygianLoop", nameEN: "Phrygian loop", nameDE: "Phrygische Schleife",
+              source: "Lizzio, Chord Progression Codex, p. 305–306",
+              shape: .sequence([[.init(0, .min), .init(3, .maj), .init(1, .maj), .init(0, .min)], [.init(0, .min), .init(10, .min), .init(1, .maj), .init(0, .min)]]), more: true),
+        .init(id: "mixolydianLoop", nameEN: "Mixolydian loop", nameDE: "Mixolydische Schleife",
+              source: "Lizzio, Chord Progression Codex, p. 273, 315–316",
+              shape: .sequence([[.init(0, .maj), .init(10, .maj), .init(5, .maj)], [.init(0, .maj), .init(7, .min), .init(5, .maj)], [.init(0, .maj), .init(7, .min), .init(10, .maj), .init(5, .maj)]]), more: true),
+        .init(id: "lydianColour", nameEN: "Lydian colour", nameDE: "Lydische Farbe",
+              source: "Lizzio, Chord Progression Codex, p. 312–313",
+              shape: .sequence([[.init(0, .maj), .init(7, .maj), .init(9, .min), .init(2, .maj)]]), more: true),
+        .init(id: "chromaticApproach", nameEN: "Chromatic approach", nameDE: "Chromatische Annäherung",
+              source: "Lizzio, Chord Progression Codex, p. 164–165",
+              shape: .sequence([[.init(0, .maj), .init(9, .min), .init(5, .maj), .init(6, .maj), .init(7, .maj)], [.init(7, .maj), .init(6, .maj), .init(5, .maj), .init(0, .maj)], [.init(0, .maj7), .init(4, .min7), .init(3, .min7), .init(2, .min7), .init(7, .dom7)]]), more: true),
+        .init(id: "augmentedPassing", nameEN: "Augmented passing chord", nameDE: "Übermäßiger Durchgang",
+              source: "Lizzio, Chord Progression Codex, p. 166, 224; Callipari, Illustrierte Harmonie, p. 120–121",
+              shape: .sequence([[.init(0, .maj), .init(0, .aug), .init(5, .maj), .init(2, .min7), .init(7, .dom7)], [.init(2, .min), .init(7, .dom7), .init(7, .aug), .init(0, .maj)]]), more: true),
+        .init(id: "diminishedPassing", nameEN: "Diminished passing chord", nameDE: "Verminderter Durchgang",
+              source: "Lizzio, Chord Progression Codex, p. 209–213; Callipari, Illustrierte Harmonie, p. 99–100",
+              shape: .sequence([[.init(0, .maj), .init(1, .dim), .init(2, .min), .init(7, .dom7)], [.init(0, .maj), .init(7, .maj), .init(8, .dim), .init(9, .min)]]), more: true),
+        .init(id: "chromaticPredominant", nameEN: "Chromatic turnaround", nameDE: "Chromatische Wende",
+              source: "Lizzio, Chord Progression Codex, p. 284–290; Callipari, Illustrierte Harmonie, p. 129–131, 140",
+              shape: .sequence([[.init(0, .maj), .init(9, .min), .init(8, .dom7), .init(7, .dom7)], [.init(2, .min7), .init(1, .dom7), .init(0, .maj7), .init(0, .maj7)]]), more: true),
+        .init(id: "dominantChain", nameEN: "Dominant chain", nameDE: "Dominantenkette",
+              source: "Callipari, Illustrierte Harmonie, p. 68–69, 75; Lizzio, Chord Progression Codex, p. 175",
+              shape: .sequence([[.init(9, .dom7), .init(2, .dom7), .init(7, .dom7), .init(0, .maj)], [.init(0, .maj), .init(9, .min), .init(2, .dom7), .init(7, .dom7)]]), more: true),
+        .init(id: "secondaryTwoFive", nameEN: "Secondary 2-5", nameDE: "Zwischen-2-5",
+              source: "Lizzio, Chord Progression Codex, p. 199–200",
+              shape: .sequence([[.init(0, .maj7), .init(9, .min7), .init(7, .min7), .init(0, .dom7), .init(5, .maj7), .init(7, .dom7)]]), more: true),
+        .init(id: "functionWalk", nameEN: "Function walk", nameDE: "Funktionsweg",
+              source: "Callipari, Illustrierte Harmonie, p. 37, 67",
+              shape: .sequence([[.init(0, .maj), .init(4, .min), .init(5, .maj), .init(2, .min), .init(7, .dom7), .init(0, .maj)], [.init(9, .min), .init(2, .min), .init(5, .maj), .init(7, .dom7), .init(0, .maj)]]), more: true),
+        .init(id: "mysteryMinor", nameEN: "Mystery minor", nameDE: "Geheimnis-Moll",
+              source: "Lizzio, Chord Progression Codex, p. 229, 325–326",
+              shape: .sequence([[.init(0, .min), .init(11, .maj)], [.init(0, .min), .init(0, .minMaj7), .init(0, .min6), .init(0, .minMaj7)]]), more: true),
     ]
 
     static func family(id: String) -> ChordProgressionFamily? { families.first { $0.id == id } }
@@ -197,6 +268,7 @@ enum PadChords {
             case .net(let pool): shape = "any order of " + pool.map(roman).joined(separator: ", ") + ", start on " + roman(pool[0])
             case .hub(let t, let others): shape = roman(t) + " alternating with one of " + others.map(roman).joined(separator: ", ")
             case .thirdChain: shape = "major and minor chords alternating, each on the third of the previous one (I – iii – V … or i – bIII – v …)"
+            case .chain(let c): shape = "chords drawn by counted likelihood from " + c.chords.prefix(8).map(roman).joined(separator: ", ") + " … (see the chart statistics)"
             }
             lines.append("- \(f.nameEN) (\(f.source)): \(shape)")
         }
@@ -220,12 +292,22 @@ enum PadChords {
         case .net(let pool):          return pool
         case .hub(let t, let others): return [t] + others
         case .thirdChain:             return nil
+        case .chain(let c):           return c.chords
         }
     }
 
     /// Passt jede mögliche Folge der Familie in die Skala?
     static func fits(_ family: ChordProgressionFamily, scale: Set<Int>) -> Bool {
-        chords(of: family)?.allSatisfy { fits($0, scale: scale) } ?? false
+        if case .chain(let c) = family.shape { return c.restricted(to: scale) != nil }
+        return chords(of: family)?.allSatisfy { fits($0, scale: scale) } ?? false
+    }
+
+    /// Familie für eine Skala: gezählte Ketten nur mit passenden Akkorden (v1.20.329), alle anderen unverändert.
+    static func fitted(_ family: ChordProgressionFamily, scale: Set<Int>?) -> ChordProgressionFamily {
+        guard let scale, case .chain(let c) = family.shape, let r = c.restricted(to: scale) else { return family }
+        var f = ChordProgressionFamily(id: family.id, nameEN: family.nameEN, nameDE: family.nameDE, source: family.source, shape: .chain(r))
+        f.more = family.more; f.charts = family.charts; f.styles = family.styles
+        return f
     }
 
     // MARK: Folge erzeugen
@@ -264,6 +346,8 @@ enum PadChords {
                 root += (i % 2 == 0) ? 4 : 3
             }
             return out
+        case .chain(let c):
+            return c.walk(count: n, using: &rng)
         }
     }
 

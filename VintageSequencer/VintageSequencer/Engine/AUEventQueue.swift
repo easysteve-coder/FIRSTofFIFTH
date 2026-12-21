@@ -39,7 +39,11 @@ func counterIsNewer(_ a: UInt32, than b: UInt32) -> Bool { Int32(bitPattern: a &
 /// Kein Heap nach `init`, kein Lock, kein Warten.
 final class AUEventRing {
     /// Standardgröße (Instrument-Warteschlangen). Effekt-Warteschlangen sind kleiner.
-    static let capacity = 1024
+    /// 4096 seit v1.20.234 (Codex R15-04): der Tick läuft um die größte Routenlatenz (bis 250 ms) vor, auch für
+    /// latenzfreie Kanäle; deren Ring hält dann so lange Ereignisse. Bei 240 BPM und 32 Noten je Puls fallen in
+    /// 250 ms rund 1600 Ereignisse an. Die Warteliste bleibt klein (Entnahmegrenze je Block); was nicht hineinpasst,
+    /// wartet im Ring. Speicher je genutztem Kanal und Ring etwa 160 KB, Seiten erst bei Nutzung.
+    static let capacity = 4096
     let capacity: Int                                // Zweierpotenz
     private let mask: Int
     private let buffer: UnsafeMutablePointer<AUEvent>
@@ -216,6 +220,30 @@ final class AUEventQueue {
 
     /// Instrumente: Standardgrößen (Noten, Akkorde, Ratchets). Effekte bekommen nur
     /// Parameterwerte und kleinere Ringe (v1.17.3, Speicher bei 64 Kanälen).
+    /// Eigener Eingang für die Automation von Parametern dieses Plug-ins (v1.20.251, Abstimmung 19): getrennt von
+    /// Noten und CC-Parametern, überlebt Not-Aus und Noten-Flush.
+    let paramAuto = ParamAutomationInput()
+
+    /// Tick: Automationswert, Zeit wie bei Noten um den Routenvorlauf verschoben. Ohne aktive Warteschlange (Bypass,
+    /// Abbau) abgelehnt — der Tick sendet dann mit Schnitt erneut, statt einen Wert für zugestellt zu halten (R26-09).
+    @inline(__always) @discardableResult
+    func pushAutomation(slot: Int, value: Float, at hostTime: UInt64, ramp: UInt64, from: Float,
+                        flags: ParamAutomationInput.Flags, session: UInt32, epoch: UInt32, gen: UInt32,
+                        pass: UInt32) -> Bool {
+        guard active.load(ordering: .acquiring), epoch == occupancyEpoch else { return false }
+        return paramAuto.push(slot: slot, host: compensated(hostTime), value: value, ramp: ramp, from: from,
+                              flags: flags, session: session, epoch: epoch, gen: gen, pass: pass)
+    }
+    /// Main: Platz des Automationseingangs binden, Kante jetzt (wie gespielt verschoben).
+    @discardableResult
+    func bindAutomation(slot: Int, gen: UInt32, epoch: UInt32, address: UInt64?, hand: Float?, applyNow: Bool,
+                        at hostTime: UInt64 = mach_absolute_time()) -> Bool {
+        paramAuto.bind(slot: slot, gen: gen, epoch: epoch, address: address, hand: hand, at: compensated(hostTime),
+                       applyNow: applyNow)
+    }
+    /// Routenvorlauf (Render: Stoppkante in die Zeitachse der Einträge).
+    var routeAdvance: UInt64 { advance.load(ordering: .relaxed) }
+
     init(ringCapacity: Int = AUEventRing.capacity, pendingCapacity: Int = AUEventQueue.pendingCapacity) {
         tickRing = AUEventRing(capacity: ringCapacity)
         mainRing = AUEventRing(capacity: ringCapacity)
@@ -314,6 +342,35 @@ final class AUEventQueue {
         push(tickRing, AUEvent.pack(b0, b1, b2), compensated(hostTime), epoch, address: 0, isParameter: false)
     }
 
+    /// Ergebnis eines Tick-Push mit Rückmeldung (MIDI-CC-Kurven, Codex 107-1): übernommen (mit der Generation, unter
+    /// der das Ereignis eingereiht wurde), ignoriert (kein aktives Instrument, andere Belegung) oder voll.
+    enum TickPush: Equatable { case accepted(UInt32), ignored, full }
+
+    /// Freihaltung im Tick-Ring für CC-Kurven (Codex 107-2): Noten und Abschlüsse finden immer noch Platz.
+    static let ccRingReserve = AUEventRing.capacity / 2
+
+    /// MIDI-CC einer Automationskurve: wie `pushFromTick`, aber mit Rückmeldung und Freihaltung im Ring.
+    @inline(__always)
+    func pushCCFromTick(_ number: UInt8, _ value: UInt8, at hostTime: UInt64, epoch: UInt32) -> TickPush {
+        let gen = loadGeneration()                                          // vor Aktiv (R10-01)
+        guard active.load(ordering: .acquiring) else { return .ignored }
+        guard epoch == occupancy.load(ordering: .acquiring) else { return .ignored }
+        let e = AUEvent(hostTime: compensated(hostTime), packed: AUEvent.pack(0xB0, number & 0x7F, value & 0x7F),
+                        generation: gen, epoch: epoch, address: 0, isParameter: false, isLive: false)
+        if tickRing.push(e, keepFree: Self.ccRingReserve) { return .accepted(gen) }
+        rejected.wrappingIncrement(ordering: .relaxed)
+        return .full
+    }
+
+    /// Stand, unter dem ein früher angenommener CC-Wert noch gilt: aktuelle Generation, nil ohne aktives Instrument
+    /// oder bei anderer Belegung. Ändert sich die Generation (Not-Aus, Aus/Ein, neue Instanz), ist der Wert verloren.
+    @inline(__always)
+    func ccStamp(epoch: UInt32) -> UInt32? {
+        let gen = loadGeneration()
+        guard active.load(ordering: .acquiring), epoch == occupancy.load(ordering: .acquiring) else { return nil }
+        return gen
+    }
+
     /// Geplanter Zeitpunkt minus Routenlatenz (nie 0 — 0 heißt „sofort").
     @inline(__always)
     private func compensated(_ hostTime: UInt64) -> UInt64 {
@@ -378,9 +435,28 @@ final class AUEventQueue {
         guard (epoch ?? current) == current else { return .ignored }
         let e = AUEvent(hostTime: 0, packed: AUEvent.pack(b0, b1, b2),
                         generation: gen, epoch: current, isLive: true)
-        if liveRing.push(e, keepFree: release ? 0 : Self.liveReleaseReserve) { return .accepted }
+        if liveRing.push(e, keepFree: release ? 0 : Self.liveNormalReserve) { return .accepted }
         rejected.wrappingIncrement(ordering: .relaxed)
         return .full
+    }
+
+    /// Parameterwert vom Keyboard (Controller-Zuweisung, v1.20.453): Live-Ring, Produzent ist wie bei `pushLive` der
+    /// Empfangsthread des Keyboard-Eingangs (`LiveKeys`). Sofort (nächster Block, Offset 0), gebunden an die Belegung,
+    /// für die die Zuweisung aufgelöst wurde; der Vorrat für Abschlüsse bleibt frei. true = übernommen.
+    @inline(__always) @discardableResult
+    func pushLiveParameter(address: UInt64, value: Float, epoch: UInt32, release: Bool = false) -> Bool {
+        let gen = loadGeneration()                                          // vor Aktiv (R10-01)
+        guard active.load(ordering: .acquiring), epoch == occupancy.load(ordering: .acquiring) else { return false }
+        let e = AUEvent(hostTime: 0, packed: value.bitPattern, generation: gen, epoch: epoch,
+                        address: address, isParameter: true, isLive: true)
+        // Derselbe Ring wie die Noten (Codex 168: Reihenfolge zwischen Parameter und Anschlag bleibt), aber eigener
+        // Vorrat (Codex 167): die Rückkehr eines Tasters/Haltens darf nur bis zum Vorrat der Note-Offs füllen, nie in
+        // ihn hinein. Je Zuweisung steht höchstens eine Rückkehr im Vorrat aus (ein Einschalten braucht den vollen
+        // Normalabstand, eine Rückkehr folgt nur auf ein angenommenes Einschalten), eine Warteschlange gehört einem
+        // Kanal mit höchstens `maxPerChannel` Zuweisungen.
+        if liveRing.push(e, keepFree: release ? Self.liveReleaseReserve : Self.liveNormalReserve) { return true }
+        rejected.wrappingIncrement(ordering: .relaxed)
+        return false
     }
 
     /// Aktuelle Belegung (Live-Spiel bindet Abschlüsse daran).
@@ -392,7 +468,12 @@ final class AUEventQueue {
     /// höchstens ein Abschluss aus, dazu Pedal und Tonhöhe: 130 ≤ Vorrat — ein Abschluss findet
     /// immer Platz, in derselben Reihenfolge hinter seinem Anschlag, an dessen Belegung gebunden.
     static let liveRingCapacity = 512
+    /// Ring der Controller-Zuweisungen und sein Vorrat für Abschlüsse (eine Rückkehr je Zuweisung des Kanals).
     static let liveReleaseReserve = 136
+    /// Vorrat für die Rückkehr von Tastern/Halten der Controller-Zuweisungen (v1.20.456), über dem der Note-Offs.
+    static let controlReleaseReserve = ControllerMapping.maxPerChannel
+    /// Freizuhaltender Platz für Anschläge, Regler und Einschaltwerte.
+    static let liveNormalReserve = liveReleaseReserve + controlReleaseReserve
 
     @inline(__always)
     private func push(_ ring: AUEventRing, _ packed: UInt32, _ hostTime: UInt64, _ epoch: UInt32?,
@@ -528,7 +609,7 @@ final class AUEventQueue {
             lastPrunedGeneration = gen; lastPrunedOccupancy = occ
             limited = drain(mainRing, gen: &gen, occ: &occ, drained: &drained, bound: bound)
             limited = drain(liveRing, gen: &gen, occ: &occ, drained: &drained, coalesce: true, bound: bound) || limited
-            limited = drain(tickRing, gen: &gen, occ: &occ, drained: &drained, bound: bound) || limited
+                limited = drain(tickRing, gen: &gen, occ: &occ, drained: &drained, bound: bound) || limited
             #if DEBUG
             _afterSecondDrain?()
             #endif
@@ -593,7 +674,11 @@ final class AUEventQueue {
                 if hostValid, p.hostTime > hostStart, ticksPerFrame > 0 {
                     offset = min(max(frames, 1) - 1, Int(Double(p.hostTime - hostStart) / ticksPerFrame))
                 }
-                if p.isParameter { calls += 1; emitParameter(offset, p.address, Float(bitPattern: p.packed), p.epoch, p.hostTime) }
+                if p.isParameter {
+                    guard !paramAuto.owns(address: p.address, epoch: p.epoch) else { continue }
+                    calls += 1
+                    emitParameter(offset, p.address, Float(bitPattern: p.packed), p.epoch, p.hostTime)
+                }
                 else if drums { calls += emitDrum(offset, p.packed, emit) }
                 else { calls += 1; emit(offset, p.packed) }
             } else {

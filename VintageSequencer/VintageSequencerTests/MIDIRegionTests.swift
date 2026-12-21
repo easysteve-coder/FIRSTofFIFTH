@@ -1012,6 +1012,19 @@ private func ms(_ a: UInt64, _ b: UInt64) -> Double {
         r.stop()
     }
 
+    /// Codex 106/D5: vor dem Ersetzen des Dokuments wird der laufende Take wie vor Undo eingeordnet — der gehaltene Ton
+    /// steht danach im alten Projekt (und damit in seiner Rückwegsicherung), statt beim Laden verworfen zu werden.
+    @Test func replacementSettlesTheRunningTakeFirst() throws {
+        let r = try Rig()
+        r.key(true, 67, at: 0)                       // gehalten, noch kein Off
+        r.advance(to: 300)
+        r.rec.poll()
+        #expect(r.notes().isEmpty, "gehaltener Ton noch nicht geschrieben")
+        r.grouped { #expect(r.engine.settleMIDIRecordingForReplacement()) }
+        #expect(r.notes().contains { $0.2 == 67 }, "gehaltener Ton bis jetzt geschrieben")
+        r.stop()
+    }
+
     /// Live-Wechsel A (4/4) → B (3/4) am Taktstrich, Main zieht erst danach nach: A bekommt alles
     /// bis zur Grenze in seiner Taktart, nichts danach (R28f-04).
     @Test func livePatternSwitchClosesAtTheBoundaryOfA() throws {
@@ -1097,9 +1110,10 @@ private func ms(_ a: UInt64, _ b: UInt64) -> Double {
         let p: UInt64 = 1_000_000
         let base: UInt64 = 10_000_000_000
         var link: MIDIRecordLink { r.engine._midiRecordLink }
-        func push(session: UInt32 = 9, act: UInt32 = 1, host: UInt64, pos: Int32, pulse: UInt64? = nil, loop: Int32 = 192, offset: UInt64 = 0) {
+        func push(session: UInt32 = 9, act: UInt32 = 1, host: UInt64, pos: Int32, pulse: UInt64? = nil, loop: Int32 = 192, offset: UInt64 = 0,
+                  origin: Int = 0) {
             link.records.push(MIDIPulseRecord(seq: next(), key: key, session: session, activation: act, host: host, heard: host + offset,
-                                              pulseMach: pulse ?? p, pos: pos, loopPulses: loop, kind: .pulse))
+                                              pulseMach: pulse ?? p, pos: pos, loopPulses: loop, kind: .pulse, origin: origin))
         }
         func absent(session: UInt32 = 9, act: UInt32 = 2, host: UInt64) {
             link.records.push(MIDIPulseRecord(seq: next(), key: key, session: session, activation: act, host: host, heard: host,
@@ -1474,6 +1488,63 @@ private func ms(_ a: UInt64, _ b: UInt64) -> Double {
         #expect(n.count == 1, "\(n)")
         if let a = n.first { #expect(a.0 == 80 && a.1 == 120, "Ende am letzten Puls vor der Lücke: \(a)") }
         #expect(r.hint == r.s.midiRecordIncomplete)
+    }
+
+    /// Schnitt ohne Lücke (R1c, Codex 91-6): dieselbe Spur startet bei gleicher Aktivierung und lückenlosen Pulsen neu — der
+    /// Lauf endet an der hörbaren Kante des Schnitts, eine gehaltene Taste endet dort, danach zählt die Lage ab dem neuen Clip.
+    @Test func cutWithoutGapStartsANewRun() throws {
+        let r = try Rig(start: false)
+        let s = pulses(r)
+        for i in 0..<5 { s.push(host: s.base + UInt64(i) * s.p, pos: Int32(i)) }
+        for i in 5..<9 { s.push(host: s.base + UInt64(i) * s.p, pos: Int32(i - 5), origin: 5) }
+        s.key(true, 60, at: s.base + 2 * s.p)
+        s.key(false, 60, at: s.base + 7 * s.p)
+        s.key(true, 62, at: s.base + 6 * s.p)
+        s.key(false, 62, at: s.base + 7 * s.p)
+        s.end(host: s.base + 9 * s.p)
+        r.rec._now = { s.base + 100 * s.p }
+        r.grouped { r.rec.transportDidStop(session: 9, natural: nil) }
+        r.grouped { r.rec.poll() }
+        let n = r.notes().map { [$0.0, $0.1, $0.2] }.sorted { $0[2] < $1[2] }
+        #expect(n == [[80, 120, 60], [40, 40, 62]], "\(n)")
+        #expect(r.rec.registeredTakes == 2)
+    }
+
+    /// Codex 94-1: Schnitt mit „Fortsetzen“ bei gleichem Ursprung, mit echtem Tick bis zum Recorder — der Bereichswechsel
+    /// beendet den Lauf: eine über den Schnitt gehaltene Taste endet an der Kante, ein Anschlag danach ist ein zweiter Take.
+    @Test func cutWithResumeEndsTheRunWithTheRealTick() throws {
+        let r = try Rig(bars: 4, start: false)
+        let row = r.td.row
+        r.engine.replaceSong(Song(scenes: [SongScene(pattern: 0, bars: 2, rows: [SongRowCell(row: row, regions: [
+            RowRegion(pattern: 0, from: 0, to: 1, phase: .clip),
+            RowRegion(pattern: 0, from: 1, to: 2, phase: .resume, cut: true)])])], enabled: true, loops: false))
+        r.start()
+        r.key(true, 60, at: 94 * 40)
+        r.key(false, 60, at: 98 * 40)
+        r.key(true, 62, at: 100 * 40)
+        r.key(false, 62, at: 102 * 40)
+        r.advance(to: 110 * 40)
+        r.stop()
+        let n = r.notes()
+        #expect(n.first { $0.2 == 60 }?.1 == 80, "endet am Schnitt: \(n)")
+        #expect(n.contains { $0.2 == 62 })
+        #expect(r.rec.registeredTakes == 2, "\(r.rec.registeredTakes)")
+    }
+
+    /// Gegenprobe: ohne Schnitt und mit gleicher Phase sind die Stücke ein Clip — ein Lauf, die Taste klingt über die Grenze.
+    @Test func touchingPiecesWithoutCutKeepOneRun() throws {
+        let r = try Rig(bars: 4, start: false)
+        let row = r.td.row
+        r.engine.replaceSong(Song(scenes: [SongScene(pattern: 0, bars: 2, rows: [SongRowCell(row: row, regions: [
+            RowRegion(pattern: 0, from: 0, to: 1, phase: .clip),
+            RowRegion(pattern: 0, from: 1, to: 2, phase: .clip)])])], enabled: true, loops: false))
+        r.start()
+        r.key(true, 60, at: 94 * 40)
+        r.key(false, 60, at: 98 * 40)
+        r.advance(to: 110 * 40)
+        r.stop()
+        #expect(r.notes().first { $0.2 == 60 }?.1 == 160, "\(r.notes())")
+        #expect(r.rec.registeredTakes == 1)
     }
 
     /// Lage zwischen zwei Pulsen über ihren tatsächlichen Abstand (R28i-05), größer und kleiner

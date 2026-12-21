@@ -65,39 +65,29 @@ struct TrackRowView: View {
 
     @ViewBuilder
     private var trackContextMenu: some View {
-        Menu {
-            Button {
-                insertTrackBelow(kind: .step)
-            } label: {
-                Label(s.addStepTrack, systemImage: "square.grid.3x2")
+        Button(s.insertTrackBelow + " …") {
+            NSMenu.popUpAtMouse {
+                .of([ClosureMenuItem(title: s.addStepTrack, checked: false) { insertTrackBelow(kind: .step) },
+                     ClosureMenuItem(title: s.addCCTrack, checked: false) { insertTrackBelow(kind: .cc) },
+                     ClosureMenuItem(title: s.addMIDITrack, checked: false) { insertTrackBelow(kind: .midi) },
+                     ClosureMenuItem(title: s.addAudioLoopTrack, checked: false) {
+                         engine.addAudioLoopTrackUndoable(actionName: s.undoAddTrack)
+                     }.with(enabled: engine.rack.canAddChannel)])
             }
-            Button {
-                insertTrackBelow(kind: .cc)
-            } label: {
-                Label(s.addCCTrack, systemImage: "dial.min")
-            }
-            Button {
-                insertTrackBelow(kind: .midi)
-            } label: {
-                Label(s.addMIDITrack, systemImage: "pianokeys")
-            }
-            Button {
-                engine.addAudioLoopTrackUndoable(actionName: s.undoAddTrack)
-            } label: {
-                Label(s.addAudioLoopTrack, systemImage: "waveform.circle")
-            }
-            .disabled(!engine.rack.canAddChannel)
-        } label: {
-            Label(s.insertTrackBelow, systemImage: "plus")
         }
 
-        Menu {
-            TrackOutputItems(track: track, directory: engine.rack.directory, s: s)
-        } label: {
-            Label(s.trackOutputMenu, systemImage: "pianokeys")
+        if !track.data.isAudioLoop {
+            Button(s.trackOutputMenu + " …") {
+                NSMenu.popUpAtMouse {
+                    TrackOutputMenu.makeMenu(track: track, directory: engine.rack.directory, engine: engine, s: s) {
+                        UserDefaults.standard.set(true, forKey: "showMixer")
+                    }
+                }
+            }
         }
-
         if track.data.isAudioLoop, let id = track.data.instrumentID {
+            PedalMenuItems(engine: engine, channel: id, s: s)
+            Divider()
             // Aufnahme löschen (Stephan, v1.20.39): wie CLR, auch im Rechtsklick; mit ⌘Z zurück.
             Button(role: .destructive) {
                 engine.clearAudioLoopUndoable(id, actionName: s.undoLoopClear)
@@ -107,7 +97,7 @@ struct TrackRowView: View {
             .disabled(engine.rack.loopMaterial(id) == nil || engine.rack.loopCore(for: id)?.isQuiescent != true)
         }
 
-        if track.lane.kind == .step {
+        if !track.data.isAudioLoop, track.lane.kind == .step {
             // Markieren (v1.20.17): alle Steps, z. B. um sie mit ⌘I auf eine Tonhöhe zu setzen.
             Button {
                 grid.selectAll()
@@ -120,10 +110,13 @@ struct TrackRowView: View {
                 Label(s.editSelectedStepsMenu, systemImage: "slider.horizontal.3")
             }
             .disabled(grid.selectedSteps.isEmpty)
+            // Transponieren mit zwei Klicks (v1.20.225): markierte Steps, sonst alle.
+            TransposeMenu(track: track.data, indices: grid.selectedSteps.isEmpty ? nil : Array(grid.selectedSteps).sorted(),
+                          engine: engine, s: s)
             Divider()
         }
 
-        if track.lane.kind == .step {
+        if !track.data.isAudioLoop, track.lane.kind == .step {
             Toggle(isOn: Binding(
                 get: { track.isDrum },
                 set: { on in
@@ -172,7 +165,6 @@ struct TrackRowView: View {
         } label: {
             Label(s.deleteTrack, systemImage: "trash")
         }
-        .disabled(isOnlyTrack)
     }
 
     private func insertTrackBelow(kind: LaneKind) {
@@ -255,13 +247,16 @@ struct TrackRowView: View {
                 )
             }
             .background(GridWellSurface())
-            .sheet(isPresented: $grid.showMultiEdit) {
-                MultiStepEditView(track: track,
-                                  indices: Array(grid.selectedSteps).sorted(),
-                                  accentColor: accentColor)
-                    .environmentObject(engine)
-                    .onDisappear { grid.selectedSteps = [] }
+            // Eigenes Fenster statt Sheet (v1.20.225, Stephan): kommt nach vorn wie die Einstellungen, verschiebbar.
+            .onValueChange(of: grid.showMultiEdit) { show in
+                guard show else { return }
+                grid.showMultiEdit = false
+                let indices = Array(grid.selectedSteps).sorted()
+                guard !indices.isEmpty else { return }
+                MultiStepEditWindow.shared.open(track: track, indices: indices, accentColor: accentColor, engine: engine,
+                                                onClosed: { [weak grid] in grid?.selectedSteps = [] })
             }
+            .onDisappear { MultiStepEditWindow.shared.closeIfEditing(track.data) }
 
             // Rechter Rand (v1.17.3): Einklappen und Ziehgriff, gleiche Breite für alle Arten.
             rowEdge
@@ -300,17 +295,15 @@ struct TrackRowView: View {
 /// Zeilen-Body mit (Closures sind nicht vergleichbar). Eigene Abhängigkeiten der Zeile
 /// (TrackViewModel, Koordinator, Umgebungswerte) wirken unabhängig davon.
 ///
-/// Verglichen: Identität des ViewModels, Position und die beiden Menüzustände, die von der
-/// Spurzahl abhängen (letzte Spur → nicht nach unten verschiebbar; einzige Spur → nicht
-/// löschbar). Die Spurzahl selbst zählt nicht: sonst liefen beim Anhängen alle Zeilen neu.
+/// Verglichen: Identität des ViewModels, Position und der Menüzustand, der von der Spurzahl
+/// abhängt (letzte Spur → nicht nach unten verschiebbar). Auch die einzige Spur ist seit v1.20.439
+/// löschbar. Die Spurzahl selbst zählt nicht: sonst liefen beim Anhängen alle Zeilen neu.
 /// Die Closures fangen nur Track und Position ein und sind bei gleichen Werten gleichwertig.
 extension TrackRowView: Equatable {
     var isLastTrack: Bool { trackIndex >= trackCount - 1 }
-    var isOnlyTrack: Bool { trackCount <= 1 }
     static func == (lhs: TrackRowView, rhs: TrackRowView) -> Bool {
         lhs.track === rhs.track &&
         lhs.trackIndex == rhs.trackIndex &&
-        lhs.isLastTrack == rhs.isLastTrack &&
-        lhs.isOnlyTrack == rhs.isOnlyTrack
+        lhs.isLastTrack == rhs.isLastTrack
     }
 }

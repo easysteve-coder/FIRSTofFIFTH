@@ -2,7 +2,9 @@ import Foundation
 import AVFoundation
 import AppKit
 import CoreAudioKit
+import SwiftUI
 import Atomics
+import os
 
 // MARK: - PluginLifecycle (v1.18.5, Codex A17-10 — Zerlegung des Racks, Schritt 5)
 //
@@ -30,6 +32,23 @@ final class PluginLifecycle {
 
     // MARK: Laden
 
+    /// Ladezeiten der Plug-ins im Systemprotokoll (v1.20.149, Kategorie „load“, nur Main): Anlegen im
+    /// Hilfsprozess, Wartezeit bis Main, Zustand, Einhängen, Parameterbaum. Lesbar mit
+    /// `log show --predicate 'subsystem == "com.firstoffifth.sequencer" AND category == "load"'`.
+    static let loadLog = Logger(subsystem: "com.firstoffifth.sequencer", category: "load")
+
+    /// Stoppuhr für die Ladezeiten (Millisekunden seit dem letzten Abschnitt).
+    struct LoadClock {
+        private var last = DispatchTime.now().uptimeNanoseconds
+        let start = DispatchTime.now().uptimeNanoseconds
+        mutating func lap() -> Int {
+            let now = DispatchTime.now().uptimeNanoseconds
+            defer { last = now }
+            return Int((now - last) / 1_000_000)
+        }
+        var total: Int { Int((DispatchTime.now().uptimeNanoseconds - start) / 1_000_000) }
+    }
+
     #if DEBUG
     /// Ersetzt das Laden von Plug-ins: der Test bekommt den Abschluss und ruft ihn selbst auf.
     var _instantiateOverride: ((PluginRef, @escaping (AVAudioUnit?) -> Void) -> Void)?
@@ -54,13 +73,77 @@ final class PluginLifecycle {
         // Audioblock, dafür stürzt FoF mit, wenn das Plug-in abstürzt.
         let inProcess = Self.runsInProcess(ref)
         recorder.event("load", ["plugin": ref.name, "inProcess": inProcess])
-        AVAudioUnit.instantiate(with: d, options: inProcess ? [] : .loadOutOfProcess) { [weak self] unit, error in
+        let job = LoadJob(description: d, ref: ref, inProcess: inProcess, completion: completion)
+        if inProcess { start(job, onDone: nil); return }
+        helperQueue.append(job)
+        pumpHelperQueue()
+    }
+
+    // MARK: Laden im Hilfsprozess der Reihe nach (v1.20.151)
+    //
+    // macOS legt Plug-ins im Hilfsprozess nacheinander an. Stieß FoF alle Plug-ins eines Projekts
+    // zugleich an, war der Hilfsprozess beim Setzen des Klangzustands (`fullState`, synchron) noch
+    // mit dem nächsten Anlegen beschäftigt: jedes Setzen wartete die Zeitgrenze von 1 s ab und
+    // blockierte Main (iMac, 9 Instrumente + 16 Effekte: 10 × 1000 ms). Jetzt genau ein Auftrag
+    // zur Zeit: der nächste beginnt erst, wenn der Abschluss des vorigen (Zustand, Einhängen im
+    // Rack) gelaufen ist. Antwortet ein Auftrag nicht, geht es nach `helperLoadTimeout` weiter.
+
+    private struct LoadJob {
+        let description: AudioComponentDescription
+        let ref: PluginRef
+        let inProcess: Bool
+        let completion: (AVAudioUnit?) -> Void
+    }
+    private var helperQueue: [LoadJob] = []
+    private var helperBusy = false
+    private var helperJob = 0
+    static var helperLoadTimeout: TimeInterval = 30
+    /// Aufträge, die noch auf den Hilfsprozess warten (Tests, Diagnose).
+    var waitingHelperLoads: Int { helperQueue.count }
+
+    #if DEBUG
+    /// Ersetzt `AVAudioUnit.instantiate` (Tests der Reihenfolge); Abschluss auf beliebigem Thread.
+    var _instantiateBackend: ((AudioComponentDescription, @escaping (AVAudioUnit?) -> Void) -> Void)?
+    #endif
+
+    private func pumpHelperQueue() {
+        guard !helperBusy, !helperQueue.isEmpty else { return }
+        let job = helperQueue.removeFirst()
+        helperBusy = true
+        helperJob &+= 1
+        let mine = helperJob
+        let release: (Bool) -> Void = { [weak self] timedOut in
+            guard let self, self.helperJob == mine, self.helperBusy else { return }
+            if timedOut { Self.loadLog.notice("timeout \(job.ref.name, privacy: .public): next load starts") }
+            self.helperBusy = false
+            self.pumpHelperQueue()
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.helperLoadTimeout) { release(true) }
+        start(job, onDone: { release(false) })
+    }
+
+    private func start(_ job: LoadJob, onDone: (() -> Void)?) {
+        let requested = DispatchTime.now().uptimeNanoseconds
+        let finish: (AVAudioUnit?, Error?) -> Void = { [weak self] unit, error in
+            let created = DispatchTime.now().uptimeNanoseconds
             DispatchQueue.main.async {
+                let now = DispatchTime.now().uptimeNanoseconds
+                Self.loadLog.notice("""
+                    instantiate \(job.ref.name, privacy: .public) ok=\(unit != nil) inProcess=\(job.inProcess) \
+                    create=\((created - requested) / 1_000_000)ms mainWait=\((now - created) / 1_000_000)ms
+                    """)
                 if let error {
-                    self?.recorder.event("loadError", ["plugin": ref.name, "error": "\(error)"])
+                    self?.recorder.event("loadError", ["plugin": job.ref.name, "error": "\(error)"])
                 }
-                completion(unit)
+                job.completion(unit)          // Rack setzt hier Zustand und hängt ein
+                onDone?()
             }
+        }
+        #if DEBUG
+        if let backend = _instantiateBackend { backend(job.description) { finish($0, nil) }; return }
+        #endif
+        AVAudioUnit.instantiate(with: job.description, options: job.inProcess ? [] : .loadOutOfProcess) { unit, error in
+            finish(unit, error)
         }
     }
 
@@ -208,8 +291,13 @@ final class PluginLifecycle {
                 guard frameCount > 0 else { q.zeroBlocks.wrappingIncrement(ordering: .relaxed); return }
                 // Mehrere Ausgangsbusse (v1.19.0): nur der erste Aufruf des Zyklus stellt zu.
                 guard binding.beginsCycle(ts, frames: frameCount) else { return }
-                // Feste Bindung an die Belegung dieser Instanz (R29v-02); Klang aus dem Katalog
-                // (v1.20.75) als SysEx vor den Ereignissen des Blocks, im selben Eintritt (R29y-03).
+                // Read vor Note-On derselben Samplekante. Während der SysEx-Übernahme
+                // bleibt Read gesperrt. SysEx und MIDI teilen weiter den Eintritt in q.render.
+                q.paramAuto.render(epoch: occupancy, current: { q.occupancyEpoch }, advance: q.routeAdvance, hostStart: ts.mHostTime,
+                                   hostValid: ts.mFlags.contains(.hostTimeValid), frames: Int(frameCount),
+                                   ticksPerFrame: ticksPerFrame) { offset, ramp, address, value in
+                    scheduleParameter(q.immediateOffset(offset), AUAudioFrameCount(max(0, ramp)), address, value)
+                }
                 q.render(bound: occupancy, hostStart: ts.mHostTime,
                          hostValid: ts.mFlags.contains(.hostTimeValid),
                          frames: Int(frameCount),
@@ -244,6 +332,8 @@ final class PluginLifecycle {
         let ticksPerFrame = Self.hostTicksPerSecond / sampleRate
         let binding = binding ?? HostBinding()
         binding.ticksPerFrame.store(ticksPerFrame.bitPattern, ordering: .relaxed)
+        // Belegung bei der Installation (R26-02): ein überholter Observer entnimmt nichts für seinen Nachfolger.
+        let installed = queue.takeUnretainedValue().occupancyEpoch
         return unit.auAudioUnit.token(byAddingRenderObserver: { flags, timestamp, frameCount, _ in
             guard flags.contains(.unitRenderAction_PreRender) else { return }
             let ts = timestamp.pointee
@@ -251,11 +341,17 @@ final class PluginLifecycle {
             binding.renders.wrappingIncrement(ordering: .relaxed)
             queue._withUnsafeGuaranteedRef { q in
                 guard frameCount > 0 else { q.zeroBlocks.wrappingIncrement(ordering: .relaxed); return }
+                // An die Installationsbelegung gebunden (R28-06): ein überholter Observer stellt nichts zu.
+                q.paramAuto.render(epoch: installed, current: { q.occupancyEpoch }, advance: q.routeAdvance, hostStart: ts.mHostTime,
+                                   hostValid: ts.mFlags.contains(.hostTimeValid), frames: Int(frameCount),
+                                   ticksPerFrame: ticksPerFrame) { offset, ramp, address, value in
+                    scheduleParameter(q.immediateOffset(offset), AUAudioFrameCount(max(0, ramp)), address, value)
+                }
                 q.render(hostStart: ts.mHostTime,
                          hostValid: ts.mFlags.contains(.hostTimeValid),
                          frames: Int(frameCount),
-                         ticksPerFrame: ticksPerFrame, emit: { _, _ in },
-                         emitParameter: { offset, address, value in
+                         ticksPerFrame: ticksPerFrame, bound: installed, emit: { _, _ in },
+                         emitParameterTimed: { offset, address, value, _, _ in
                     scheduleParameter(q.immediateOffset(offset), 0, address, value)
                 })
             }
@@ -284,6 +380,7 @@ final class PluginLifecycle {
 
     /// Öffnet den Editor oder holt ein offenes Fenster nach vorn.
     func openEditor(_ key: Editor, unit: AVAudioUnit, title: String) {
+        HangWatchdog.mark("Editor öffnen: \(title)"); defer { HangWatchdog.mark("Editor öffnen fertig") }
         if let w = windows[key] {
             // Beim Schließen verworfene Größenmeldungen nachholen (R21-06).
             if let size = w.contentViewController?.preferredContentSize { Self.follow(w, size) }
@@ -310,6 +407,7 @@ final class PluginLifecycle {
     }
 
     func closeEditor(_ key: Editor) {
+        HangWatchdog.mark("Editor schließen: \(windows[key]?.title ?? "?")"); defer { HangWatchdog.mark("Editor schließen fertig") }
         pending.remove(key)
         sizeObservers.removeValue(forKey: key)?.invalidate()
         fullScreenObservers.removeValue(forKey: key).map(NotificationCenter.default.removeObserver)
@@ -337,7 +435,7 @@ final class PluginLifecycle {
     /// `requestViewController` liefert bei out-of-process geladenen AUs immer einen
     /// (entfernten) Controller — auch für Plug-ins OHNE eigene Oberfläche; dessen View ist
     /// dann 1 × 1 Punkt groß (z. B. AUMatrixReverb). Ein so kleiner oder fehlender Editor
-    /// wird durch die Parameteransicht des Systems ersetzt. Die Fenstergröße folgt der
+    /// wird durch die FoF-Regleransicht ersetzt. Die Fenstergröße folgt der
     /// tatsächlichen Editorgröße.
     private func makeEditorWindow(for unit: AVAudioUnit, title: String, store: @escaping (NSWindow?) -> Void) {
         unit.auAudioUnit.requestViewController { controller in
@@ -345,21 +443,11 @@ final class PluginLifecycle {
                 var vc = controller
                 var size = Self.editorSize(of: controller)
                 if size == nil {
-                    let generic = AUGenericView(audioUnit: unit.audioUnit)
-                    var frame = generic.frame
-                    // Gleiche Prüfung wie für gelieferte Editoren (R23-05), dann die Ersatzgrenzen.
-                    if !Self.validSize(frame.size) { frame.size = NSSize(width: 520, height: 320) }
-                    if frame.width < 200 { frame.size.width = 520 }
-                    if frame.height < 80 { frame.size.height = 320 }
-                    frame.size.height = min(frame.height, 640)
-                    frame.size.width = min(frame.width, 1600)
-                    let scroll = NSScrollView(frame: NSRect(origin: .zero, size: frame.size))
-                    scroll.hasVerticalScroller = true
-                    scroll.drawsBackground = false
-                    scroll.documentView = generic
                     let host = NSViewController()
-                    host.view = scroll
-                    vc = host; size = frame.size
+                    host.view = NSHostingView(rootView: PluginControls(unit: unit))
+                    vc = host
+                    let count = unit.auAudioUnit.parameterTree?.allParameters.count ?? 0
+                    size = NSSize(width: count <= 3 ? 470 : 760, height: min(640, 210 + (count / 5) * 136))
                 }
                 guard let vc, let size else { store(nil); return }
                 let w = NSWindow(contentViewController: vc)

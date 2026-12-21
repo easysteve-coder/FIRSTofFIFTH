@@ -29,5 +29,8 @@ final class TransportState: ObservableObject {
     @Published var isPlaying:           Bool      = false
     @Published var clockMode:           ClockMode = .internal
     @Published var currentPatternIndex: Int       = 0
+    /// Im Editor gezeigtes Pattern (Plan A1, v1.20.363): folgt dem spielenden, solange beide gleich sind; ein Clip im
+    /// laufenden Song oder die Patternwahl im Song zeigt ein anderes, ohne die Wiedergabe zu ändern.
+    @Published var editedPatternIndex: Int        = 0
     @Published var queuedPatternIndex:  Int?      = nil
 }

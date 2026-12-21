@@ -104,7 +104,7 @@ struct LiveKeysTests {
         let q = r.queue(0)
         var filled = 0
         while q.pushLive(0x90, 61, 1) { filled += 1 }       // bis zum Vorrat füllen
-        #expect(filled == AUEventQueue.liveRingCapacity - AUEventQueue.liveReleaseReserve - 2)
+        #expect(filled == AUEventQueue.liveRingCapacity - AUEventQueue.liveNormalReserve - 2)
         r.keys.receive(0x80, 60, 0)                        // Off → Vorrat
         r.keys.receive(0xB0, 64, 0)                        // physisches Pedal aus → Vorrat
         #expect(r.keys.releaseRejected.load(ordering: .relaxed) == 0)

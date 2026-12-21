@@ -420,7 +420,8 @@ final class FreezeCore {
                                              blockHost: host, tpf: tpf, fadeFrames: fadeFrames, l: l + cursor, r: r + cursor) }
                 cursor = off
             }
-            apply(e, session: session, end: end, host: host, tpf: tpf)
+            apply(e, session: session, end: end, host: host, tpf: tpf,
+                  prerollHost: UInt64(max(0, Double(take.prerollFrames) * tpf)))
         }
         if cursor < frames {
             mixSegment(take, takeEpoch: takeEpoch, segHost: hostAt(cursor), frames: frames - cursor,
@@ -431,10 +432,13 @@ final class FreezeCore {
     /// Ein Ereignis an seinem Zeitpunkt: schneidet die schon begonnenen Stimmen; ein Start belegt
     /// einen Platz, bei `voiceCount` lebenden Stimmen blendet die früheste ab hier aus.
     @inline(__always)
-    private func apply(_ e: BlockEvent, session: UInt32, end: UInt64, host: UInt64, tpf: Double) {
+    private func apply(_ e: BlockEvent, session: UInt32, end: UInt64, host: UInt64, tpf: Double, prerollHost: UInt64) {
         let voices = self.voices
+        // Start am Schleifenanfang mit Vorlauf (R9zj-01): die neue Stimme ist bis zum Schleifenanfang still — die alte
+        // klingt bis dorthin weiter und wird erst dort geschnitten, nicht schon am früheren Startzeitpunkt.
+        let cutAt = e.address != Self.cutAddress && e.value < 0 ? e.time &+ prerollHost : e.time
         for v in 0..<Self.slotCount where voices[v].active && voices[v].startHost <= e.time {
-            voices[v].cutHost = min(voices[v].cutHost, e.time)
+            voices[v].cutHost = min(voices[v].cutHost, cutAt)
         }
         guard e.address != Self.cutAddress else { return }
         var live = 0, victim = -1, oldest = Int.max, free = -1

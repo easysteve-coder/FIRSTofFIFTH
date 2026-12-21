@@ -165,6 +165,32 @@ private func future() -> UInt64 { mach_absolute_time() + 5_000_000_000 }
         #expect(out.count(0xFC) == 0, "kein zweites 0xFC")
     }
 
+    /// Externer Stopp (R9e-05, R9j-02, R9k-01): Audio endet auf Paketzeit plus Vorlauf des siegreichen Stopps; ein
+    /// zweiter Stopp ändert sie nicht, und jede Folgesitzung nimmt nur die Kante ihres eigenen Stopps.
+    @Test func externalStopEdgeBelongsToItsSession() {
+        let engine = SequencerEngine()
+        engine.setClockMode(.external)
+        defer { engine.stop(); engine._stopClock = nil }
+        let base = mach_absolute_time() &+ 1_000_000_000
+        engine._stopClock = base &+ 900_000_000                        // Main schließt deutlich später ab
+        engine._receive(.start)
+        #expect(engine.isPlaying)
+        // Neustart in Sitzung A: Kante A.
+        engine._receive(.start, packetTime: base)
+        let edgeA = engine._lastAudioStopAt ?? 0
+        #expect(edgeA > base && edgeA < base &+ 900_000_000)
+        #expect(engine.isPlaying)
+        // Stopp der Folgesitzung B: ihre eigene Kante, nicht die von A und nicht Mains Uhrzeit.
+        engine._receive(.stop, packetTime: base &+ 100_000_000)
+        let edgeB = engine._lastAudioStopAt ?? 0
+        #expect(edgeB &- edgeA == 100_000_000)
+        #expect(!engine.isPlaying)
+        // Zweiter Stopp ohne laufende Sitzung: keine neue Kante, kein Abschluss.
+        engine._lastAudioStopAt = nil
+        engine._receive(.stop, packetTime: base &+ 200_000_000)
+        #expect(engine._lastAudioStopAt == nil)
+    }
+
     /// Codex TI-02: Ausgabe nach Ursprung. Externer Neustart und externer Stopp geben keine
     /// Transportbefehle aus; lokaler Stopp gibt 0xFC, lokales Play während eines Abschlusses im
     /// EXT-Modus 0xFA beim Start der Folgesitzung.

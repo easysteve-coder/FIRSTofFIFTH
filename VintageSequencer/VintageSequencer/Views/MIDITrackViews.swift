@@ -101,7 +101,9 @@ struct MIDITrackHeaderView: View {
             }
             HStack(spacing: 4) {
                 Button {
-                    if case .instrument(let ch) = track.data.output, engine.rack.isFrozen(ch) { engine.frozenChannelNeeded(ch) }
+                    // Auftauen nur für eine Spur, die aufnehmen darf (Codex 96-1).
+                    if case .instrument(let ch) = track.data.output, engine.rack.isFrozen(ch),
+                       engine.recordableTrack(track.id) != nil { engine.frozenChannelNeeded(ch) }
                     engine.midiRecorder.toggle(track.id, actionName: s.undoMIDIRecording, regionName: s.midiRecordingName)
                     engine.stepSelection.laneFocus.set(track.id)     // das Keyboard spielt diese Spur
                 } label: {
@@ -374,14 +376,14 @@ struct MIDIRegionLaneView: View {
                               beatTicks: beatTicks, selected: selected, color: color)
                 }
                 .frame(width: width, height: geo.size.height)
-                .laneScrollShift()
+                .laneScrollShift(stepWidthState.preview)
                 .allowsHitTesting(false)
 
                 PlayheadReader(trackID: track.id) { hit in
                     if let hit {
                         MIDIPlayheadLine(hit: hit, slot: slot, loopTicks: loop, bpm: { engine.bpm })
                             .frame(width: width, height: geo.size.height)
-                            .laneScrollShift()
+                            .laneScrollShift(stepWidthState.preview)
                             .allowsHitTesting(false)
                     }
                 }

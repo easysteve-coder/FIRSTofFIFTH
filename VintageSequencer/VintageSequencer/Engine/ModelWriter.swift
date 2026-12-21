@@ -25,6 +25,8 @@ func registerReversibleUndo<T: AnyObject>(
 ) {
     // Ein Schritt mit Transportvertrag nur im Projektverlauf, der ihn vor dem Ausführen prüft (R20-02).
     if tag != nil, !(um is DocumentUndoManager) { return }
+    (um as? DocumentUndoManager)?.openIfSealed()          // nach einer abgeschlossenen Gruppe eine eigene (R37-04)
+    defer { (um as? DocumentUndoManager)?.noteRegistered() }   // nach dem Eintrag: auch die automatisch geöffnete Gruppe zählt (R39-02)
     um.registerUndo(withTarget: target) { t in
         backward(t)
         registerReversibleUndo(um: um,
@@ -243,6 +245,17 @@ struct ModelWriter {
                                        backward: { t in t.humanize = old; t.changed.send() })
             }
 
+        case let .setDiceSeed(trackID, old, new):
+            assert(td.id == trackID,
+                   "ModelWriter: trackID mismatch — command targets \(trackID), got \(td.id)")
+            td.diceSeed = new
+            td.changed.send()
+            if let um = undoManager, old != new {
+                registerReversibleUndo(um: um, target: td, actionName: command.undoActionName,
+                                       forward:  { t in t.diceSeed = new; t.changed.send() },
+                                       backward: { t in t.diceSeed = old; t.changed.send() })
+            }
+
         case let .setScaleRoot(trackID, _, new):
             assert(td.id == trackID,
                    "ModelWriter: trackID mismatch — command targets \(trackID), got \(td.id)")
@@ -443,9 +456,9 @@ struct ModelWriter {
             // Wertgrenzen auch auf dem Schreibweg (R28-02); Überfüllung wird nicht geschrieben
             // (R28b-03) — die Aufrufer prüfen vorher `fitsLimits` und zeigen einen Hinweis.
             guard MIDIRegion.fitsLimits(newRaw) else { return }
-            let new = MIDIRegion.clamped(newRaw)
-            let old = MIDIRegion.clamped(old)
             let lane = td.lane
+            let new = MIDIRegion.clamped(newRaw, maxTicks: lane.maxRegionTicks)
+            let old = MIDIRegion.clamped(old, maxTicks: lane.maxRegionTicks)
             lane.regions = new
             lane.changed.send()
             if let um = undoManager {

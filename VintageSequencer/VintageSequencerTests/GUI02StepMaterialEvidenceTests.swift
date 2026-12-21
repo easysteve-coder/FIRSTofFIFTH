@@ -143,6 +143,7 @@ struct GUI02StepMaterialEvidenceTests {
         for (name, size, width) in [("920", CGSize(width: 920, height: 760), 54.0), ("1600", CGSize(width: 1600, height: 760), 54.0)] {
             let engine = scene()
             engine.stepWidthState.size = width
+            engine.workspaceState.showsArrangement = false   // Pattern-Ansicht: ein neues Projekt startet seit v1.20.163 im Arrangement.
             let host = NSHostingView(rootView: MainView()
                 .environmentObject(NotesStore())
                 .environmentObject(engine).environmentObject(engine.transportState)

@@ -433,7 +433,7 @@ private let tickGap: UInt64 = 20_000_000
 
         let clock = ClockSource()
         clock.bpm = 120
-        clock.onTick = { _, ts in box.ticks.append((ts, mach_absolute_time())) }
+        clock.onTick = { _, ts in box.ticks.append((ts, mach_absolute_time())); return .rejected }
         clock.start(token: 0)
         try? await Task.sleep(nanoseconds: 1_000_000_000)
         clock.stop()
@@ -451,5 +451,107 @@ private let tickGap: UInt64 = 20_000_000
         #expect(leads.allSatisfy { $0 <= tickMach + (ClockSource.emitMarginNs + 1_000_000) * nsToMach },
                 "Tick früher als Intervall + Marge ausgegeben")
         #expect(!clock.isRunning)
+    }
+
+    /// Etappe 8a, Schritt 1: der Tick bestimmt den Abstand zum nächsten; das Raster wechselt genau am Puls,
+    /// die Weckfrist des Folgeticks bleibt Marge vor dem schon geplanten Zeitpunkt (Codex 35 B1).
+    @Test func tickReturnSetsTheNextInterval() async {
+        final class Box: @unchecked Sendable { var ticks: [(ts: UInt64, emit: UInt64)] = [] }
+        let box = Box()
+        box.ticks.reserveCapacity(256)
+        var mb = mach_timebase_info_data_t(); mach_timebase_info(&mb)
+        let nsToMach = Double(mb.denom) / Double(mb.numer)
+        func iv(_ bpm: Double) -> Double { (60_000_000_000.0 / (bpm * 24.0)) * nsToMach }
+        let clock = ClockSource()
+        clock.bpm = 120
+        clock.onTick = { _, ts in
+            box.ticks.append((ts, mach_absolute_time()))
+            return ClockReply(bpm: box.ticks.count <= 10 ? 120 : (box.ticks.count <= 20 ? 60 : 300), shift: 0)
+        }
+        clock.start(token: 0)
+        try? await Task.sleep(nanoseconds: 900_000_000)
+        clock.stop()
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        let t = box.ticks
+        #expect(t.count >= 24, "nur \(t.count) Ticks")
+        guard t.count >= 24 else { return }
+        for k in 0..<23 {
+            let want = k < 10 ? iv(120) : (k < 20 ? iv(60) : iv(300))
+            #expect(abs(Double(t[k + 1].ts) - Double(t[k].ts) - want) <= 2, "Abstand \(k)→\(k + 1)")
+        }
+        // Folgetick nach einem Wechsel: höchstens neues Intervall + Marge Vorlauf.
+        for k in 1..<23 {
+            let gap = Double(t[k].ts) - Double(t[k - 1].ts)
+            #expect(Double(t[k].ts) - Double(t[k].emit) <= gap + (ClockSource.emitMarginNs + 1_000_000) * nsToMach)
+        }
+    }
+
+    /// Codex 37 B2: nach einem verspäteten Puls behält jeder Tick mindestens die Marge Vorlauf; Zeitstempel steigen.
+    @Test func aLateTickKeepsTheMinimumLeadAfterwards() async {
+        final class Box: @unchecked Sendable { var ticks: [(ts: UInt64, emit: UInt64)] = [] }
+        let box = Box()
+        box.ticks.reserveCapacity(256)
+        var mb = mach_timebase_info_data_t(); mach_timebase_info(&mb)
+        let nsToMach = Double(mb.denom) / Double(mb.numer)
+        let clock = ClockSource()
+        clock.bpm = 300
+        clock.onTick = { _, ts in
+            box.ticks.append((ts, mach_absolute_time()))
+            if box.ticks.count == 10 { usleep(30_000) }      // ein Puls hängt 30 ms (Intervall 8,3 ms)
+            return ClockReply(bpm: 300, shift: 0)
+        }
+        clock.start(token: 0)
+        try? await Task.sleep(nanoseconds: 500_000_000)
+        clock.stop()
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        let t = box.ticks
+        #expect(t.count >= 30)
+        #expect(zip(t.dropFirst(), t).allSatisfy { $0.ts > $1.ts }, "aufsteigend")
+        let margin = ClockSource.emitMarginNs * nsToMach
+        let late = t.dropFirst(10).filter { Double($0.ts) - Double($0.emit) < margin - 2_000_000 * nsToMach }
+        #expect(late.isEmpty, "\(late.count) Ticks mit weniger als der Marge Vorlauf")
+    }
+
+    /// Prüfung 39 B2: gibt der Tick den Puls verschoben aus, läuft das Raster ab der wirklichen Ausgabe weiter.
+    @Test func aShiftedTickMovesTheGridByItsShift() async {
+        // Nach dem Ende der Messung schreibt kein Callback mehr (R40-03): ein später Rückruf sieht `closed`.
+        final class Box: @unchecked Sendable {
+            let lock = NSLock(); var ts: [UInt64] = []; var closed = false
+            func add(_ t: UInt64) -> Int { lock.lock(); defer { lock.unlock() }; if !closed { ts.append(t) }; return ts.count }
+            func close() -> [UInt64] { lock.lock(); defer { lock.unlock() }; closed = true; return ts }
+        }
+        let box = Box()
+        var mb = mach_timebase_info_data_t(); mach_timebase_info(&mb)
+        let nsToMach = Double(mb.denom) / Double(mb.numer)
+        let iv = (60_000_000_000.0 / (120.0 * 24.0)) * nsToMach
+        let shift = UInt64(5_000_000 * nsToMach)                 // 5 ms
+        let clock = ClockSource()
+        clock.bpm = 120
+        clock.onTick = { _, ts in
+            let n = box.add(ts)
+            return ClockReply(bpm: 120, shift: n == 5 ? shift : 0)
+        }
+        clock.start(token: 0)
+        try? await Task.sleep(nanoseconds: 400_000_000)
+        let t = box.close()
+        clock.stop()
+        #expect(t.count >= 10)
+        guard t.count >= 10 else { return }
+        #expect(abs(Double(t[5]) - Double(t[4]) - (iv + Double(shift))) <= 2, "nach dem verschobenen Puls: Intervall ab seiner Ausgabe")
+        #expect(abs(Double(t[6]) - Double(t[5]) - iv) <= 2)
+    }
+
+    /// Codex 39 B1: die EXT-Schätzung ist Wiedergabetempo, nicht Projekttempo.
+    @Test func theExternalEstimateLeavesTheProjectTempo() {
+        let e = SequencerEngine()
+        e.setBPM(97)
+        e.setClockMode(.external)
+        e.applyExternalBPMEstimate(133.4)
+        #expect(e.bpm == 133.4 && e.projectBPM == 97)
+        e.setBPM(101)                                       // Eingabe im EXT-Modus gilt fürs Projekt
+        #expect(e.projectBPM == 101)
+        e.applyExternalBPMEstimate(128)
+        e.setClockMode(.internal)
+        #expect(e.bpm == 101, "zurück auf INT: Projekttempo")
     }
 }

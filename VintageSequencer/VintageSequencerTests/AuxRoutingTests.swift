@@ -53,6 +53,30 @@ import AVFoundation
         #expect(rack.route(for: .instrument(a1)) == -1, "kein Spurziel")
     }
 
+    /// v1.20.149 (Absturz iMac): „+“ trennt den Hauptzweig eines rechnenden Plug-ins im Hilfsprozess
+    /// nur bei angehaltenem Renderweg; danach läuft die Engine wieder, die Verbindungen stimmen.
+    /// Im eigenen Prozess bleibt alles wie bisher, ohne Pause.
+    @Test func plusPausesRenderingOnlyForPluginsInTheHelperProcess() async throws {
+        let (rack, id) = try await rack()
+        defer { rack.replaceAll([]); rack._outOfProcessOverride = nil }
+        #expect(rack._graphIsRunning, "Engine läuft mit geladenem Instrument")
+        // Nur der erste Aux baut den Hauptzweig um (Zweigausgleich), das Entfernen des letzten auch.
+        let before = rack._pausedRebuilds
+        let a1 = try #require(rack.addAuxChannel(for: id))
+        rack.removeChannel(a1)
+        #expect(rack._pausedRebuilds == before, "eigener Prozess: keine Pause")
+        rack._outOfProcessOverride = { _ in true }
+        let a2 = try #require(rack.addAuxChannel(for: id))
+        #expect(rack._pausedRebuilds > before, "Hilfsprozess: Umbau bei angehaltenem Renderweg")
+        #expect(rack._graphIsRunning, "danach läuft die Engine wieder")
+        #expect(rack.auxRouting.states[a2] == .connected)
+        #expect(targets(rack, id, bus: 0).count == 1, "Hauptausgang genau einmal verbunden")
+        let n = rack._pausedRebuilds
+        rack.removeChannel(a2)
+        #expect(rack._pausedRebuilds > n && rack._graphIsRunning, "Entfernen des letzten Aux ebenso")
+        #expect(targets(rack, id, bus: 0).count == 1)
+    }
+
     /// Neues Instrument auf dem Elternkanal: Aux hängen an der neuen Instanz, nicht an der alten.
     @Test func newParentInstanceReconnectsTheAux() async throws {
         let (rack, id) = try await rack()

@@ -70,7 +70,17 @@ final class AudioLoopController {
 
     /// Material samt Kodierung und Wellenform (Codex M6).
     let assets = AudioLoopAssets()
-    private(set) lazy var inputEngine = AudioInputEngine(cores: cores, count: count)
+    private(set) lazy var inputEngine: AudioInputEngine = {
+        let e = AudioInputEngine(cores: cores, count: count)
+        e.freeCapture = freeCapture
+        return e
+    }()
+    /// Freie erste Aufnahme des Looper-Pedals (v1.20.461).
+    let freeCapture = LooperFreeCapture()
+    /// Eingang offen halten, solange ein Looper-Pedal auf eine leere Spur wartet (Main).
+    var freeCaptureNeeded = false {
+        didSet { if freeCaptureNeeded != oldValue { updateInputNeeded() } }
+    }
     private var inputIdleTimer: Timer?
 
     /// Slot je Audio-Loop-Kanal.
@@ -78,6 +88,7 @@ final class AudioLoopController {
     /// Anzeigezustand je Kanal (Codex M5): die Zeile beobachtet nur ihren Kanal.
     private var displays: [UUID: AudioLoopDisplay] = [:]
     /// Abfrage des Kernzustands (10 Hz) — läuft nur, solange ein Loop aktiv ist.
+    var refreshPedal: (() -> Void)?
     private var statusTimer: Timer?
     /// Transport läuft (von der Engine gemeldet).
     private var transportRunning = false
@@ -203,7 +214,7 @@ final class AudioLoopController {
 
     /// Gerätelatenz Ein- plus Ausgang in Frames der Ausgangsrate (v1.20.44, Codex R5-07: die
     /// Eingangslatenz zählt in Eingangsframes und wird über Sekunden umgerechnet).
-    private func automaticLatencyFrames() -> Int {
+    func automaticLatencyFrames() -> Int {
         let outRate = host?.loopSampleRate ?? 0
         var input = 0.0
         if inputEngine.isRunning, inputEngine.sampleRate > 0 {
@@ -220,28 +231,34 @@ final class AudioLoopController {
 
     /// Scharfschalten (true) oder Aufnahme beenden (false). Legt beim ersten Mal den Speicher
     /// an (Länge aus Takten, Tempo `bpm` und Abtastrate des Ausgangs) und startet den Eingang.
-    func setRecording(_ on: Bool, for id: UUID, bpm: Double, quartersPerBar: Double = 4) {
-        guard let settings = settings(id), let core = core(for: id) else { return }
+    func setRecording(_ on: Bool, for id: UUID, bpm: Double, quartersPerBar: Double = 4, pedalUnit: Int = 0) {
+        guard let core = core(for: id) else { return }
         // Eine schon beendete Aufnahme zuerst als eigenen Schritt abschließen (Codex R3-02).
         settleTake(id)
+        guard let settings = settings(id) else { return }
         if on {
             let sr = host?.loopSampleRate ?? 0
             guard sr > 0 else { setError(id, "noOutput"); return }
             let current = assets[id]
             // Taktlänge aus Tempo und Taktart (v1.18.12).
-            let barFrames = AudioLoopStorage.barFrames(bpm: bpm, sampleRate: sr, quarters: quartersPerBar)
+            let plan = core.hasMaterial ? current?.meter : settings.meter
+            let unit = plan?.unit ?? pedalUnit
+            let freeLength = !core.hasMaterial && unit != 0 && plan == nil
+            let bars = unit == 0 ? settings.bars : 1
+            let barFrames = freeLength ? Int(sr * AudioLoopSettings.maxSeconds)
+                : AudioLoopStorage.barFrames(bpm: bpm, sampleRate: sr, quarters: plan?.quarters ?? quartersPerBar)
             // Overdub auf gedehntes Material würde zeitversetzt landen (v1.18.13): abweisen.
             if let current, core.hasMaterial, abs(current.barFrames - barFrames) > 1 {
                 setError(id, "stretched"); return
             }
-            if current == nil || (!core.hasMaterial && (current!.bars != settings.bars
+            if current == nil || (!core.hasMaterial && (unit != 0 || current!.captureUnit != 0 || current!.bars != bars
                                                          || current!.sampleRate != sr
                                                          || current!.barFrames != barFrames)) {
                 // Budget vor der Allokation (Codex R5).
-                let frames = barFrames * settings.bars
+                let frames = barFrames * bars
                 guard AudioLoopStorage.fits(frames: frames) else { setError(id, "budget"); return }
-                guard let st = AudioLoopStorage(bars: settings.bars, sampleRate: sr, bpm: bpm,
-                                                barFrames: barFrames) else {
+                guard let st = AudioLoopStorage(bars: bars, sampleRate: sr, bpm: bpm,
+                                                barFrames: barFrames, captureUnit: unit, planned: plan) else {
                     setError(id, "tooLong"); return
                 }
                 assets.set(st, for: id)
@@ -341,7 +358,10 @@ final class AudioLoopController {
     /// Fehlgeschlagene Ziele (Quelle, Stand, Taktlänge) je Kanal: nicht erneut versuchen.
     private var prerenderFailed: [UUID: (source: UInt, version: Int, barFrames: Int)] = [:]
     private(set) var prerenderStarts = 0
-    private static let prerenderQueue = DispatchQueue(label: "fof.loop.prerender", qos: .utility)
+    /// Je Controller (v1.20.315): im Programm gibt es einen; Tests mit eigenen Controllern warten nicht auf fremde Jobs.
+    /// `.userInitiated` statt `.utility`: das Ergebnis wird nach einer Tempoänderung im Stillstand erwartet;
+    /// unter Dauerlast bekam die Utility-Stufe minutenlang keine Rechenzeit. Audio/Tick laufen in Echtzeit darüber.
+    private let prerenderQueue = DispatchQueue(label: "fof.loop.prerender", qos: .userInitiated)
     /// Wartezeit nach der letzten Änderung (Tempo-Regler zieht).
     static let prerenderDelay: TimeInterval = 0.25
 
@@ -364,6 +384,13 @@ final class AudioLoopController {
     #if DEBUG
     /// Test: läuft im Job vor der Berechnung (z. B. auf ein Semaphor warten).
     var _prerenderHold: (() -> Void)?
+    /// Test-Diagnose: Rechenzeiten fertiger Jobs (Sekunden), vor der Rückmeldung an Main geschrieben.
+    final class _PrerenderLog: @unchecked Sendable {
+        private let lock = NSLock(); private var v: [Double] = []
+        func add(_ s: Double) { lock.lock(); v.append(s); lock.unlock() }
+        var values: [Double] { lock.lock(); defer { lock.unlock() }; return v }
+    }
+    let _prerenderLog = _PrerenderLog()
     #endif
 
     /// Laufende Vorberechnungen (Tests/Diagnose).
@@ -388,13 +415,17 @@ final class AudioLoopController {
             prerenderJobs.insert(id)
             prerenderStarts += 1
             #if DEBUG
-            let hold = _prerenderHold
+            let hold = _prerenderHold, log = _prerenderLog
             #endif
-            Self.prerenderQueue.async { [weak self] in
+            prerenderQueue.async { [weak self] in
                 #if DEBUG
                 hold?()
+                let t0 = Date()
                 #endif
                 let out = AudioLoopCore.makePrerender(st, barFrames: bf)
+                #if DEBUG
+                log.add(Date().timeIntervalSince(t0))
+                #endif
                 DispatchQueue.main.async {
                     guard let self else { return }
                     self.prerenderJobs.remove(id)
@@ -524,7 +555,20 @@ final class AudioLoopController {
         takeWatch[id] = nil
         let written = w.copy ?? assets[id]
         if core.takeSerial != w.serial, let after = written, assets[id] === after {
-            host?.loopTakeFinished(id, before: w.before, after: after)
+            // Spontan reserviert der Eingang bis zu 120 s. Auf Main nach Abschluss
+            // nur den genutzten Bereich samt Pass-Undo behalten. Bei Budgetmangel
+            // bleibt der vollständige Speicher gültig.
+            if after.captureUnit != 0, after.planned == nil, after.frames < after.left.count / 2,
+               let compact = after.copy(includingUndo: true) {
+                assets.set(compact, for: id)
+                core.bind(compact, keepUndo: true)
+                host?.loopTakeFinished(id, before: w.before, after: compact)
+            } else {
+                host?.loopTakeFinished(id, before: w.before, after: after)
+            }
+        } else if w.before == nil, assets[id]?.pending == true {
+            assets.set(nil, for: id)
+            core.bind(nil)
         } else if let copy = w.copy, let before = w.before, assets[id] === copy {
             // Abgebrochen ohne zu schreiben: wieder das alte Material binden (ältere Schritte
             // erwarten genau diesen Stand) und die UNDO-Taste wie vorher.
@@ -552,7 +596,8 @@ final class AudioLoopController {
                           waveform: { self.waveform(id, buckets: d.wantedBuckets) }) { busy = true }
             if transportRunning, d.status.hasMaterial { busy = true }
         }
-        return busy
+        refreshPedal?()
+        return busy || freeCaptureNeeded
     }
 
     /// Anzeigen jetzt abgleichen und die Abfrage starten, falls ein Loop aktiv ist.
@@ -570,8 +615,14 @@ final class AudioLoopController {
 
     /// Eingang läuft genau dann, wenn eine Spur scharf ist, aufnimmt, mithört oder misst.
     private var inputNeeded: Bool {
-        (host?.loopChannels ?? []).contains { needsInput($0.id, $0.settings) }
+        (host?.loopChannels ?? []).contains { needsInput($0.id, $0.settings) } || (extraInputNeed?() ?? false)
+            || freeCaptureNeeded
     }
+
+    /// Weitere Nutzer des Eingangs (scharfe lineare Spuren, v1.20.176).
+    var extraInputNeed: (() -> Bool)?
+    /// Ergebnis jedes Starts bzw. Neustarts des Eingangs (lineare Aufnahme, v1.20.177).
+    var extraInputResult: ((Bool) -> Void)?
 
     private func needsInput(_ id: UUID, _ s: AudioLoopSettings) -> Bool {
         guard let core = core(for: id) else { return false }
@@ -587,6 +638,7 @@ final class AudioLoopController {
                     self.setInputError(ok ? nil : self.inputEngine.lastError)
                     self.configureAll()
                     self.devices.refresh()
+                    self.extraInputResult?(ok)
                 }
             }
             inputEngine.start(stillNeeded: { [weak self] in self?.inputNeeded ?? false }) { [weak self] ok in
@@ -594,6 +646,7 @@ final class AudioLoopController {
                 self.setInputError(ok ? nil : self.inputEngine.lastError)
                 if ok { self.configureAll() }
                 self.devices.refresh()
+                self.extraInputResult?(ok)
             }
         } else if !needed {
             inputEngine.stop()   // auch einen noch ausstehenden Freigabe-Auftrag entwerten

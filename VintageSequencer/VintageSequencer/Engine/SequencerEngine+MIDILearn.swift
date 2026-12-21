@@ -46,11 +46,11 @@ extension SequencerEngine {
 
     /// Ziel an Pattern und Spur binden (Identität statt nur Indizes).
     func bindLearnTarget() {
-        guard let t = learnTarget, currentPattern.tracks.indices.contains(t.track) else {
+        guard let t = learnTarget, editedPattern.tracks.indices.contains(t.track) else {
             learnTargetPattern = nil; learnTargetTrackID = nil; return
         }
-        learnTargetPattern = currentPattern
-        learnTargetTrackID = currentPattern.tracks[t.track].id
+        learnTargetPattern = editedPattern
+        learnTargetTrackID = editedPattern.tracks[t.track].id
     }
 
     /// Learn (ab v1.20.37): Tasten, die zusammen gehalten werden, bilden einen Akkord; beim
@@ -65,7 +65,7 @@ extension SequencerEngine {
         if e.kind == .panic { resetLearnCollection(); return }   // nur Panik dieser Sitzung (R3-09)
         guard learnMode, learnTarget != nil else { resetLearnCollection(); return }
         // Pattern gewechselt, seit das Ziel gesetzt wurde: nicht ins neue Pattern schreiben.
-        if learnTargetPattern !== currentPattern { learnTarget = nil; resetLearnCollection(); return }
+        if learnTargetPattern !== editedPattern { learnTarget = nil; resetLearnCollection(); return }
         let key = LearnKey(source: e.source, channel: e.channel, note: e.note)
         if e.kind == .on {
             learnHeld[key, default: 0] += 1
@@ -95,9 +95,9 @@ extension SequencerEngine {
     private func commitLearn(notes: [Int], velocity: Int?) {
         guard learnMode, let target = learnTarget else { return }
         // Ziel über Identität prüfen (v1.20.38): dasselbe Pattern, dieselbe Spur an diesem Platz.
-        let tracks = currentPattern.tracks
+        let tracks = editedPattern.tracks
         guard tracks.indices.contains(target.track),
-              learnTargetPattern == nil || learnTargetPattern === currentPattern,
+              learnTargetPattern == nil || learnTargetPattern === editedPattern,
               learnTargetTrackID == nil || tracks[target.track].id == learnTargetTrackID,
               tracks[target.track].lane.steps.indices.contains(target.step) else {
             learnTarget = nil
@@ -218,13 +218,15 @@ extension SequencerEngine {
         let scale = restrict ? Set(TrackData.scales[scaleIndex].intervals) : nil
         var chords: [ChordSymbol] = []
         if source == .books {
-            var pool = fixedFamily.map { [$0] } ?? PadChords.families
+            // Zufällig: nur die Bücher; gezählte Ketten nur, wenn gewählt (v1.20.329).
+            let books = PadChords.families.filter { !$0.isCounted }
+            var pool = fixedFamily.map { [$0] } ?? books
             if let scale {
                 pool = pool.filter { PadChords.fits($0, scale: scale) }
-                if pool.isEmpty { pool = PadChords.families.filter { PadChords.fits($0, scale: scale) } }
+                if pool.isEmpty { pool = books.filter { PadChords.fits($0, scale: scale) } }
             }
             if let family = pool.randomElement(using: &rng) {
-                chords = PadChords.progression(family, count: count, using: &rng)
+                chords = PadChords.progression(PadChords.fitted(family, scale: scale), count: count, using: &rng)
             }
         }
         if chords.isEmpty {

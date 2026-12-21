@@ -1,0 +1,36 @@
+## Harmony statistics of 739 US chart hits 1958–1991 (McGill Billboard, CC0)
+Counted in scale degrees (I = key, lower case = minor, 7 = seventh chord). Use them as typical choices, not rules.
+### Major keys (most songs)
+- Most used chords (share of chord time): I 31%, IV 16%, V 11%, V7 5%, I7 5%, bVII 4%, vi 4%, ii 2%, ii7 2%, vi7 2%, IV7 1%, bIII 1%
+- What usually follows (top 4):
+  I → IV 31%, V 17%, bVII 10%, vi 7%
+  IV → I 43%, V 30%, V7 6%, bVII 3%
+  V → I 42%, IV 29%, vi 6%, V7 3%
+  V7 → I 54%, IV7 9%, Imaj7 6%, IV 5%
+  I7 → IV 28%, I 15%, IV7 15%, bVII 14%
+  bVII → IV 46%, I 33%, V 3%, bVI 2%
+  vi → IV 27%, V 17%, I 15%, ii 9%
+  ii → V 24%, IV 21%, I 15%, V7 13%
+  ii7 → V7 35%, V 16%, IV 12%, I 11%
+- verse: 1.2 chords per bar; starts on I 50%, IV 10%, I7 7%; frequent 4-chord runs: I – IV – V – I | IV – V – I – IV | I – vi – IV – V | IV – V – I – V | V – I – IV – V | I – IV – I – V; two-chord vamps: I–IV, I–V, IV–V
+- pre-chorus: 1.2 chords per bar; starts on IV 23%, I 20%, V 10%; frequent 4-chord runs: IV – I – IV – V | IV – V – I – IV | V – I – IV – V | I – IV – V – I; two-chord vamps: I–IV, IV–V, IV–vi
+- chorus: 1.3 chords per bar; starts on I 46%, IV 15%, V 6%; frequent 4-chord runs: IV – V – I – IV | V – I – IV – V | I – IV – V – I | I – IV – I – V | V – I – IV – I | I – V – IV – I; two-chord vamps: I–IV, I–V, IV–V
+- bridge: 1.2 chords per bar; starts on IV 23%, I 15%, vi 6%; frequent 4-chord runs: V – vi – V – IV | IV – V – I – IV | V – IV – iii – ii | I – V – IV – I | V – IV – I – ii | I – V – vi – V; two-chord vamps: IV–V, I–IV, I–V
+- Last chord before the chorus: I 27%, V 26%, V7 13%, IV 8%
+### Minor keys (fewer songs)
+- Most used chords (share of chord time): i 27%, i7 13%, bVII 12%, bVI 8%, bIII 5%, IV 5%, V7 3%, iv 3%, iv7 3%, I 2%, IV7 2%, v 2%
+- What usually follows (top 4):
+  i → bVII 26%, bVI 17%, IV 10%, iv 9%
+  i7 → IV7 28%, IV 17%, bVII 10%, i 10%
+  bVII → i 33%, bVI 20%, bIII 9%, i7 6%
+  bVI → bVII 57%, i 10%, bIII 9%, V 7%
+  bIII → IV 25%, bVII 22%, bVI 12%, i 7%
+  IV → bIII 22%, i 20%, bVII 14%, I 7%
+  V7 → i 53%, i7 16%, IV7 5%, bVI 4%
+  iv → i 33%, v 22%, bVI 15%, bVII 8%
+  iv7 → bIII 16%, bVImaj7 13%, v7 13%, i7 12%
+- verse: 1.2 chords per bar; starts on i 46%, i7 18%, bIII 7%; frequent 4-chord runs: bVI – bVII – i – bVI | bVII – i – bVI – bVII | i – bVI – bVII – i; two-chord vamps: i–bVII, i–iv, bIII–bVII
+- pre-chorus: 1.4 chords per bar; starts on i 34%, bVI 23%, iv7 20%
+- chorus: 1.3 chords per bar; starts on i 34%, i7 16%, bVI 8%; frequent 4-chord runs: bVII – i – bVI – bVII | bVI – bVII – i – bVI | i – bVI – bVII – i; two-chord vamps: i–bVII, bVI–bVII, i–IV
+- bridge: 1.1 chords per bar; starts on bVI 19%, i 14%, i7 12%
+- Last chord before the chorus: i 23%, bVII 14%, i7 13%, V7 11%

@@ -1,4 +1,5 @@
 import Testing
+import Atomics
 import Foundation
 import Combine
 @testable import VintageSequencer
@@ -579,9 +580,30 @@ private let barTicks = UInt64(2.0 * tps)
     /// Eingangs- plus Ausgangsdurchlauf über alle Kerne; Ergebnis in eine Datei im tmp des
     /// Test-Containers (`fof-loop-render-cost.txt`).
     @Test func renderCostOfSixteenRecordingLoops() throws {
+        // Gemessen werden die Kosten des Codes, nicht die Last des Rechners: liegt die erste Messung über der Grenze
+        // (parallele Tests, andere Programme), genau eine zweite. Eine echte Verlangsamung fällt in beiden durch.
+        // Nur im unoptimierten Build (grobe Plausibilität auf p99); die Abnahmegrenzen des optimierten Builds (p99 und
+        // Spitze) gelten für die erste Messung (R9n-03). Beide Berichte bleiben sichtbar.
+        let first = Self.measure()
+        var m = first, repeated = false
+        if !m.ok, _isDebugAssertConfiguration() { m = Self.measure(); repeated = true }
+        if repeated {                           // beide Messungen im Bericht (R9o-02)
+            try? (first.report + "Wiederholung: " + m.report).write(
+                to: FileManager.default.temporaryDirectory.appendingPathComponent("fof-loop-render-cost.txt"),
+                atomically: true, encoding: .utf8)
+        }
+        #expect(m.recording)
+        #expect(m.ok, "\(first.report)\(repeated ? "Wiederholung: " + m.report : "")")
+    }
+
+    private static func measure() -> (ok: Bool, recording: Bool, report: String) {
         let rate = 48_000.0, frames = 512, blocks = 2000
         let ticksPerFrame = AudioLoopCore.hostTicksPerSecond / rate
-        let clock = BarClock(); clock.beginSession()
+        let clock = BarClock()
+        // Wie im Rack: Fensterleser prüfen Transportwort und externe Kante mit (R9p-01).
+        clock.attachTransport(ManagedAtomic<UInt64>(TransportWord(phase: .running, session: 1).packed),
+                              edge: ManagedAtomic<DoubleWord>(DoubleWord(first: 0, second: 0)))
+        clock.beginSession(transport: 1)
         let bar = UInt64(2.0 * AudioLoopCore.hostTicksPerSecond)
         let h0: UInt64 = 10_000_000_000
         var settings = AudioLoopSettings(); settings.monitor = true; settings.gate.position = .input
@@ -619,7 +641,7 @@ private let barTicks = UInt64(2.0 * tps)
             costs.append(Double(mach_absolute_time() - t0) * Double(tb.numer) / Double(tb.denom) / 1_000)
             cpu.append(Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - c0) / 1_000)
         }
-        #expect(cores.allSatisfy { $0.state == .recording })
+        let recording = cores.allSatisfy { $0.state == .recording }
         let sorted = costs.sorted()
         let median = sorted[blocks / 2], p99 = sorted[blocks * 99 / 100], worst = sorted.last!
         let cpuSorted = cpu.sorted()
@@ -633,12 +655,9 @@ private let barTicks = UInt64(2.0 * tps)
         // Abnahme gilt für den optimierten Build (so läuft die App). Unoptimiert sind die
         // atomaren Samplezugriffe Funktionsaufrufe; dort nur grobe Plausibilität.
         // Grenzen auf Arbeitskosten; die Wandzeit enthält Preemption durch parallele Tests.
-        if _isDebugAssertConfiguration() {
-            #expect(cpuP99 < blockMicros * 4, "\(report)")
-        } else {
-            #expect(cpuP99 < blockMicros / 4, "\(report)")
-            #expect(cpuMax < blockMicros / 2, "\(report)")
-        }
+        let ok = _isDebugAssertConfiguration() ? cpuP99 < blockMicros * 4
+                                               : cpuP99 < blockMicros / 4 && cpuMax < blockMicros / 2
+        return (ok, recording, report)
     }
 }
 

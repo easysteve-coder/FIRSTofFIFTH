@@ -67,6 +67,8 @@ final class HostSync {
         var nextSwitchPulse: Int = -1
         /// Puls an dieser Stelle (gebrochen, seit Sitzungsbeginn).
         var pulse: Double = 0
+        /// Puls des gewählten Ankers (vom Takt-Thread bestätigt); `pulse` rechnet ab ihm hoch.
+        var anchorPulse: Int = 0
 
         var quartersPerBar: Double { 4 * Double(numerator) / Double(denominator) }
         var pulsesPerBar: Double { 96 * Double(numerator) / Double(denominator) }
@@ -279,6 +281,7 @@ final class HostSync {
         var st = State(tempo: running ? bpm : idle, beat: beat, moving: running,
                        seconds: elapsed, session: sess)
         st.pulse = pulse
+        st.anchorPulse = p
         if running {
             // Abschnitt des Ankers: Takt ab dessen Ursprung (KT-01), nie ab Viertel 0.
             (st.numerator, st.denominator) = Self.unpack(mBits)

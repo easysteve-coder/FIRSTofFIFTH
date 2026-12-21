@@ -16,8 +16,10 @@ import Foundation
             NotificationCenter.default.post(name: InstrumentRack.invalidationName, object: NSObject())
             returned.signal()
         }
-        // Main bewusst belegt: so stand er im Hänger. Mit dem alten Beobachter liefe das in die Frist.
-        let result = returned.wait(timeout: .now() + 2)
+        // Main bewusst belegt: so stand er im Hänger. Mit dem alten Beobachter liefe das in die Frist. Eine echte
+        // Verklemmung kehrt nie zurück; die Frist ist großzügig, weil der Volllauf unter Last (v1.20.326: 77 s für
+        // diesen Test) den Block der globalen Warteschlange erst spät startet.
+        let result = returned.wait(timeout: .now() + 20)
         #expect(result == .success, "Invalidierung wartet auf Main — Verklemmung mit synchronem XPC")
         withExtendedLifetime(rack) {}
     }

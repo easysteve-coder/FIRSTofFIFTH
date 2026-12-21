@@ -87,6 +87,19 @@ final class ViewportController: ObservableObject {
         scheduleLaneFlush()
     }
 
+    /// Editor ausgeblendet (Plan A2, Codex 97-5): ohne gültige Breite wird nicht geklemmt — sonst ginge ein Offset
+    /// verloren, den die nächste echte Messung erlaubt. Topologien laufen weiter; die nächste Messung klemmt.
+    func viewportHidden() {
+        pendingLaneMetrics.viewportMinX = nil
+        pendingLaneMetrics.viewportWidth = 0
+        if laneMetrics.hasViewport {
+            var m = laneMetrics
+            m.viewportMinX = nil
+            m.viewportWidth = 0
+            laneMetrics = m
+        }
+    }
+
     func reportLaneShapes(_ shapes: [LaneShape]) {
         pendingLaneMetrics.shapes = shapes
         scheduleLaneFlush()

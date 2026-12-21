@@ -8,6 +8,9 @@ import UniformTypeIdentifiers
 import Atomics   // E3: ManagedAtomic — add via Xcode: File → Add Package Dependencies
                  // URL: https://github.com/apple/swift-atomics  version 1.1.0 – <2.0.0
 
+/// Beleg für den Schreibweg des Arrangements (Codex 124): nur dieser Dateiteil kann ihn erzeugen.
+struct ArrangementInstallToken { fileprivate init() {} }
+
 class SequencerEngine: ObservableObject {
 
     // MARK: - Transport-Zustand (Arch-Slice-19)
@@ -26,20 +29,40 @@ class SequencerEngine: ObservableObject {
 
     let transportState = TransportState()
 
+    /// Wirksames Wiedergabetempo (Anzeige, Snapshot, Plug-ins, Loops). Bei externer Clock die Schätzung aus dem
+    /// Pulsabstand; sie ändert das Projekttempo nicht (Codex 39 B1).
     var bpm: Double {
         get { transportState.bpm }
         set {
             transportState.bpm = newValue
+            if !applyingExternalBPMEstimate { projectBPM = newValue }
             updateExtLookahead(refreshDevice: false)   // EXT-Vorlauf enthält ein Pulsintervall
+            timelineTempoChanged()                     // Audio in Pulsen hängt am Tempo (Z1a, Codex 109-2)
         }
     }
+    /// Tempo des Projekts: gespeichert, exportiert, Start der internen Clock. Nur Eingabe und Laden schreiben es.
+    private(set) var projectBPM: Double = 120
+    /// Zuletzt unter EXT veröffentlichtes Wiedergabetempo (R65/R66, Main): EXT-Tempo jedes Bundles.
+    private var extTempo: Double = 0
+    /// Zuletzt unter INT veröffentlichtes Wiedergabetempo (R68-02, Main): INT-Tempo eines unter EXT veröffentlichten Bundles.
+    private var intTempo: Double = 0
+    /// Freischaltung der Szenentempi (s. `sceneTemposActive`); seit v1.20.315 an, Tests schalten gezielt ab.
+    var sceneTemposEnabled = true
+    /// Tempokarte der laufenden Sitzung (Codex 43, R43-03/04): beim Sitzungsbeginn festgelegt, bis zum Stopp
+    /// unverändert. `nil` im Lauf = diese Sitzung spielt ohne Szenentempi. Änderungen an Projekttempo oder Szenen,
+    /// auch per Undo, wirken auf die Abschnitte erst in der nächsten Sitzung.
+    private(set) var sessionTempi: SessionTempi?
+    private(set) var sessionTempiCaptured = false
+    /// Puls↔Zeit-Abbildung der Sitzung zur Karte (Etappe 8a Schritt 3); nil ohne Karte. Fassung je Erfassung neu.
+    private(set) var sessionTempoMap: TempoMap?
+    private var tempoMapVersion: UInt64 = 0
     var isPlaying: Bool {
         get { transportState.isPlaying }
         // v1.20.0: nur noch die UI-Übernahme einer Sitzung (`takeOverUI`/`endUI`). Ob gespielt
         // wird, entscheidet der Transportwert des Tick-Kerns, nicht dieser Wert.
         set {
             transportState.isPlaying = newValue
-            if newValue { rack.transportStarted() }   // Loop-Anzeigen: Wiedergabeort abfragen
+            if newValue { rack.transportStarted(); automationTransportStarted() }   // Loop-Anzeigen: Wiedergabeort abfragen
         }
     }
     var clockMode: ClockMode {
@@ -51,8 +74,25 @@ class SequencerEngine: ObservableObject {
     var currentPatternIndex: Int {
         get { transportState.currentPatternIndex }
         // Taktart, Raster und Vormerkanzeige folgen dem aktuellen Pattern (v1.18.24).
-        set { transportState.currentPatternIndex = newValue; if patterns.indices.contains(newValue) { syncMeter() } }
+        // Der Editor folgt, solange er das spielende Pattern zeigt (Plan A1).
+        set {
+            // Mitlauf (Plan A5, wie „Catch“ in Logic): im laufenden Song mit Fokus im Arrangement holt der Editor das
+            // spielende Pattern auch zurück, wenn er zuvor ein anderes zeigte. Mit Fokus im Editor bleibt, was man bearbeitet.
+            let follows = editorTakesPlaybackSwitch
+            transportState.currentPatternIndex = newValue
+            if follows, transportState.editedPatternIndex != newValue { transportState.editedPatternIndex = newValue }
+            if patterns.indices.contains(newValue) { syncMeter() }
+        }
     }
+    /// Im Editor gezeigtes Pattern (Plan A1). Spurlisten, Spurbefehle nach Index, Learn, Kopieren/Einfügen und die
+    /// Lane-Geometrie richten sich danach; Wiedergabe, Snapshot und Aufnahme nach `currentPatternIndex`.
+    var editedPatternIndex: Int {
+        let i = transportState.editedPatternIndex
+        return patterns.indices.contains(i) ? i : currentPatternIndex
+    }
+    var editedPattern: Pattern { patterns[editedPatternIndex] }
+    /// Zeigt der Editor das spielende Pattern (dann folgt er Wechseln der Wiedergabe)?
+    var editorFollowsPlayback: Bool { editedPatternIndex == currentPatternIndex }
     var queuedPatternIndex: Int? {
         get { transportState.queuedPatternIndex }
         // RT-1: atomaren Spiegel mitschreiben (nil → Sentinel −1). Alle
@@ -108,9 +148,78 @@ class SequencerEngine: ObservableObject {
     /// Song (v1.14.0): Szenenfolge über allen Patterns; eigenes State-Objekt, nur die
     /// Song-Lane beobachtet es.
     let songState = SongState()
+    /// Performance aufnehmen (v1.20.258, Etappe 7). Nur Main.
+    let performance = PerformanceRecorder()
+    /// Metronom und Einzähler (v1.20.333): Einstellungen je Rechner; Erster Tick eines Starts mit Einzähler.
+    let metronomeState = MetronomeState()
+    var pendingFirstTick: UInt64?
+    var metronomeSubs: Set<AnyCancellable> = []
+    /// Stumm-/Solo-Stand je Kennung (`perfStamp`), für die Meldungen des Takt-Threads (v1.20.264).
+    var performanceStates: [UInt32: PerformanceState] = [:]
+    var performanceStampCounter: UInt32 = 0
+    var performanceLastState: PerformanceState?
+    /// Kennung für die Fassungen der laufenden Veröffentlichung.
+    var currentPerfStamp: UInt32 = 0
+    var performanceTakeCounter: UInt32 = 0
+    /// Eingetragene Performance-Schritte (Vergleich beim Stopp aus Undo, wie bei Takes).
+    var performanceRegistrations = 0
+    /// Ansicht Pattern/Arrangement (v1.20.163); eigenes State-Objekt, Schlüssel `view`.
+    let workspaceState = WorkspaceState()
+    /// Auswahl der Regionen auf linearen Spuren (v1.20.447).
+    let regionSelection = RegionSelectionState()
+    /// Automation unter der Spur (Plan B2): welcher Kanal unter welcher Arrangement-Zeile steht.
+    let automationPlacement = AutomationPlacementState()
+    /// Gewünschter Wiedergabemodus aus dem Fokus (Plan A3), bis er im Stillstand übernommen ist.
+    var pendingFocusSong: Bool?
+    var songTrackIDCache: (song: Song, epoch: Int, token: [[UUID]], ids: Set<UUID>)?
+    /// Lineare MIDI-Spuren (Etappe 5, v1.20.220).
+    let linearMIDI = LinearMIDIState()
+    var linearMIDISubs: Set<AnyCancellable> = []
+    /// Stand im Stillstand geändert (lineare Spuren, Routen): die nächste Übernahme eines Laufs veröffentlicht neu (R11c-01).
+    var republishOnTakeOver = false
+    /// Änderungsmeldung linearer Spuren läuft (nicht wiedereintretend: Veröffentlichen kann den Recorder schreiben lassen,
+    /// der wieder meldet); eine Meldung währenddessen wird danach einmal nachgeholt.
+    var linearChangeRunning = false
+    var linearChangeAgain = false
+    /// Song während der Wiedergabe eingeschaltet: Zähler im Bundle, der Tick gibt die alte Lage im Stück sofort auf (R11c-09).
+    var songEntryEpoch: UInt32 = 0
     /// Zuletzt bediente Audio-Loop-Spur (Ziel der Taste R).
     var lastAudioLoopTrack: UUID?
+    /// Freie Aufnahme per Taste läuft an (Eingang wird eingeschaltet, v1.20.480).
+    var freeKeyWarmup: UUID?
+    /// Gespeichertes Modell des Songs (Bearbeiten, Schreiben). Die Wiedergabe liest `playSong` (Zeitachse Z1a).
     var song: Song { songState.song }
+    /// Inhaltsende der Zeitachse (Z1a, Codex 109): gemerkt bis zur nächsten Änderung (`timelineInputsChanged`).
+    var contentEndCache: Double?
+    /// Ende der vorbereiteten bzw. laufenden Sitzung (ab `prepareSession` bis `endUI`): Plan und Fassung gehören zusammen.
+    var timelinePinned: Double?
+    /// Arrangement als Quelle der Wiedergabe (Z2a-2b): gesetzt, spielt `playSong` dessen Wiedergabefassung statt des
+    /// Songs. Eigentümer ist `songState` (Z2a-3a); geschrieben über `applyArrangementEdit` bzw. `installArrangement`.
+    var arrangementModel: ArrangementModel? { songState.arrangement }
+    var bouncePlan: BouncePlan?
+    /// Laufendes Werkzeug (v1.20.466) und sein Fortschrittsfenster.
+    var toolJob: ToolJob?
+    var toolWindow: NSWindow?
+    var bounceWriter: BounceWriter?
+    var playSongCache: (key: PlaySongKey, song: Song, plan: LivePlan?)?
+    struct PlaySongKey: Equatable {
+        let song: Song; let arrangement: ArrangementModel?; let contentEnd: Double
+        let meters: [TimeSignature]; let projectMeter: TimeSignature
+        /// Arrangement: Spur- und Zeilenkennungen (der Plan hält aufgelöste Zellen, Codex 118 .399).
+        let tracks: [[UUID]]
+        /// Pattern des gedachten Clips ohne Pattern-Clips (v1.20.480), sonst -1.
+        var implicitPattern = -1
+    }
+    /// Eingaben, aus denen `timelinePinned` stammt: nur sie rechnet ein Tempowechsel im Lauf um (Codex 110-3).
+    var timelinePinnedInputs: TimelineInputs?
+    /// Tempo, mit dem `timelinePinned` zuletzt gerechnet wurde.
+    var timelinePinnedBPM = 0.0
+    /// Quelle des Transportworts ist EXT (vorbereitet oder laufend).
+    var transportSourceIsExt: Bool { kernel.word().source == .ext }
+    var lastLinearAudioSignature = 0
+    var timelineSubs = Set<AnyCancellable>()
+    /// Der laufende Song-Abschnitt ist still (Z1a): `currentPatternIndex` bleibt das zuletzt gespielte Pattern.
+    var playingSilent = false
 
     /// Horizontaler Scroll-Offset — in eigenem ScrollState-Objekt,
     /// damit Scroll-Events keine Engine-weite Re-Render-Kaskade auslösen.
@@ -144,12 +253,16 @@ class SequencerEngine: ObservableObject {
     let midiLearnState = MIDILearnState()
     /// Learn für CC-Ziele (v1.20.108): eigenes Zustandsobjekt, beobachtet nur vom CC-Kopf.
     let parameterLearn = ParameterLearn()
+    /// Controller-Zuweisungen (v1.20.453): Lernphase, Platzvergabe, Anzeige-Rückmeldung.
+    let controllers = ControllerHub()
     /// Eingefrorene Kanäle (v1.20.113): Fingerabdruck je Pattern und Schleifenlänge; laufende Aufträge.
     var freezeRecords: [UUID: FreezeRecord] = [:]
     var freezeJobs: [UUID: FreezeJobHandle] = [:]
     /// Speicherreservierungen der Freeze-Renderer bis zu ihrem Rücklauf (R29b-03), getrennt von der
     /// Berechtigung zum Einsetzen (`freezeJobs`).
     var freezeReserved: [ObjectIdentifier: Int] = [:]
+    /// Einfrieren der Reihe nach (v1.20.154): ein Kanal rechnet zur Zeit.
+    let freezeTurns = FreezeTurns()
     var validatingFreezes = false
     /// Budget je Puls (R28-05): ausgelassene Noten je MIDI-Spur beim letzten Bau, und was gemeldet ist.
     var midiBudgetDropped: [UUID: Int] = [:]
@@ -233,6 +346,11 @@ class SequencerEngine: ObservableObject {
     // Nur vom MIDI-Read-Thread geschrieben — kein Sharing, kein Lock nötig.
     private var extPulseCount:  Int    = 0
     private var extBeatStart:   UInt64 = 0
+    /// Messfassung, unter der die laufende Messung begann (R68-01, R69-01, MIDI-Thread).
+    private var extMeasureSeen: UInt32 = 0
+    /// Paketzeit des letzten gezählten F8 und größter Abstand im laufenden Fenster (R70-01/02, R71-03, MIDI-Thread).
+    private var extLastPulse: UInt64 = 0
+    private var extMaxGap: UInt64 = 0
 
     // Externe Clock (v1.15.1, Codex T1): Zeitbezug ist der Paketzeitstempel des 0xF8, nicht
     // die Ankunft des Callbacks; jeder Puls — auch der erste — wird um denselben festen
@@ -241,10 +359,16 @@ class SequencerEngine: ObservableObject {
     /// Vorlauf im EXT-Modus: 10 ms + ein Ausgabepuffer (Renderhorizont gehosteter
     /// Instrumente/Loops, Codex T3). Main setzt, MIDI-Read-Thread liest.
     private let extLookaheadMach = ManagedAtomic<UInt64>(0)
-    /// Main bittet den MIDI-Read-Thread, seinen Messzustand (Pulszähler, EMA) zurückzusetzen.
-    /// Die Variablen oben schreibt ausschließlich der MIDI-Read-Thread — Main setzt nur
-    /// dieses Flag (früher schrieb Main sie direkt: Datenrennen).
-    private let extResetRequested = ManagedAtomic<Bool>(false)
+    /// Externer Stopp/Neustart der laufenden Sitzung (MIDI-Thread): Kante der Audio-Spuren auf Paketzeit plus
+    /// Vorlauf; Main übernimmt sie beim Abschluss statt der eigenen Uhrzeit (R9d-06, R9e-05).
+    private let extEdgeCandidate = ManagedAtomic<UInt64>(0)
+    /// Messfassung der EXT-Tempomessung (R69-01/03, R70-04, R71-02): Main zählt sie bei jedem Quellenwechsel und jedem
+    /// Wechsel des Clock-Eingangs hoch, nicht bei Vorbereitung, Stopp oder FA/FB — die Messung gilt dem Master, nicht
+    /// der Sitzung. Der MIDI-Read-Thread liest sie vor dem Transportwort; ein F8 einer anderen Fassung beginnt neu,
+    /// Main nimmt eine Schätzung nur in ihrer Fassung an. Ein Fenster mit einer Lücke (Taktlücke an FA/FB, Paket von vor
+    /// einem Wechsel) verwirft die Lückenprüfung beim Fensterabschluss (R70-01/02, R71-03).
+    /// Die Variablen oben schreibt ausschließlich der MIDI-Read-Thread.
+    private let extMeasureEpoch = ManagedAtomic<UInt32>(0)
 
     // MARK: - Playback Snapshot (E3, RT-3, S01)
     //
@@ -282,9 +406,13 @@ class SequencerEngine: ObservableObject {
     /// zusammen in den Slot-Block passen, sonst blieben Spuren stumm.
     static let maxTracksPerPattern = runtimeSlotCount / 2
     /// Mit Freeze zählt die Zahl der Runtime-Identitäten (Spur 1 + Freeze-Spuren, R29b-04).
-    private var canGrowTracks: Bool {
+    /// Abschnitte mit mehreren Quellen je Zeile (Codex 95-4): eine neue Zeile belegt in jedem Abschnitt höchstens eine
+    /// weitere Spur — die ungekürzte Belegung muss danach noch passen, sonst kürzte die Wiedergabe und das Laden lehnte ab.
+    var canGrowTracks: Bool {
         patterns.indices.allSatisfy { patterns[$0].tracks.count < Self.maxTracksPerPattern
             && (freezeRecords.isEmpty || runtimeIDs(of: $0).count < Self.maxTracksPerPattern) }
+            && (song.scenes.isEmpty
+                || arrangementLayout().cells.allSatisfy { Set($0.map(\.trackID)).count < Self.maxTracksPerPattern })
     }
     #if DEBUG
     private var rtRuntimes: UnsafeMutablePointer<TrackRuntime> { kernel.rtRuntimes }   // Test-Fenster
@@ -298,6 +426,10 @@ class SequencerEngine: ObservableObject {
     private var nextSlotEpoch: UInt32 = 1
     /// Main-only: Aktivierungsnummer des aktuellen Patterns (siehe PlaybackStateBundle.serial).
     private var patternSerial = 1
+    #if DEBUG
+    var _patternSerialForTests: Int { patternSerial - 1 }
+    var _tickActivations: (section: Int, music: Int) { kernel._activations }
+    #endif
     /// Rückkanal des Tick-Pfads (Besitzer `TickKernel`): letzter Wechsel, Songende, Zähler.
     private var rtSwitchStamp: ManagedAtomic<UInt64> { kernel.rtSwitchStamp }
     private var rtLateTicks: ManagedAtomic<Int> { kernel.rtLateTicks }
@@ -310,7 +442,10 @@ class SequencerEngine: ObservableObject {
     private var uiSession: UInt32?
     /// Main hält `mainBusy` (Abschluss, Vorbereitung, Planinstallation): Rack-Pläne werden
     /// unter diesem Besitz direkt eingesetzt (`withQuiescentTransport`, Codex TP2/5).
-    private var ownsQuiescentTransport = false
+    private(set) var ownsQuiescentTransport = false
+    /// Audiokante des letzten Stopps (R9zl-02): wartende Takes werden erst danach eingesetzt — bis dorthin klingt
+    /// der Live-Pfad (Hallfahne) aus.
+    var freezeInstallNotBefore: UInt64 = 0
     /// Sitzung, deren Stopp ein lokaler Befehl gewonnen hat (Play/Stop/Songende auf Main): dann
     /// gibt FoF selbst 0xFC aus — ebenso für jede Sitzung mit eigener Startausgabe
     /// (`ownStartSession`, Tick-Beleg `rtOwnStart`). Externe Stopps/Neustarts einer vom Master
@@ -325,6 +460,9 @@ class SequencerEngine: ObservableObject {
 
     /// Token, mit dem die ClockSource gerade läuft (nil = steht).
     private var clockToken: UInt32?
+    /// Einzähler (v1.20.333): Start aus dem Stillstand mit interner Clock; Zusatzvorlauf der Clock.
+    var transportStoppedWithInternalClock: Bool { let w = kernel.word(); return w.phase == .stopped && w.source == .int }
+    var clockExtraLeadNs: Double { audioClock.extraLeadNs }
     /// Main: vorgemerkter Stopp auf dem Endpuls (Host-Zeit, Sitzung).
     private var pendingSongStop: (host: UInt64, session: UInt32)?
     private var songStopScheduled = false
@@ -332,7 +470,16 @@ class SequencerEngine: ObservableObject {
     // MARK: Song-Steuerung (Main-only, v1.14.0)
     /// Songplanung (Werttyp, Codex M6) und Plan-Linien/Sitzungen (R1/R6).
     private var songPlanner = SongPlanner()
+    /// Startposition der laufenden Sitzung (v1.20.164): Einstieg in die erste Szene (Pulse) und
+    /// Takt des ersten Pulses. Bleibt für die ganze Sitzung im Bündel gleich.
+    private var sessionStart: (offset: Int, bar: Int, songBase: Int) = (0, 0, -1)
     private var hintSerial = 0
+    #if DEBUG
+    /// Tests: jede gezeigte Statuszeile in Reihenfolge.
+    var _hintLog: [String] = []
+    /// Tests: Ziel von „Speichern unter“ statt des Dialogs.
+    var _chooseSaveURL: (() -> URL?)? = nil
+    #endif
     /// Zählt registrierte Loop-Aufnahmen (R22-04: hat der Undo-Stopp eine beendet?).
     private var loopTakeRegistrations = 0
     #if DEBUG
@@ -342,7 +489,28 @@ class SequencerEngine: ObservableObject {
     private var planLedger  = PlanLedger()
     typealias PlanEntry = PlanLedger.Entry
     static var songHorizon: Int { SongPlanner.horizon }
+    /// Laufende Schreibsitzungen der Automation je Kanal (v1.20.241, Main).
+    var automationSessions: [AutomationKey: AutomationWriteSession] = [:]
+    var automationTimer: Timer?
+    /// Kanäle, deren Fader gerade gegriffen ist (R19-01).
+    var automationGrips: Set<AutomationKey> = []
+    /// Nach dem Abschluss vor einem Projektwechsel: bis zum nächsten Start kein neuer Schreibdurchgang (R20-04).
+    var automationWritingBlocked = false
+    /// Griffe, die die Engine beendet hat, während der Regler noch gehalten wird (R22-03).
+    var automationOrphanGrips: Set<AutomationKey> = []
+    /// Ziele, die beim Start in Write standen (nur sie beginnen am Laufeinstieg), und zuletzt gesehener Modus je Ziel.
+    var automationWriteAtStart: Set<AutomationKey> = []
+    var automationLastMode: [AutomationKey: AutomationMode?] = [:]
     private var songRunStart: Int? { songPlanner.runStart }
+    /// Laufender Song-Lauf für den Abspielpunkt im Arrangement (Main): Szene und Puls, auf dem er
+    /// begann (seit Sitzungsbeginn); nil ohne Song-Lauf.
+    var songRunAnchor: SongRunAnchor? {
+        guard let scene = songPlanner.runStart else { return nil }
+        let prev = songPlanner.previousRun
+        return SongRunAnchor(run: .init(scene: scene, startPulse: songPlanner.runStartPulse, offset: songPlanner.runOffset),
+                             entryPulse: songPlanner.entry?.pulse,
+                             previous: prev.map { .init(scene: $0.scene, startPulse: $0.startPulse, offset: $0.offset) })
+    }
     private var songNextScene: Int? { songPlanner.nextScene }
     private var sessionCounter: UInt32 { planLedger.session }
 
@@ -411,6 +579,7 @@ class SequencerEngine: ObservableObject {
         if midi.isClosed { flushShutdown(); return }
         guard !midiShuttingDown else { return }
         midiShuttingDown = true
+        freezeParked.removeAll()                       // beim Beenden nichts mehr umschalten (R9zl)
         stop()
         continueMIDIShutdown()
     }
@@ -446,9 +615,13 @@ class SequencerEngine: ObservableObject {
     /// beide Stapel bleiben unberührt (R28f-03).
     @discardableResult
     func prepareDocumentUndo() -> Bool {
-        if regionGestureActive { showTransportHint(strings.undoWhileEditing); return false }
+        if regionGestureActive || rack.linear.gestureActive { showTransportHint(strings.undoWhileEditing); return false }
+        // Mitschrift, deren Stopp noch abschließt: ihr Schritt kommt gleich (R36-05).
+        if performance.recording, !isPlaying || transportStopping { showTransportHint(strings.undoTakeFinishing); return false }
         rack.settleLoopTakes()
         if let r = _midiRecorder, !r.settle() { showTransportHint(strings.undoWhileRecordingSettles); return false }
+        // Take der linearen Spur unterwegs: sein Undo-Schritt kommt erst noch (R9e-06).
+        if rack.linear.takesInFlight { rack.linear.refresh(); showTransportHint(strings.undoWhileLinearTake); return false }
         return true
     }
 
@@ -489,6 +662,14 @@ class SequencerEngine: ObservableObject {
     private lazy var kernel = TickKernel(publisher: publisher, noteOut: noteOut, outputs: rack.tickOutputs, midi: midi,
                                          displayBuffer: displayBuffer, engineEventBuffer: engineEventBuffer)
 
+    var kernelFreezeMixed: ManagedAtomic<UInt64> { kernel.freezeMixed }
+    /// Eingefrorene Kanäle, deren Take im letzten Snapshot keinen Slot bekam (R9zg-01).
+    var freezeUnbound = Set<UUID>()
+    /// Fertig gerechnete Takes, die auf den Stopp warten (R9zj-02, R9zk): im Lauf wird nicht umgeschaltet — die
+    /// schon zum Instrument geplanten Anschläge gingen dabei verloren. Wie in Logic: eingesetzt im Stillstand.
+    var freezeParked: [UUID: () -> Void] = [:]
+    private var thawingUnbound = false
+    func kernelFreezeMixedEpoch(_ r: Int) -> UInt32 { kernel.freezeMixedEpoch[r].load(ordering: .relaxed) }
     /// AU-Host (v1.13.0): Instrumentenkanäle, Effekte, Mixer. Main-eigen; der Tick-Pfad
     /// erreicht nur die festen Ereigniswarteschlangen (`rack.queues[route]`).
     let rack = InstrumentRack()
@@ -502,10 +683,6 @@ class SequencerEngine: ObservableObject {
         _midiRecorder = r
         return r
     }
-    /// Runtime-Slot einer Spur im laufenden Snapshot (Main), nil = keiner vergeben.
-    func runtimeSlot(for id: UUID) -> Int? { slotByTrack[id]?.slot }
-    /// Slot und Epoche einer Spur (Main), nil = keiner vergeben.
-    func assignedRuntime(for id: UUID) -> (slot: Int, epoch: UInt32)? { slotByTrack[id] }
     #if DEBUG
     /// Tests: Hostzeit des Schleifenbeginns der aufnehmenden Spur, wenn der Anker gilt.
     var _midiAnchorHost: UInt64? { _midiRecorder?._loopStart }
@@ -524,9 +701,11 @@ class SequencerEngine: ObservableObject {
     /// Eine Geste hält gerade die Regionen einer MIDI-Lane (Regionsspur, Piano Roll).
     var regionGestureActive: Bool {
         patterns.contains { $0.tracks.contains { $0.lane.kind == .midi && $0.lane.regionsOwner != nil && !$0.lane.regionsRecording } }
+            || linearMIDI.tracks.contains { $0.lane.regionsOwner != nil && !$0.lane.regionsRecording }   // R11a-09
     }
 
-    private(set) lazy var liveKeys = LiveKeys(queues: rack.queues, count: InstrumentRack.maxChannels, owner: rack)
+    private(set) lazy var liveKeys = LiveKeys(queues: rack.queues, count: InstrumentRack.maxChannels, owner: rack,
+                                              effectQueues: rack.effectQueues, effectCount: InstrumentRack.effectQueueCount)
     private var liveFocusSink: AnyCancellable?
     private var learnModeSink: AnyCancellable?
     // Learn (v1.20.37/38): gehaltene Tasten (Gerät, Kanal, Ton → Anzahl) und gesammelter Akkord
@@ -603,6 +782,7 @@ class SequencerEngine: ObservableObject {
     // Baut Runtimes + Bundle wie play(), aber OHNE die ClockSource zu
     // starten — so lässt sich clockTick(at:) synchron und ohne Tick-Thread-
     // Race treiben. Nur für Unit-Tests der Producer-before-observer-Regel.
+    var _testSession: UInt32 { sessionCounter }
     func _rt1SetupRuntimesForTest() {
         beginRuntimeSession()
         publishSnapshot()
@@ -647,11 +827,6 @@ class SequencerEngine: ObservableObject {
     var _publishedSession: UInt32? { publisher.current?.bundle.session }
     /// Tests (R29h-04): Zahl der vorausgeplanten Wechsel im veröffentlichten Bundle.
     var _publishedPlanCount: Int { publisher.current?.bundle.planCount ?? 0 }
-    /// Steplänge (Sechzehntel) der Spur `track` im zuletzt publizierten Bundle.
-    func _publishedLaneSixteenths(_ track: Int) -> Double? {
-        guard let t = publisher.current?.bundle.snapshot.tracks, t.indices.contains(track) else { return nil }
-        return t[track].lane.pulsesPerStep / 6.0
-    }
     /// Aktives Pattern des zuletzt publizierten Bundles: Platz, Taktart, Spurzahl.
     var _publishedActive: (pattern: Int, meter: TimeSignature, tracks: Int)? {
         publisher.current.map { ($0.bundle.snapshot.pattern, $0.bundle.snapshot.meter, $0.bundle.snapshot.tracks.count) }
@@ -748,6 +923,16 @@ class SequencerEngine: ObservableObject {
     func _rt3aDriveOneExternalTick(at ts: UInt64) { kernel._tickUnderCurrentSource(scheduledAt: ts) }
     var _extLookaheadMach: UInt64 { extLookaheadMach.load(ordering: .relaxed) }
     var _skipReconcileOnce = false
+    /// Tests (R68-01): im F8-Pfad nach dem Lesen des Transportworts, vor dem Messbeginn.
+    var _afterF8Capture: (() -> Void)?
+    /// Tests (R65-02): unmittelbar vor dem Quellen-CAS in `setClockMode`.
+    var _beforeModeCAS: (() -> Void)?
+    /// Tests: Tempo, mit dem der letzte Tick geantwortet hätte.
+    var _lastTickBPM: Double { kernel._rtTickBPM }
+    /// Tests: Zahl der Tempoentscheide im Tick (Fortschritt eines getriebenen Ticks).
+    var _tempoDecisions: Int { kernel._tempoDecisions }
+    /// Nur Tests: Main sieht vollzogene Wechsel des Ticks nicht, bis wieder false (alle Abgleiche).
+    var _holdReconcile = false
     var _horizonUnderruns: Int { rtHorizonUnderruns.load(ordering: .relaxed) }
     var _planConflicts: Int { rtPlanConflicts.load(ordering: .relaxed) }
     var _clockExtraLeadNs: Double { audioClock.extraLeadNs }
@@ -800,11 +985,19 @@ class SequencerEngine: ObservableObject {
     private var snapshotPending = false
     /// Main-only: true, während die EXT-Clock-BPM-Schätzung `bpm` schreibt (kein Dirty-Flag).
     private var applyingExternalBPMEstimate = false
+    /// Wiedergabetempo setzen, ohne das Projekttempo zu ändern (EXT-Schätzung, Rückkehr zum Projekttempo).
+    func applyExternalBPMEstimate(_ value: Double) {
+        applyingExternalBPMEstimate = true
+        bpm = value
+        applyingExternalBPMEstimate = false
+    }
     /// Main-only: ein asynchroner Speichervorgang läuft (v1.16.1).
     var saveInFlight = false
     /// Zählt Dokumentwechsel (Laden, Neu, Assistenten-Projekt): ein Speicherrückruf gilt nur
     /// für das Dokument, an dem er begann (Codex R12-02).
     var documentEpoch = 0
+    /// Laufender DAWproject-Import (v1.20.236, R16-01): nur der zuletzt begonnene wird übernommen.
+    var dawImportTicket: UInt64 = 0
     /// Projektversionen (v1.20.78, Total Recall); Tests setzen einen eigenen Ordner.
     lazy var projectVersions: ProjectVersions = .shared
     #if DEBUG
@@ -819,6 +1012,10 @@ class SequencerEngine: ObservableObject {
         _ = kernel    // jetzt (Main) anlegen, samt `noteOut` — der Tick-Pfad darf nie eine
                       // lazy-Initialisierung auslösen
         documentUndo.engine = self
+        // Plan A3: Fokus (Arrangement / Pattern-Editor) bestimmt, was Play spielt.
+        workspaceState.onFocusChange = { [weak self] in self?.focusDidChange(to: $0) }
+        // Kaltstart wie „Neu“ (Codex 98-8): Fokus im Arrangement, Song-Modus.
+        songState.song.enabled = workspaceState.focus == .arrangement
         midi.liveKeys = liveKeys        // vor `setup`: der Empfangsthread liest es danach nur
         midi.setup()
         // Learn hört den Keyboard-Eingang nur, solange Learn an ist (v1.20.37).
@@ -832,8 +1029,7 @@ class SequencerEngine: ObservableObject {
         loadRecentFiles()
         startDisplaySignal()
         // AU-Host: Änderungen am Rack sind Projektänderungen; eine neue Slot-Zuordnung muss
-        // in den Playback-Snapshot. Ein entfernter Kanal stellt seine Spuren auf externe
-        // MIDI-Ausgabe zurück (sonst blieben sie an einer toten ID hängen).
+        // in den Playback-Snapshot. Bei Struktur-Undo bleibt die Ziel-ID erhalten.
         rack.onProjectChange = { [weak self] in
             guard let self else { return }
             self.presetEditorState.markChanged()
@@ -848,14 +1044,56 @@ class SequencerEngine: ObservableObject {
             // sofort spielbar, ohne Fokuswechsel (Stephan 25.11.).
             self.resumeFreezes()
             if self.parameterLearn.trackID != nil { self.parameterLearnStructureDidChange() }   // Plug-in-Tausch (R29-12)
-            guard self.transportState.isPlaying else { self.validateFreezes(); self.updateLiveKeys(); return }
+            self.controllerLearnStructureDidChange()                                          // zweite Lernphase (Codex 166-6)
+            guard self.transportState.isPlaying else {
+                self.validateFreezes(); self.updateLiveKeys()
+                // Route einer linearen Spur geändert (Kanal gelöscht): vorbereitete EXT-Sitzung neu (R11b-02); kam ein
+                // Master-Start zuvor, reicht die Übernahme den Stand nach (R11c-02).
+                if !self.linearMIDI.tracks.isEmpty { self.republishOnTakeOver = true; self.armExternalStart() }
+                // Plug-in-Kurven (R26-07/08): ein gerade geladenes Plug-in bekommt Bindung und Handwert jetzt, und ein
+                // vorbereiteter EXT-Start übernimmt die neuen Ziele.
+                if self.rack.channels.contains(where: { $0.automation.contains { !$0.target.isMixer } }) {
+                    self.publishSnapshot()
+                    if self.linearMIDI.tracks.isEmpty { self.republishOnTakeOver = true; self.armExternalStart() }
+                }
+                return
+            }
             self.publishSnapshot()
         }
         rack.onFrozenWake = { [weak self] id in self?.frozenChannelNeeded(id) }
+        automationPlacement.bind(self)
         rack.onOutputConfigChange = { [weak self] in self?.updateExtLookahead() }
+        rack.onAutomationChange = { [weak self] in self?.publishSnapshot() }
+        rack.onParameterTreeChange = { [weak self] in
+            guard let self else { return }
+            if self.controllers.phase == .parameter { self.cancelControllerLearn(announce: true) }
+            self.parameterLearn.cancel()
+        }
+        rack.onParamBindRetry = { [weak self] in self?.publishSnapshot() }
+        rack.onCCLimit = { [weak self] n in
+            guard let self else { return }
+            self.showTransportHint(self.strings.ccAutomationOverLimit(n))
+        }
+        _ = HostTime.ticksPerSecond        // vorwärmen: erste Nutzung sonst im Tick (Codex 26)
+        installAutomationHooks()
+        rack.onAutomationLaneChange = { [weak self] id in self?.automationLaneChanged(id) }
         rack.neededChannels = { [weak self] in self?.instrumentChannelsInUse() ?? [] }
         rack.onLoopTake = { [weak self] id, before, after in self?.registerLoopTake(id, before: before, after: after) }
-        rack.withQuiescentTransport = { [weak self] body in self?.withQuiescentTransport(body) ?? false }
+        rack.linear.timeline = { [weak self] in self?.linearTimeline() }   // lineare Spuren (v1.20.175)
+        rack.linear.songPulses = kernel.songPulseRing                    // Kartenpfad (Etappe 8a Schritt 3)
+        rack.linear.sessionEnd = kernel.sessionEndEdge
+        rack.linear.transportWord = kernel.transport
+        rack.linear.endHistory = kernel.endHistory
+        rack.linear.tickEnd = kernel.tickEndEdge
+        rack.linear.wonStop = kernel.wonStopEdge
+        rack.linear.onTake = { [weak self] id, region in self?.addLinearTake(id, region) }
+        rack.linear.onRecordProblem = { [weak self] text in self?.showTransportHint(text) }
+        observeTimelineInputs()                                           // Zeitachse Z1a (Codex 109)
+        // Planinstallation (Zweig- und Busplan): eine vorbereitete EXT-Sitzung wird unter demselben Besitz aus
+        // dem neuen Stand neu vorbereitet (Codex R17-01).
+        rack.withQuiescentTransport = { [weak self] body in self?.withQuiescentTransport(rearmExternal: true, body) ?? false }
+        rack.externalClock = { [weak self] in self?.kernel.word().source == .ext }
+        rack.ownsTransportEdge = { [weak self] in self?.ownsQuiescentTransport ?? false }
         rack.onChannelRemoved = { [weak self] id in
             guard let self else { return }
             for pattern in self.patterns {
@@ -877,6 +1115,14 @@ class SequencerEngine: ObservableObject {
         audioClock.onTick = { [kernel] token, timestamp in
             kernel.clockTick(token: token, at: timestamp)
         }
+        setupMetronome()
+        midi.onInputChanged = { [weak self] in
+            guard let self else { return }
+            self.extMeasureEpoch.wrappingIncrement(ordering: .releasing)   // neuer Master: neue Messung (R71-02)
+            // Das gemessene Tempo des alten Masters gilt nicht für den neuen (R72-02): bis zur ersten Messung gilt
+            // unter EXT das Projekttempo (Anzeige und, im Lauf, das EXT-Feld über den Tempo-Sink).
+            if self.clockMode == .external, self.bpm != self.projectBPM { self.applyExternalBPMEstimate(self.projectBPM) }
+        }
         midi.onClockPulse = { [weak self] packetTime in
             // Guard: nur im EXT-Modus verarbeiten.
             // Verhindert Doppel-Tick wenn ClockSource (INT) und eingehende
@@ -885,35 +1131,54 @@ class SequencerEngine: ObservableObject {
             // v1.20.0: Aktivierung beim Empfang erfassen (Codex TP3-03); der Zutritt weist den
             // Puls ab, wenn seither gestoppt, neu gestartet oder die Quelle gewechselt wurde.
             guard let self else { return }
+            let epoch = self.extMeasureEpoch.load(ordering: .acquiring)
             let captured = self.kernel.word()
             guard captured.source == .ext else { return }
             let now = packetTime
-            if self.extResetRequested.exchange(false, ordering: .acquiringAndReleasing) {
+            #if DEBUG
+            if let h = self._afterF8Capture { self._afterF8Capture = nil; h() }
+            #endif
+            if epoch != self.extMeasureSeen {
                 self.extPulseCount = 0
+                self.extMeasureSeen = epoch
             }
+            // Rückschritt der Paketzeit: neues Fenster ab diesem Puls. Gleiche Zeit (gebündelte Pakete) zählt normal.
+            if self.extPulseCount >= 1 {
+                if now < self.extLastPulse { self.extPulseCount = 0 }
+                else { self.extMaxGap = max(self.extMaxGap, now - self.extLastPulse) }
+            }
+            self.extLastPulse = now
             // BPM-Schätzung aus Pulsabstand: alle 24 Pulse (= 1 Beat) neu berechnen.
             // Aktualisiert die BPM-Anzeige im Takt des externen Masters.
             self.extPulseCount += 1
             if self.extPulseCount == 1 {
                 self.extBeatStart = now
+                self.extMaxGap = 0
             } else if self.extPulseCount > 24 {
                 let tb = SequencerEngine.machTimebase
                 let intervalMach = now - self.extBeatStart
                 let intervalNS   = Double(intervalMach) * Double(tb.numer) / Double(tb.denom)
-                if intervalNS > 0 {
+                // Lückenprüfung (R70-01/02, R71-03): der Mittelwert über 24 Abstände verträgt Jitter, Bündelung und
+                // ungleichmäßige Folgen; ein einzelner Abstand über 2,5 Mittelwerten ist eine Lücke (Pause an FA/FB,
+                // Paket von vor einem Wechsel) — keine Schätzung aus diesem Fenster. In Gleitkomma, ohne Überlauf.
+                let gapped = Double(self.extMaxGap) * 24 > Double(intervalMach) * 2.5
+                if intervalNS > 0, !gapped {
                     let calcBPM = (60_000_000_000.0 / intervalNS * 10).rounded() / 10
                     if calcBPM > 20 && calcBPM < 300 {
                         DispatchQueue.main.async { [weak self] in
-                            // Beim Beenden eingereihte Schätzung verwerfen (R24-04).
+                            // Beim Beenden eingereihte Schätzung verwerfen (R24-04); nach einem Quellenwechsel gehört
+                            // sie nicht mehr dazu (Codex 37 B1) — an der Messfassung erkannt, auch im Stillstand bei
+                            // gleicher Aktivierung (R69-01); FA/FB und Neuvorbereitung lassen sie gelten (R69-03, R70-04).
                             guard let self, !self.midiShuttingDown else { return }
-                            self.applyingExternalBPMEstimate = true
-                            self.bpm = calcBPM
-                            self.applyingExternalBPMEstimate = false
+                            guard self.kernel.word().source == .ext,
+                                  self.extMeasureEpoch.load(ordering: .acquiring) == epoch else { return }
+                            self.applyExternalBPMEstimate(calcBPM)
                         }
                     }
                 }
                 self.extPulseCount = 1
                 self.extBeatStart  = now
+                self.extMaxGap     = 0
             }
             // Fester Vorlauf ab der Paketzeit: konstante Phase zum Master, Future-Timestamps
             // für CoreMIDI, AU-Warteschlangen und Taktanker.
@@ -923,16 +1188,74 @@ class SequencerEngine: ObservableObject {
         // Externe Transportbefehle (v1.20.0): Wirkung im CAS auf dem MIDI-Read-Thread — eine
         // vorbereitete Sitzung startet sofort (der nächste 0xF8 ist Puls 0), Stop/Neustart sperrt
         // den Tick sofort. Main bereitet danach nur nach (`reconcileTransport`).
+        // Externer Stopp/Neustart (R9e-05, R9f-04, R9g-04): Kante = Paketzeit + Vorlauf. Sie steht in `extStopEdge`,
+        // BEVOR der Übergang sichtbar wird — Main, der den Stopp abschließt, findet sie und beendet die Taktanker
+        // dort. Den Taktanker selbst senkt der MIDI-Thread erst nach gewonnenem Übergang; ein abgewiesener Befehl
+        // nimmt die Kante zurück und lässt die Sitzung unberührt.
+        let edgeClock = rack.loops.barClock
         midi.onTransportRT = { [weak self] e in
             guard let self else { return false }
-            return self.kernel.transition { TransportCore.midi(e, $0) } != nil
+            let cand = self.extEdgeCandidate.exchange(0, ordering: .relaxed)
+            // Kante vorab, unabhängig vom ersten Blick auf den Transport: gilt nur, wenn der CAS selbst running →
+            // stopping vollzieht (Quellenwechsel oder lokaler Start dazwischen, R9h-03, R9i-02); die Sitzung des
+            // Taktankers dazu.
+            let ends = cand != 0 && e != .cont
+            var published: DoubleWord?
+            var endBefore: DoubleWord?
+            var endPublished: DoubleWord?
+            // Die Kante entsteht in der Entscheidung selbst, für genau den Zustand, auf dem der CAS dann aufsetzt:
+            // nur bei running → stopping, mit der Sitzung dieses Zustands (R9i-02, R9j-02, R9k-01). Ein Befehl, der
+            // nicht selbst stoppt, schreibt nichts; ein späterer Stopp einer neuen Sitzung trägt seine eigene ein.
+            guard let (o, n) = self.kernel.transition({ w in
+                // Neuer Versuch auf einem anderen Wort (R28-01): der Beleg des vorigen Versuchs gilt nicht mehr.
+                if let p = endPublished, let b = endBefore {
+                    _ = self.kernel.sessionEndEdge.compareExchange(expected: p, desired: b, ordering: .acquiringAndReleasing)
+                    endPublished = nil; endBefore = nil
+                }
+                guard let n = TransportCore.midi(e, w) else { return nil }
+                if ends, w.phase == .running, n.phase == .stopping {
+                    let p = DoubleWord(first: UInt(cand), second: UInt(w.session) | 1 << 32)
+                    self.kernel.extStopEdge.store(p, ordering: .sequentiallyConsistent)
+                    // Sitzungsende für die Automationseingänge (R27-02); ein abgewiesener Befehl stellt den alten zurück.
+                    endBefore = self.kernel.sessionEndEdge.exchange(p, ordering: .sequentiallyConsistent)
+                    endPublished = p
+                    published = p
+                }
+                return n
+            }) else {
+                if let p = published { _ = self.kernel.extStopEdge.compareExchange(expected: p, desired: DoubleWord(first: 0, second: 0), ordering: .acquiringAndReleasing) }
+                if let p = endPublished, let b = endBefore {
+                    _ = self.kernel.sessionEndEdge.compareExchange(expected: p, desired: b, ordering: .acquiringAndReleasing)
+                }
+                return false
+            }
+            if let p = published, o.phase == .running, n.phase == .stopping {
+                TickKernel.publishWon(self.kernel.wonStopEdge, p)                              // Sieger (R55-01, R56-01)
+                // Erst jetzt das Taktanker-Ende, nur für das Fenster dieser Transportsitzung: ein abgewiesener Befehl
+                // verändert die laufende Sitzung nie (R9g-04), ein verspätetes Ende trifft nie die nächste (R9h-03,
+                // R9j-01); beginnt ihr Fenster erst danach, übernimmt der Tick die Kante (R9l-01).
+                atomicMemoryFence(ordering: .sequentiallyConsistent)
+                edgeClock.stop(at: cand, transport: o.session)
+            } else if let p = published {
+                _ = self.kernel.extStopEdge.compareExchange(expected: p, desired: DoubleWord(first: 0, second: 0), ordering: .acquiringAndReleasing)
+            }
+            return true
         }
         midi.onTransportChanged = { [weak self] in self?.reconcileTransport() }
+        midi.onTransportEdgeRT = { [weak self] t in
+            guard let self else { return }
+            self.extEdgeCandidate.store(t &+ self.extLookaheadMach.load(ordering: .relaxed), ordering: .relaxed)
+        }
         midi.onCC         = { [weak self] _, num, val in self?.handleIncomingCC(num, val) }
         // Learn über den Keyboard-Eingang (v1.20.37), mit Akkorden; Sitzung ab v1.20.38.
         midi.onKeyNote    = { [weak self] e in self?.handleLearnEvent(e) }
         // Gerät weg: Sitzung neu — eingereihte Ons des Geräts dürfen nicht wieder halten (R3-09).
-        midi.onKeySourcesChanged = { [weak self] in self?.bumpLearnGeneration() }
+        midi.onKeySourcesChanged = { [weak self] in
+            self?.bumpLearnGeneration()
+            self?.pedalSourcesChanged()
+        }
+        midi.onKeySourcesUpdated = { [weak self] in self?.publishControllerTable() }
+        installLooperPedals()
         // C1: MIDI Device Disconnect — läuft auf dem Main-Thread (via refreshPorts).
         midi.onOutputDisconnected = { [weak self] in
             self?.lastErrorMessage = self?.strings.errMIDIOutputGone
@@ -1045,6 +1368,7 @@ class SequencerEngine: ObservableObject {
                 guard let self else { return }
                 self.hasUnsavedChanges = true
                 self.scheduleLaneShapes()
+                self.automationPlacement.schedule()          // Ausgangswechsel und dessen Undo (Codex 103-1)
                 guard self.isPlaying, !self.snapshotPending else { return }
                 self.snapshotPending = true
                 DispatchQueue.main.async { [weak self] in
@@ -1078,7 +1402,7 @@ class SequencerEngine: ObservableObject {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.laneShapesPending = false
-            self.viewportController.reportLaneShapes(LaneShapes.of(self.currentPattern.tracks))
+            self.viewportController.reportLaneShapes(LaneShapes.of(self.editedPattern.tracks))
         }
     }
 
@@ -1110,6 +1434,7 @@ class SequencerEngine: ObservableObject {
             // damit @Published-Writes nie in einen laufenden SwiftUI-Render-Pass fallen.
             DispatchQueue.main.async { [weak self] in
             guard let self else { return }
+            self.thawMixedFreezes()
             #if DEBUG
             let drainStart = CACurrentMediaTime()
             #endif
@@ -1145,7 +1470,8 @@ class SequencerEngine: ObservableObject {
                 guard playing else { return }
                 let owner = self.slotOwner[Int(event.slot)]
                 guard let owner, owner.epoch == event.epoch else { return }
-                self.playbackDisplay.schedule(owner.id, step: Int(event.stepIdx), at: event.hostTime)
+                self.playbackDisplay.schedule(owner.id, step: event.off ? -1 : Int(event.stepIdx),
+                                              at: event.hostTime)
             }
 
             // --- 3. Engine-Events (A2+A3): Pattern-Switch, NotesFired — unverändert ---
@@ -1156,6 +1482,7 @@ class SequencerEngine: ObservableObject {
                     // veraltete Bindung fällt weg statt einer fremden Spur zugeordnet zu werden.
                     guard let owner = self.slotOwner[Int(event.slot)], owner.epoch == event.epoch,
                           let td = self.currentPattern.tracks.first(where: { $0.id == owner.id })
+                            ?? self.track(withID: owner.id)          // Spur einer abweichenden Zeile (ARR-03)
                     else { return }
                     let vm = self.viewModel(for: td)
                     // Folgepaket nur an das Paket desselben Pulses (R29c-05); fehlt dieses, beginnt es neu.
@@ -1356,17 +1683,26 @@ class SequencerEngine: ObservableObject {
 
     /// `bindRuntime`: Runtime-Slots vergeben (nur für die Wiedergabe; Export ohne). `freezeAware`:
     /// Spuren eingefrorener Kanäle stumm, je Kanal eine Freeze-Spur (v1.20.113).
+    /// `section` (v1.20.165): `pattern` ist der Abschnitt eines Song-Laufs mit Spuren aus `index`
+    /// und abweichenden Zeilen — die Lauflichter eingefrorener Spuren behalten ihren Slot wie im Pattern.
     func buildPatternSnapshot(for pattern: Pattern, index: Int, bindRuntime: Bool = true,
-                              freezeAware: Bool = true) -> PatternSnapshot {
+                              freezeAware: Bool = true, sectionSlots: Set<UUID>? = nil,
+                              rasters: [UUID: TimeSignature]? = nil) -> PatternSnapshot {
         let meter = pattern.timeSignature
-        // Spuren eingefrorener Kanäle: stumm, ohne Slot (R29-08).
+        // Spuren eingefrorener Kanäle: stumm; Slot nach `runtimeIDs` (v1.20.154: mit Slot für die
+        // Lauflichter, solange das Pattern in die Grenze passt, sonst ohne, R29-08).
         let frozenIDs = freezeAware && !freezeRecords.isEmpty ? frozenTrackIDs(pattern) : []
+        let slotIDs: Set<UUID>? = frozenIDs.isEmpty || !patterns.indices.contains(index)
+            || (patterns[index] !== pattern && sectionSlots == nil) ? nil
+            : sectionSlots ?? Set(runtimeIDs(of: index))
         let firstID = pattern.tracks.first?.id
         var tracks = pattern.tracks.map { track -> TrackSnapshot in
             let lane = track.lane
-            let laneSnap = buildLaneSnapshot(track, meter: meter, cacheMIDI: bindRuntime)
+            // Raster der Spur: Taktart des Abschnitts, bei eigener Abschnittstaktart (L2b) die ihres Patterns.
+            let laneSnap = buildLaneSnapshot(track, meter: rasters?[track.id] ?? meter, cacheMIDI: bindRuntime)
 
-            let bind = bindRuntime && (track.id == firstID || !frozenIDs.contains(track.id))
+            let bind = bindRuntime && (track.id == firstID || !frozenIDs.contains(track.id)
+                                       || slotIDs?.contains(track.id) == true)
             let binding = bind ? runtimeBinding(for: track.id) : (slot: -1, epoch: UInt32(0))
             // CC-Lane mit Instrument-Parameter: Bereich jetzt (Main) auflösen. Fehlt der
             // Parameter oder lädt das Instrument noch, bleibt es bei MIDI-CC.
@@ -1395,13 +1731,14 @@ class SequencerEngine: ObservableObject {
                 ccUnresolved:  ccUnresolved,
                 isAudioLoop:   track.isAudioLoop && route >= 0,
                 recordIdent:   lane.kind == .midi ? MIDIRecordLink.ident(of: track.id) : (0, 0),
-                humanize:      lane.kind == .step ? track.humanize.clamped : Humanize()
+                humanize:      lane.kind == .step ? track.humanize.clamped : Humanize(),
+                diceSeed:      track.diceSeed
             )
         }
 
         if freezeAware, !freezeRecords.isEmpty { applyFreezes(&tracks, pattern: pattern, index: index, bindRuntime: bindRuntime) }
-        let hasSolo = tracks.contains { $0.isSolo }
-        return PatternSnapshot(tracks: tracks, hasSolo: hasSolo, meter: meter, pattern: index)
+        let hasSolo = tracks.contains { $0.isSolo }         // lineare Spuren: `PlaybackStateBundle.linearSolo` (R11b-03)
+        return PatternSnapshot(tracks: tracks, hasSolo: hasSolo, meter: meter, pattern: index, perfStamp: currentPerfStamp)
     }
 
     // MARK: Runtime-Slot-Vergabe (Main-Thread only)
@@ -1450,6 +1787,9 @@ class SequencerEngine: ObservableObject {
     /// der Aufrufer publiziert danach einen Snapshot mit der neuen Aktivierung.
     @discardableResult
     private func reconcilePatternSwitch() -> Bool {
+        #if DEBUG
+        if _holdReconcile { return false }
+        #endif
         // Der Tick-Thread kann seit dem letzten Publish mehrere geplante Wechsel vollzogen
         // haben (Song, v1.15.1): k = Anzahl, maßgeblich ist der zuletzt vollzogene.
         // Zuordnung über Sitzung und Plan-Linie des Stempels (v1.15.2): nur so lässt sich ein
@@ -1465,50 +1805,205 @@ class SequencerEngine: ObservableObject {
               let step = line.steps[patternSerial + k] else { return false }
         let fromCurrentLine = line.id == planLedger.currentID
         let idx = step.pattern
-        guard patterns.indices.contains(idx) else { return false }
-        for td in currentPattern.tracks {
-            if let vm = vmCache[td.id] {
-                vm.lastFiredNotes.forEach { sendImmediateNoteOff(td, note: $0) }
-                vm.lastFiredNotes = []
-            }
+        // Ein ausstehender Auftrag ist nur verbraucht, wenn der Tick seinen Schritt vollzogen hat (Codex 120-2): erkannt an
+        // der Auftragskennung, mit der der Schritt veröffentlicht wurde — nicht an der Linie.
+        let consumed = songPlanner.entry.map { e in (1...k).contains { line.orders[patternSerial + $0] == e.order } } ?? true
+        let bridgeStep = !consumed && songPlanner.keepEdges && songPlanner.entry.map { $0.force && lastPulse < $0.pulse } == true
+        // Nur technische Grenzen vollzogen (Z2a-2d, Codex 119-4): gleiche Spuren laufen weiter — kein Patternwechsel für
+        // Anzeige, Editor und Aufnahme; Seriennummer, Slots und Nachplanung folgen wie bei jedem Schritt.
+        // Allein aus den bestätigten Schritten (Codex 121): ein offener Auftrag wird im Songteil neu eingeordnet.
+        if let scene = step.scene, (1...k).allSatisfy({ line.technical.contains(patternSerial + $0) }) {
+            patternSerial += k
+            planLedger.prune(before: patternSerial)
+            var keep = line.bindings[patternSerial] ?? Set(runtimeIDs(of: idx))
+            keep.formUnion(reachablePlannedBindings())
+            releaseUnusedSlots(keeping: keep)
+            continueSongRun(scene: scene, pattern: idx, offset: step.offset, at: lastPulse,
+                            consumed: consumed, bridgeStep: bridgeStep)
+            return true
         }
-        cancelInteractionSession()   // die Lanes des alten Patterns verschwinden
+        // Stiller Abschnitt (Z1a): kein Pattern klingt; das zuletzt gespielte bleibt Bearbeitungs- und Anzeigeziel.
+        let silent = idx == SongScene.silentPattern && step.scene != nil
+        guard patterns.indices.contains(idx) || silent else { return false }
+        // Spuren, die im erreichten Abschnitt weiterlaufen (gleiches Pattern, etwa an einer reinen Tempokante), behalten
+        // ihre Töne; ihre Offs kommen aus dem Notenbuch des Tick-Threads (Codex 43, R43-04).
+        // Töne enden über das Notenbuch des Tick-Threads an ihrem geplanten Ende (Codex Architektur 12/2026 A6, R28-15);
+        // Main sendet keine Offs aus der Anzeige mehr — die träfen nach einem Ausgangswechsel ein anderes Ziel oder
+        // einen neuen Anschlag derselben Tonhöhe. Nur die Anzeige der nicht weiterlaufenden Spuren wird gelöscht.
+        let continuing = idx == currentPatternIndex && !playingSilent ? (line.bindings[patternSerial + k] ?? []) : []
+        for td in currentPattern.tracks where !continuing.contains(td.id) { vmCache[td.id]?.lastFiredNotes = [] }
+        if !silent { cancelEditorGesture(ifShownChangesTo: idx) }
         patternSerial += k
+        planLedger.prune(before: patternSerial)    // gespielte Schritte fallen weg (Architektur 12/2026 A7)
         // Eine Vormerkung, die erst nach dem Wechsel unter der alten Linie kam, bleibt stehen.
         if fromCurrentLine || queuedPatternIndex == idx { queuedPatternIndex = nil }
-        currentPatternIndex = idx
+        playingSilent = silent
+        if !silent { currentPatternIndex = idx }
         _midiRecorder?.structureDidChange()   // nach dem Wechsel: Take an der Grenze des alten Patterns (R28f-04)
         // Das neue Pattern darf schon Updates haben (der Tick wechselte vor Main).
-        playbackDisplay.clearAll(except: Set(patterns[idx].tracks.map(\.id)))
+        // Abschnitt im Song (Codex ARR-03, R2-04): Anzeige und Slots nach den Bindungen, mit denen
+        // dieser Schritt veröffentlicht wurde — nicht nach dem inzwischen vielleicht geänderten Modell.
+        let shown = line.bindings[patternSerial]
+        playbackDisplay.clearAll(except: shown ?? (silent ? [] : Set(patterns[idx].tracks.map(\.id))))
         // Das abgelöste Pattern gibt seine Runtime-Slots ab, sofern es nicht im verbleibenden
         // Plan liegt: der Tick-Thread kann ihn schon weiter abspielen (Song, mehrere Wechsel
         // ohne Main) — dessen Slots und Epochen müssen bis zum nächsten Publish stehen bleiben.
         // Kehrt ein Pattern zurück, setzt der Tick-Thread seine Runtimes beim Wechsel zurück.
-        var keep = Set(runtimeIDs(of: idx))
-        for p in planLedger.plannedPatterns(after: patternSerial) where patterns.indices.contains(p) {
-            keep.formUnion(runtimeIDs(of: p))
-        }
+        var keep = shown ?? (silent ? [] : Set(runtimeIDs(of: idx)))
+        keep.formUnion(reachablePlannedBindings())
         releaseUnusedSlots(keeping: keep)
         if let scene = step.scene {
-            // Song: der letzte Wechsel lag auf `rtSwitchPulse` — dort beginnt der neue Lauf.
-            songPlanner.beginRun(scene: scene, pulse: lastPulse)
-            scheduleSongNext()
+            // Song: der letzte Wechsel lag auf `rtSwitchPulse` — dort beginnt der neue Lauf. Ein noch
+            // ausstehender neuerer Sprung (vollzogen wurde ein älterer, R2-04) bleibt vorgemerkt.
+            continueSongRun(scene: scene, pattern: idx, offset: step.offset, at: lastPulse,
+                            consumed: consumed, bridgeStep: bridgeStep)
         }
         return true
     }
 
+    /// Songteil eines bestätigten Schritts (Main): neuer Lauf ab dem erreichten Abschnitt; ein noch offener Auftrag bleibt
+    /// — vor seinem Termin als bestätigter Ausgang (`passBridge`), sonst neu terminiert.
+    private func continueSongRun(scene: Int, pattern idx: Int, offset: Int, at lastPulse: Int,
+                                 consumed: Bool, bridgeStep: Bool) {
+        // Natürlicher Schritt vor einem Sprung (Codex 119-1): der Sprung bleibt vorgemerkt.
+        if bridgeStep {
+            songPlanner.passBridge(scene: scene, pulse: lastPulse, offset: offset)
+            scheduleSongNext()
+            return
+        }
+        // Song: der letzte Wechsel lag auf `rtSwitchPulse` — dort beginnt der neue Lauf. Ein noch
+        // ausstehender Auftrag (vollzogen wurde ein anderer Schritt, R2-04, Codex 120-2) bleibt vorgemerkt.
+        let pending = consumed ? nil : songPlanner.entry
+        let keepEdges = songPlanner.keepEdges
+        songPlanner.beginRun(scene: scene, pulse: lastPulse, offset: offset)
+        if let p = pending {
+            // Derselbe Grenzpuls ist schon belegt (R3-05): der Auftrag gilt am folgenden Taktstrich, mit derselben Lage im
+            // Stück. Raster des tatsächlich erreichten Abschnitts (R6a-04); eigene Abschnittstaktart (L2b, Codex R76-05)
+            // vor der des Patterns; beide ändern sich nur im Stillstand.
+            let ps = playSong
+            let ppbNew = max(1, (ps.scenes.indices.contains(scene) ? ps.scenes[scene].meter : nil)?.pulsesPerBar
+                                ?? (patterns.indices.contains(idx) ? patterns[idx].timeSignature.pulsesPerBar : timeSignature.pulsesPerBar))
+            let at = p.pulse > lastPulse ? lastPulse + (p.pulse - lastPulse + ppbNew - 1) / ppbNew * ppbNew
+                                         : lastPulse + ppbNew
+            if p.force { songPlanner.jump(scene: p.scene, offset: p.offset, at: at, keepEdges: keepEdges) }
+            else { songPlanner.enterRun(scene: p.scene, pulse: at) }
+        }
+        scheduleSongNext()
+    }
+
     // MARK: - Song (v1.14.0)
+
+    /// Puls des nächsten Taktstrichs der laufenden Sitzung (Taktanker des Tick-Threads), mit
+    /// mindestens 100 ms Abstand, sonst der übernächste. nil ohne Anker.
+    private func nextBarPulse() -> Int? {
+        let w = rack.barClock.window()
+        guard !w.unstable else { return nil }
+        let anchors: [BarClock.Anchor] = [w.a0, w.a1, w.a2, w.a3]
+        guard let a = anchors.filter({ $0.isValid && $0.pulse >= 0 }).max(by: { $0.bar < $1.bar })
+        else { return nil }
+        var next = a.pulse + a.barPulses
+        if a.pulseTicks > 0 {
+            let at = a.host &+ UInt64(a.barPulses * a.pulseTicks)
+            if at < mach_absolute_time() &+ HostTime.nanosToMachTime(100_000_000) { next += a.barPulses }
+        }
+        return next
+    }
 
     /// Song-Start (Main, im Stop-Zustand oder bei externem Neustart, vor `beginRuntimeSession`):
     /// erstes Szenen-Pattern aktivieren, ersten Lauf ab Puls 0, nächsten Wechsel vormerken.
     private func beginSongIfActive() {
         clearSongSchedule()
         rtSongEnded.store(false, ordering: .releasing)
+        sessionStart = (0, 0, -1)
+        let song = playSong                        // mit stillem Nachlauf (Zeitachse Z1a)
         guard song.isActive else { return }
-        let first = song.scenes[0].pattern
+        // Startposition im Arrangement (v1.20.164): Szene und Lage des Starttakts; außerhalb des
+        // Stücks Takt 1.
+        let layout = playbackLayout()
+        let startPulse = layout.pulse(ofBar: songState.startBar)
+        let (scene, offset) = layout.scene(atPulse: startPulse) ?? (0, 0)
+        let first = song.scenes[scene].pattern
         if patterns.indices.contains(first), first != currentPatternIndex { applyPatternSwitch(first) }
-        songPlanner.beginRun(scene: 0, pulse: 0)
+        playingSilent = song.scenes[scene].isSilent          // Start im stillen Abschnitt (Z1a)
+        sessionStart = (offset, layout.scene(atPulse: startPulse) != nil ? songState.startBar : 0,
+                        layout.sceneStarts.indices.contains(scene) ? layout.sceneStarts[scene] : -1)
+        songPlanner.beginRun(scene: scene, pulse: 0, offset: offset)
         scheduleSongNext()
+        rack.linear.refresh()                      // Startziel der linearen Spuren vor dem ersten Takt
+    }
+
+    /// Zeitstrahl des Songs aus dem aktuellen Modell (Main).
+    func arrangementLayout() -> ArrangementLayout {
+        ArrangementLayout.build(song: song, patterns: patterns, fallbackPattern: currentPatternIndex)
+    }
+
+    /// Tempo, das Abschnitt `i` ohne eigenes hätte (Bedienung, v1.20.315): das des vorigen, beim ersten das Projekttempo.
+    func inheritedSceneTempo(_ i: Int, in song: Song) -> Double {
+        let t = i > 0 ? song.tempo(at: i - 1) : 0
+        return t > 0 ? t : projectBPM
+    }
+
+    /// Karte für die Anzeige linearer Regionen (v1.20.314): unter denselben Bedingungen wie die Sitzungskarte
+    /// (`captureSessionTempi`), aber aus dem aktuellen Song; nil ohne wirksame Abschnittstempi. Eine laufende Sitzung
+    /// spielt ihre beim Start festgelegte Karte, Änderungen wirken ab dem nächsten Start.
+    func displayTempoMap(_ layout: ArrangementLayout, song: Song) -> TempoMap? {
+        // Arrangement (Codex 118 §.404): dieselbe Projektkarte wie Lineal und Inhaltsende, aus den Tempopunkten.
+        // Gespeicherte Regionen in derselben Abbildung wie die Breite der Zeitachse (Codex 147): geschriebene Karte und
+        // Projekttempo, auch unter EXT oder ohne Tempopunkte — nie das gemessene Transporttempo.
+        if let a = arrangementModel {
+            return arrangementTempoMap(a, internalTempo: true) ?? TempoMap(version: 0, bpm: projectBPM)
+        }
+        guard sceneTemposActive, song.isActive, song.scenes.contains(where: { $0.bpm != nil }) else { return nil }
+        let base = projectBPM
+        return TempoMap(version: 0, layout: layout, tempo: { let t = song.tempo(at: $0); return t > 0 ? t : base })
+    }
+
+    /// Zeit des laufenden Takes (Codex 148): im Lauf die Sitzungszeit wie die Aufnahme (Sitzungskarte, unter EXT ohne
+    /// Karte im Transporttempo), sonst die der gespeicherten Regionen. Nach dem Take-Ende gilt die Projektkarte.
+    func liveTakeTime(bpm transportBPM: Double, stored: RegionTime) -> RegionTime {
+        guard isPlaying else { return stored }
+        return RegionTime(bpm: transportBPM, map: sessionTempoMap)
+    }
+
+    /// Karte aus den Tempopunkten eines Arrangements (nil ohne Punkte oder ohne wirksame Abschnittstempi);
+    /// vor dem ersten Punkt das Projekttempo. `internalTempo`: auch, wenn die Tempi gerade nicht wirken (Codex 131).
+    func arrangementTempoMap(_ a: ArrangementModel, internalTempo: Bool = false) -> TempoMap? {
+        guard sceneTemposActive || internalTempo, !a.tempi.isEmpty else { return nil }
+        var pts = a.tempi.map { (pulse: $0.pulse, bpm: $0.bpm) }
+        if pts[0].pulse > 0 { pts.insert((0, projectBPM), at: 0) }
+        return TempoMap(version: 0, tempi: pts)
+    }
+
+    /// Positionieren im Arrangement (v1.20.164): im Stillstand die Startposition; während eines
+    /// Song-Laufs der Sprung auf diesen Takt am nächsten Taktstrich (die Spuren steigen an der
+    /// Lage neu ein). Takt 0-basiert.
+    func locateSong(bar: Int) { locateSong(bar: bar, at: nil) }
+
+    #if DEBUG
+    /// Tests: Positionieren mit vorgegebenem Sprungpuls (ohne Taktanker des Audiogeräts).
+    func _locateSong(bar: Int, atPulse: Int) { locateSong(bar: bar, at: atPulse) }
+    #endif
+
+    private func locateSong(bar: Int, at fixedPulse: Int?) {
+        let song = playSong
+        let layout = playbackLayout()
+        let target = max(0, min(bar, max(0, layout.totalBars - 1)))
+        songState.startBar = target
+        rack.linear.refresh()                      // Ziel der linearen Spuren vorbereiten (v1.20.175)
+        if !isPlaying { armExternalStart() }       // vorbereitete EXT-Sitzung liest die neue Startlage (R9zf-06)
+        guard isPlaying, songRunStart != nil, song.isActive,
+              let (scene, offset) = layout.scene(atPulse: layout.pulse(ofBar: target)),
+              let pulse = fixedPulse ?? nextBarPulse() else { return }
+        reconcilePatternSwitch()
+        // Vertrag (R6a-02): hat der Tick das Songende schon ausgegeben (Offs, 0xFC, Plug-in-Transport),
+        // gilt es — Positionieren ändert dann nur die Startlage für den nächsten Start.
+        if rtSongEnded.load(ordering: .acquiring) || pendingSongStop != nil { return }
+        queuedPatternIndex = nil
+        // Pflichtkanten vor dem Sprung (Codex 119-1, 120-1): mit Karte oder strengen Kanten (Arrangement) plant der Planer
+        // den natürlichen Weg bis zum Sprung und legt diesen auf einen Taktstrich des dann gespielten Abschnitts.
+        songPlanner.jump(scene: scene, offset: offset, at: pulse, keepEdges: sessionTempoMap != nil || strictSongEdges)
+        scheduleSongNext()
+        publishSnapshot()
     }
 
     /// Merkt aus dem laufenden Lauf den nächsten Wechsel (Pattern + absoluter Puls) oder das
@@ -1519,20 +2014,53 @@ class SequencerEngine: ObservableObject {
     /// Tick-Thread geht den Plan allein durch; Main füllt beim Nachziehen auf.
     private func scheduleSongNext() {
         let perPattern = max(1, currentPattern.tracks.count)
-        guard songPlanner.schedule(song: song, playing: currentPatternIndex, patternCount: patterns.count,
+        let layout = playbackLayout()
+        guard songPlanner.schedule(song: plannedTempoSong, playing: playingSilent ? SongScene.silentPattern : currentPatternIndex,
+                                   patternCount: patterns.count,
                                    maxDistinct: max(2, Self.runtimeSlotCount / perPattern),
                                    pulsesPerBar: { [patterns] p in
                                        patterns.indices.contains(p) ? patterns[p].timeSignature.pulsesPerBar : Song.pulsesPerBar
-                                   }) else {
+                                   },
+                                   scenePulses: { [layout] i in layout.sections.indices.contains(i) ? layout.sections[i].pulses : 0 },
+                                   cycle: layout.cyclePulses(playSong.cycle), sceneStarts: layout.sceneStarts,
+                                   identities: { [unowned self] sc in sectionRuntimeIDs(sc, layout: layout) },
+                                   occupied: plannedOccupied(layout),
+                                   slotBudget: Self.runtimeSlotCount) else {
             clearSongSchedule(); return
         }
-        songState.playingScene = songPlanner.runStart
+        // Hörbarer Abschnitt (Codex 73): vor einem ausstehenden Sprung spielt noch der Lauf davor; Anzeige,
+        // Tempoangabe und Pattern-Ausschnitt wechseln erst mit dem Sprung (beginRun ruft hier erneut).
+        songState.playingScene = songPlanner.entry == nil ? songPlanner.runStart : songPlanner.previousRun?.scene
         queuedPatternIndex = songPlanner.plan.first?.pattern
+    }
+
+    /// Tempo geändert (Z1a, Codex 109-2): ohne Sitzungskarte ergeben Audioregionen bei schnellerem Tempo mehr Pulse. Im
+    /// Lauf wächst das festgehaltene Ende dann mit (nie kürzer: eine Stoppkante kann schon vorausgeplant sein).
+    private func timelineTempoChanged() {
+        contentEndCache = nil
+        // Unter EXT rechnet das Ende schon mit dem höchsten Tempo (Codex 110-2); nur INT ohne Karte wächst hier, und nur
+        // aus den Eingaben des Sitzungsbeginns (Codex 110-3), nur bei geändertem Tempo.
+        guard isPlaying, clockMode == .internal, bpm != timelinePinnedBPM else { return }
+        timelinePinnedBPM = bpm
+        if growTimeline() { publishSnapshot() }
+    }
+
+    /// Festgehaltenes Ende aus den Eingaben des Sitzungsbeginns neu rechnen (aktuelles Tempo bzw. EXT-Höchsttempo, ohne
+    /// nachträglich gesetzte Abschnittstempi) und, wenn es wächst, neu planen. Nie kürzer. true = neu geplant.
+    private func growTimeline() -> Bool {
+        guard isPlaying, let pinned = timelinePinned, let inputs = timelinePinnedInputs,
+              songRunStart != nil, sessionTempoMap == nil else { return false }
+        let e = contentEnd(inputs, song, useMap: false)
+        guard e > pinned + Song.tailTolerance else { return false }
+        timelinePinned = e
+        scheduleSongNext()
+        return true
     }
 
     /// Hebt jede Song-Vormerkung auf (Stop, Song aus). Lässt `queuedPatternIndex` nur dann
     /// stehen, wenn er nicht vom Song stammt.
     private func clearSongSchedule() {
+        playingSilent = false
         if songNextScene != nil { queuedPatternIndex = nil }
         songPlanner.clear()
         if songState.playingScene != nil { songState.playingScene = nil }
@@ -1541,8 +2069,38 @@ class SequencerEngine: ObservableObject {
     /// Ersetzt den Song mit Undo. Läuft gerade ein Song, gilt die Änderung ab dem nächsten
     /// Wechsel (der laufende Lauf wird neu berechnet).
     func setSongUndoable(_ new: Song, actionName: String) {
+        // Der Modus folgt dem Fokus (Plan A3, Codex A-1): Inhaltsänderungen schalten ihn nicht um.
+        // Im Arrangement schreibt nur der Befehlsweg (Codex 118 §.400): kein Rückschreiben über den Song.
+        guard arrangementModel == nil else { showTransportHint(strings.arrangementLinearOnly); return }
+        var new = new
+        new.enabled = song.enabled
         let old = song
         guard new != old else { return }
+        // Läuft oder wartet eine Loop-Aufnahme, darf der Song ihre Taktlänge nicht ändern (Codex R80-01): der Eingang
+        // schreibt bis zur Loopgrenze in der beim Scharfschalten gebundenen Länge weiter.
+        if loopRecordingBusy, new.isActive, !loopRecordingFits(new) {
+            showTransportHint(strings.loopBusyMeter); return
+        }
+        // Eigene Abschnittstaktart nur im Stillstand (L2b, wie die Taktart der Patterns).
+        let meterChanged = new.scenes.contains { n in old.scenes.first { $0.id == n.id }.map { $0.meter != n.meter } ?? false }
+        // In einem Song mit eigener Abschnittstaktart ist jede Änderung der Zeit eine Stillstandsänderung (Codex 79): kein
+        // Anhalten mitten im Bedienschritt (Performance-Übernahme, EXT-Start, Undo-Gruppe), sondern Hinweis.
+        let timeChanged = (hasOwnSectionMeter(old) || hasOwnSectionMeter(new)) && timeline(of: new) != timeline(of: old)
+        // Regionen über einen Teil eines Abschnitts (L3a): der Plan entsteht im Stillstand.
+        let windowsChanged = old.hasWindows || new.hasWindows
+        if meterChanged || timeChanged || windowsChanged {
+            // Wie die Taktart der Patterns (Codex R77-02): unter Besitz des ruhenden Transports, Undo/Redo als Gruppe
+            // mit Transportvertrag.
+            guard applySongQuiet(new, stopFirst: false) else {
+                showTransportHint(meterChanged ? strings.songMeterStopped
+                                  : timeChanged ? strings.songTimeStopped : strings.songWindowsStopped); return
+            }
+            guard let um = undoManager else { return }
+            registerReversibleUndo(um: um, target: self, actionName: actionName, tag: .quiet,
+                                   forward:  { $0.applySongQuiet(new, stopFirst: true) },
+                                   backward: { $0.applySongQuiet(old, stopFirst: true) })
+            return
+        }
         applySong(new)
         guard let um = undoManager else { return }
         registerReversibleUndo(um: um, target: self, actionName: actionName,
@@ -1550,18 +2108,347 @@ class SequencerEngine: ObservableObject {
                                backward: { $0.applySong(old) })
     }
 
-    private func applySong(_ new: Song) {
-        var s = new
+    // MARK: Arrangement · ein Eigentümer, ein Befehlsweg (Z2a-3a, Codex 118 §.400)
+
+    /// Dokumentwechsel (Laden, Neu): das Arrangement des neuen Dokuments (nil = Altmodus). Nur im Stillstand bzw. unter
+    /// Besitz des ruhenden Transports, ohne Dirty und ohne Undo.
+    func replaceDocumentArrangement(_ a: ArrangementModel?, _ token: DocumentReplaceToken) {
+        guard ownsQuiescentTransport else { return }       // nur im vollständigen Dokumenttausch (Codex 125-9)
+        installArrangement(a, dirty: false)
+    }
+
+    #if DEBUG
+    /// Tests: ungeprüfter Tausch wie beim Laden.
+    func _installArrangement(_ a: ArrangementModel?) { installArrangement(a, dirty: false) }
+    #endif
+
+    enum ArrangementEditResult: Equatable { case applied, unchanged, notArrangement, stale, invalid, busy, loopBusy, noSlots }
+
+    var arrangementRevision: Int { songState.arrangementRevision }
+
+    /// Installationsweg des Eigentümers (Laden, Neu, Befehle, Undo/Redo): Tausch, abhängige Caches, Startlage, Aufnahme,
+    /// EXT-Vorbereitung, Snapshot. `dirty`: eine Bearbeitung.
+    private func installArrangement(_ a: ArrangementModel?, dirty: Bool) {
+        guard a != songState.arrangement else { return }
+        songState.install(a, ArrangementInstallToken())
+        if dirty { hasUnsavedChanges = true }
+        playSongCache = nil
+        timelineInputsChanged()                    // Ende neu, EXT neu vorbereiten (Codex 117-2)
+        // Loop-Aufnahme mit fester Taktlänge (Codex 119-3, 121): eine passende Spur muss weiter spielen.
+        if loopRecordingBusy, !loopRecordingFitsPlayback || !loopTargetsPlay { disarmLoopRecording() }
+        if !isPlaying {
+            // Startlage hinter dem neuen Ende (Codex 123-7): Takt 1, auch für die linearen Ziele.
+            if songState.startBar > 0, songState.startBar >= playbackLayout().totalBars {
+                songState.startBar = 0
+                rack.linear.refresh()
+            }
+            _midiRecorder?.structureDidChange()
+            publishSnapshot()
+        }
+    }
+
+    /// Eine Bearbeitung des Arrangements (Codex 118 §.400): Kandidat auf einer Kopie, Prüfung (Modell, Plätze,
+    /// Loop-Aufnahme, Nahtrecht), Stand und Dokument erneut geprüft, Installation unter Besitz des ruhenden Transports,
+    /// ein Undo-Paar nur nach Erfolg. Marker gehen auch im Lauf und ändern samt Undo nur die Markerliste; alles andere nur
+    /// im Stillstand (erster Stand). Bei Ablehnung bleiben Zustand und Verlauf unverändert.
+    @discardableResult
+    func applyArrangementEdit(_ op: ArrangementEdit, expectedRevision: Int, document: Int,
+                              actionName: String) -> ArrangementEditResult {
+        guard let old = songState.arrangement else { return .notArrangement }
+        guard expectedRevision == arrangementRevision, document == documentEpoch else {
+            showTransportHint(strings.arrangementStale); return .stale
+        }
+        var new: ArrangementModel
+        do { new = try op.apply(to: old, patternCount: patterns.count) } catch {
+            showTransportHint(strings.arrangementInvalid); return .invalid
+        }
+        if op.isMarkerOnly {
+            guard new.markers != old.markers else { return .unchanged }
+            installMarkers(new.markers)
+            if let um = undoManager {
+                let (was, now) = (old.markers, new.markers)
+                registerReversibleUndo(um: um, target: self, actionName: actionName,
+                                       forward:  { $0.reinstallMarkers(now) },
+                                       backward: { $0.reinstallMarkers(was) })
+            }
+            return .applied
+        }
+        // Nahtrecht: Schlussstille trennt in der Wiedergabe selbst (`LivePlan.playbackSong`, Codex 126), der Befehl ändert es
+        // nicht nach Inhalt oder Taktgeber.
+        guard new != old else { return .unchanged }
+        // Jeder Clip spielt ein ganzes Pattern: seine Runtime-Identitäten samt Freeze passen in einen Abschnitt.
+        guard new.clips.allSatisfy({ runtimeIDs(of: $0.pattern).count <= Self.maxTracksPerPattern }) else {
+            showTransportHint(strings.arrangementNoSlots); return .noSlots
+        }
+        guard canChangeMeter else { showTransportHint(strings.arrangementStopped); return .busy }
+        // Loop-Aufnahme bindet ihre Taktlänge (Codex R80-01): eine Änderung, die sie bräche, wird abgelehnt.
+        if loopRecordingBusy, !arrangementKeepsLoopRecording(new) { showTransportHint(strings.loopBusyMeter); return .loopBusy }
+        var ok = false
+        guard withQuiescentTransport(rearmExternal: true, {
+            guard expectedRevision == self.arrangementRevision, document == self.documentEpoch else { return }
+            self.installArrangement(new, dirty: true); ok = true
+        }), ok else { showTransportHint(strings.arrangementStopped); return .busy }
+        if let um = undoManager {
+            registerReversibleUndo(um: um, target: self, actionName: actionName, tag: .quiet,
+                                   forward:  { $0.reinstallArrangement(new) },
+                                   backward: { $0.reinstallArrangement(old) })
+        }
+        return .applied
+    }
+
+    /// Undo/Redo struktureller Schritte: derselbe Installationsweg unter Besitz des ruhenden Transports (der Projektverlauf
+    /// prüft das vor dem Verbrauch des Eintrags, `TransportUndoTag.quiet`).
+    private func reinstallArrangement(_ a: ArrangementModel) {
+        if !withQuiescentTransport(rearmExternal: true, { self.installArrangement(a, dirty: true) }) {
+            rack.diagnostics.event("unguardedTransportUndoSkipped", [:])
+        }
+    }
+
+    /// Undo/Redo eines Markerschritts: nur die Markerliste des aktuellen Modells (Codex 123-8).
+    private func reinstallMarkers(_ markers: [ArrangementMarker]) { installMarkers(markers) }
+
+    /// Nur die Markerliste des aktuellen Modells (Codex 123-4/124): keine Zeitachse, keine Vorbereitung.
+    private func installMarkers(_ markers: [ArrangementMarker]) {
+        guard var a = songState.arrangement, a.markers != markers else { return }
+        a.markers = markers
+        songState.install(a, ArrangementInstallToken())
+        hasUnsavedChanges = true
+    }
+
+    /// Bliebe eine scharfe oder laufende Loop-Aufnahme mit `candidate` gültig (Codex 123-2)? Inhaltsende, Strecken und
+    /// Zielkanäle aus dem Kandidaten mit denselben Sitzungseingaben wie beim Start; ohne Strecken die Pattern-Schleife.
+    private func arrangementKeepsLoopRecording(_ candidate: ArrangementModel) -> Bool {
+        guard song.enabled else { return true }
+        let (_, plan) = arrangementPlayback(candidate, contentEnd: contentEnd(timelineInputs(), song, candidate: candidate))
+        let ids: Set<UUID>
+        if let plan {
+            guard plan.intervals.allSatisfy({ $0.meter == timeSignature }),
+                  candidate.clips.allSatisfy({ !patterns.indices.contains($0.pattern)
+                      || patterns[$0.pattern].timeSignature == timeSignature })
+            else { return false }
+            ids = Set(plan.layout(patterns: patterns).cells.flatMap { $0.map(\.trackID) })
+        } else {
+            ids = Set(currentPattern.tracks.map(\.id))
+        }
+        return rack.channels.allSatisfy { c in
+            guard c.audioLoop != nil, let core = rack.loopCore(for: c.id),
+                  core.isRecordRequested || core.state == .armed || core.state == .recording || core.state == .finishing
+            else { return true }
+            return ids.contains { track(withID: $0)?.instrumentID == c.id }
+        }
+    }
+
+    /// Mindestens ein Abschnitt hat eine eigene Taktart (L2b), auch eine gleiche wie sein Pattern: seine Spuren laufen
+    /// dann im Raster ihrer Quellpatterns (Codex R78-07).
+    func hasOwnSectionMeter(_ s: Song) -> Bool { s.scenes.contains { $0.meter != nil } }
+
+    /// Loop-Aufnahme rechnet mit einer festen Taktlänge (Taktart beim Scharfschalten, Codex R77-01/R79-04): im Song nur,
+    /// wenn kein Abschnitt eine eigene Taktart hat und alle in dieser Taktart zählen.
+    func loopRecordingFits(_ s: Song) -> Bool {
+        !s.isActive || (!hasOwnSectionMeter(s) && s.scenes.indices.allSatisfy { effectiveSceneMeter(s, $0) == timeSignature })
+    }
+
+    /// Wie `loopRecordingFits` für das, was spielt (Codex 119-3): im Arrangement alle Taktartpunkte und alle Clip-Patterns
+    /// in der Projekttaktart; sonst der Song.
+    /// Gespielte Abschnitte aus der Fassung (Codex 120-4): Anfangstaktart mit Vorgabe, nur erreichbare Strecken.
+    var loopRecordingFitsPlayback: Bool {
+        guard let a = arrangementModel, playSong.isActive, let plan = playSongCache?.plan else { return loopRecordingFits(song) }
+        return plan.intervals.allSatisfy { $0.meter == timeSignature }
+            && a.clips.allSatisfy { !patterns.indices.contains($0.pattern) || patterns[$0.pattern].timeSignature == timeSignature }
+    }
+
+    /// Jede scharfe, aufnehmende oder auslaufende Loop-Spur hat in dem, was spielt, noch eine Spur auf ihrem Kanal
+    /// (Codex 121). Vor dem Befehlsweg (Z2a-3a) prüft der Modellwechsel das nachträglich und entwaffnet.
+    var loopTargetsPlay: Bool {
+        rack.channels.allSatisfy { c in
+            guard c.audioLoop != nil, let core = rack.loopCore(for: c.id),
+                  core.isRecordRequested || core.state == .armed || core.state == .recording || core.state == .finishing
+            else { return true }
+            let ids = playSong.isActive ? songTrackIDs() : Set(currentPattern.tracks.map(\.id))
+            return ids.contains { track(withID: $0)?.instrumentID == c.id }
+        }
+    }
+
+    /// Eine Loop-Spur ist scharf, nimmt auf oder läuft aus.
+    var loopRecordingBusy: Bool {
+        rack.channels.contains { c in
+            guard c.audioLoop != nil, let core = rack.loopCore(for: c.id) else { return false }
+            return core.isRecordRequested || core.state == .armed || core.state == .recording || core.state == .finishing
+        }
+    }
+
+    /// Scharfe Loop-Spur nur, solange das, was spielt, ihren Kanal in der Projekttaktart spielt (Codex 143); sonst
+    /// entschärft mit Hinweis. Unverändert passend bleibt sie scharf.
+    /// Passt die Taktlänge, verlieren nur Kanäle ohne Ziel ihren Wunsch (Codex 144); andere bleiben scharf. Entfällt
+    /// damit der letzte Aufnahmewunsch, entfallen auch Einzähler und Tickaufschub des bevorstehenden Starts.
+    func revalidateLoopRecording() {
+        guard loopRecordingBusy else { return }
+        if !loopRecordingFitsPlayback {
+            disarmLoopRecording(hint: strings.loopDisarmedPlayTarget)
+        } else {
+            let ids = playSong.isActive ? songTrackIDs() : Set(currentPattern.tracks.map(\.id))
+            let played = Set(ids.compactMap { track(withID: $0)?.instrumentID })
+            var dropped = false
+            for c in rack.channels where c.audioLoop != nil && !played.contains(c.id) {
+                guard let core = rack.loopCore(for: c.id), core.isRecordRequested || core.state == .recording else { continue }
+                rack.setLoopRecording(false, for: c.id, bpm: bpm, quartersPerBar: timeSignature.quartersPerBar)
+                dropped = true
+            }
+            guard dropped else { return }
+            showTransportHint(strings.loopDisarmedPlayTarget)
+            refreshMetronomeArm()
+        }
+        if !anyRecordArmed {
+            rack.metronome.clearCountIn()
+            pendingFirstTick = nil
+        }
+    }
+
+    /// Scharfe Loop-Spuren abschalten (Song mit eigener Abschnittstaktart).
+    func disarmLoopRecording(hint: String? = nil) {
+        for c in rack.channels where c.audioLoop != nil {
+            guard let core = rack.loopCore(for: c.id), core.isRecordRequested || core.state == .recording else { continue }
+            rack.setLoopRecording(false, for: c.id, bpm: bpm, quartersPerBar: timeSignature.quartersPerBar)
+            showTransportHint(hint ?? strings.loopOwnMeter)
+        }
+        refreshMetronomeArm()
+    }
+
+    /// Taktart, in der Szene `i` zählt (eigene, sonst die ihres Patterns); nil ohne Szene.
+    func effectiveSceneMeter(_ s: Song, _ i: Int) -> TimeSignature? {
+        guard s.scenes.indices.contains(i) else { return nil }
+        let sc = s.scenes[i]
+        return sc.meter ?? (patterns.indices.contains(sc.pattern) ? patterns[sc.pattern].timeSignature : nil)
+    }
+
+    /// Song mit geänderter Abschnittstaktart setzen (L2b): nur unter Besitz des ruhenden Transports (wie `setMeter`).
+    @discardableResult
+    private func applySongQuiet(_ s: Song, stopFirst: Bool) -> Bool {
+        func apply() { applySong(s); publishSnapshot() }
+        if stopFirst && !ownsQuiescentTransport {
+            #if DEBUG
+            _unguardedTransportUndo += 1
+            #endif
+            if !canChangeMeter { stop() }
+            if !isPlaying, withQuiescentTransport(rearmExternal: true, apply) { return true }
+            rack.diagnostics.event("unguardedTransportUndoSkipped", [:])
+            return false
+        }
+        return (ownsQuiescentTransport || !isPlaying) && withQuiescentTransport(rearmExternal: true, apply)
+    }
+
+    /// Für die Performance-Aufnahme: übernommene Sitzung und Sitzungsende-Beleg (Kante, Sitzung | 1 << 32).
+    var currentUISession: UInt32? { uiSession }
+    var sessionEndRecord: DoubleWord { kernel.sessionEndEdge.load(ordering: .sequentiallyConsistent) }
+    /// Meldungen des Takt-Threads für die Performance-Aufnahme (v1.20.264).
+    var perfReports: PerformanceReportRing { kernel.perfReports }
+    /// Song-Puls-Belege für die lineare Audiospur (Etappe 8a Schritt 3).
+    var songPulseRing: SongPulseRing { kernel.songPulseRing }
+    /// Sitzungen, die an einer nicht ausführbaren Kartenkante endeten (Diagnose, R46-01).
+    var mapFaultCount: Int { kernel.mapFaults.load(ordering: .relaxed) }
+    var perfListen: ManagedAtomic<UInt64> { kernel.perfListen }
+
+    /// Song-Schreibweg der Performance-Aufnahme (ein Schritt mit den Stumm-Änderungen).
+    /// Die Performance bringt ihren Modus mit (Plan A3): die Übernahme ist ein Song, ihr Undo der Stand davor. Der Fokus
+    /// folgt ohne Meldung, der Bereich wird sichtbar.
+    func applySongForPerformance(_ new: Song) {
+        applySong(new, keepMode: false)
+        workspaceState.setFocusQuietly(new.enabled ? .arrangement : .editor)
+        if new.enabled, workspaceState.layout == .pattern { workspaceState.layout = .split }
+        if !new.enabled, workspaceState.layout == .arrangement { workspaceState.layout = .split }
+        // Zurück in den Pattern-Modus (Codex 98-6): der Editor zeigt, was Play spielt.
+        if !new.enabled, editedPatternIndex != currentPatternIndex { showPattern(currentPatternIndex) }
+        pendingFocusSong = nil
+    }
+
+    /// Zeitachse eines Songs: alles, was Pulsgrenzen, Tempi oder Sprünge bestimmt.
+    private struct SongTimeline: Equatable {
+        var enabled: Bool, loops: Bool, cycle: SongCycle?
+        var scenes: [Scene]
+        struct Scene: Equatable { var id: UUID; var bars: Int; var meter: TimeSignature?; var own: Bool; var bpm: Double? }
+    }
+    private func timeline(of s: Song) -> SongTimeline {
+        SongTimeline(enabled: s.enabled, loops: s.loops, cycle: s.cycle, scenes: s.scenes.map {
+            .init(id: $0.id, bars: $0.bars,
+                  meter: $0.meter ?? (patterns.indices.contains($0.pattern) ? patterns[$0.pattern].timeSignature : nil),
+                  own: $0.meter != nil, bpm: $0.bpm)
+        })
+    }
+
+    /// Vorgängerszene eines Planschritts für den Weiterlauf: die direkt davor liegende, zyklisch (über die Songnaht nur
+    /// bei `Song.windowSplit`, L3a); nil bei Sprung, Cycle und Einstieg.
+    func predecessor(_ st: SongPlanner.Step) -> Int? {
+        let scenes = playSong.scenes
+        let n = scenes.count
+        // Eigenständiger Clip desselben Patterns (Arrangement, Z2a-2b): Neueinstieg.
+        guard st.sequential, n > 0, !(scenes.indices.contains(st.scene) && scenes[st.scene].restart) else { return nil }
+        return (st.scene + n - 1) % n
+    }
+
+    /// Die Spur spielt im aktiven Song irgendwo nur in einem Teil eines Abschnitts (L3a), auch aus fremdem Pattern.
+    func trackHasWindow(_ id: UUID) -> Bool {
+        guard song.isActive, song.hasWindows else { return false }
+        return arrangementLayout().cells.contains { $0.contains { $0.trackID == id && $0.windowed } }
+    }
+
+    private func applySong(_ new: Song, keepMode: Bool = true) {
+        var s = new.withoutSilent                  // stille Abschnitte gibt es nur in der Wiedergabefassung (Z1a)
+        contentEndCache = nil                      // Abschnittstempi bestimmen die Länge der Audioregionen
+        if !isPlaying { timelinePinned = nil }
+        // Undo/Redo und Inhaltsänderungen behalten den gültigen Modus (Plan A3, Codex A-1).
+        if keepMode { s.enabled = song.enabled }
+        // Song aktiv während einer Mitschrift (R33-05): die Aufnahme endet ohne Abschluss.
+        // Im aufgeschobenen Stoppabschluss bleibt die Aufnahme bis zu ihrer Entscheidung (R39-02).
+        if performance.recording, s.isActive, isPlaying, !transportStopping {
+            stopPerformanceListening()
+            performance.cancel()
+            showTransportHint(strings.performanceDiscarded, beep: false)
+            resumeFreezesLater()               // zurückgestellte Wiederherstellung (R42-01)
+        }
         s.clamp(patternCount: patterns.count)
+        // Zeitachse der Sitzung (Codex 44): mit Tempokarte ändert ein Lauf seine Zeitachse nicht — Reihenfolge, Längen,
+        // Taktarten, Tempi, Song an/aus, Loop und Cycle. Eine solche Änderung (auch Undo/Redo) hält zuerst an;
+        // Änderungen nur an Zeilen und Quellen laufen weiter.
+        // Songs mit eigener Abschnittstaktart ändern ihre Zeit nur im Stillstand (`setSongUndoable`, Codex 79).
+        // Auch eine geänderte Laufaufteilung (Codex 88-1): der Planer behält den Laufbeginn, eine Kante kann schon vergangen
+        // sein; mit Tempokarte wäre sie eine Pflichtkante (Fehlerende).
+        if isPlaying, sessionTempiCaptured, sessionTempi != nil,
+           timeline(of: s) != timeline(of: song) || s.runJoins != song.runJoins { stop() }
+        // Taktart des laufenden Abschnitts geändert (Szene gelöscht oder verschoben, Codex R77-03): der Tick zählt den
+        // laufenden Takt in der bestätigten Taktart weiter, der Planer rechnete mit der neuen — erst anhalten.
+        if isPlaying, let r = songRunStart, song.isActive, effectiveSceneMeter(song, r) != effectiveSceneMeter(s, r) { stop() }
         songState.song = s
         hasUnsavedChanges = true
+        // Loop-Aufnahme rechnet in Takten des Patterns (Codex R77-01/R78-01): in einem Song mit eigener Abschnittstaktart
+        // keine scharfe Loop-Spur.
+        if s.isActive, !loopRecordingFits(s) { disarmLoopRecording() }
         if !isPlaying { armExternalStart(); return }
-        guard songRunStart != nil else { return }
+        // Song während der Wiedergabe eingeschaltet (v1.20.155, Stephan: „läuft nicht der Song, sondern
+        // das Pattern in Schleife“): am nächsten Taktstrich mit Szene 1 einsteigen.
+        guard songRunStart != nil else {
+            // Ein schon vollzogenes Ende dieser Sitzung bleibt (Codex 45): kein Einstieg, Main schließt sie ab.
+            if rtSongEnded.load(ordering: .acquiring) || pendingSongStop != nil { return }
+            let song = playSong
+            if song.isActive, let pulse = nextBarPulse() {
+                reconcilePatternSwitch()
+                queuedPatternIndex = nil
+                // Einstieg immer als Wechsel am Taktstrich (Codex ARR-01, R2-05): auch auf dasselbe
+                // Pattern — erst dort gelten Zeilen, Phasen und die Lage im Stück an den Taktankern.
+                if song.scenes[0].pattern == currentPatternIndex {
+                    songPlanner.jump(scene: 0, offset: 0, at: pulse)
+                } else { songPlanner.enterRun(scene: 0, pulse: pulse) }
+                songEntryEpoch &+= 1
+                scheduleSongNext()
+                publishSnapshot()
+            }
+            return
+        }
         reconcilePatternSwitch()
-        if !song.isActive {
+        let ps = playSong
+        if !ps.isActive {
             clearSongSchedule()
         } else {
-            songPlanner.clampRun(sceneCount: song.scenes.count)
+            songPlanner.clampRun(sceneCount: ps.scenes.count)
             scheduleSongNext()
         }
         publishSnapshot()
@@ -1583,6 +2470,9 @@ class SequencerEngine: ObservableObject {
 
     /// Nicht modaler Hinweis in der Statusleiste (v1.20.63), nach 4 s wieder weg.
     func showTransportHint(_ text: String, beep: Bool = true) {
+        #if DEBUG
+        _hintLog.append(text)
+        #endif
         hintSerial &+= 1
         let k = hintSerial
         transportState.transportHint = text
@@ -1653,6 +2543,8 @@ class SequencerEngine: ObservableObject {
             }
             pattern.timeSignature = m
             hasUnsavedChanges = true
+            // Scharfe Loop-Aufnahme hat ihre Taktlänge beim Scharfschalten gebunden (Codex R80-02): abschalten.
+            if loopRecordingBusy { disarmLoopRecording(hint: strings.loopMeterChanged) }
             syncMeter()
             publishSnapshot()
         }
@@ -1677,12 +2569,14 @@ class SequencerEngine: ObservableObject {
         if !canChangeMeter {
             let takes = loopTakeRegistrations
             let midiTakes = _midiRecorder?.registeredTakes ?? 0
+            let performances = performanceRegistrations
             stop()
             // Beendet der Stopp eine Aufnahme, steht sie jetzt (oder gleich, wenn sie noch abschließt)
             // oben im Verlauf; ein Redo verfällt damit. Der Befehl endet hier mit Hinweis, der nächste
             // nimmt die Aufnahme zurück (R22-04, R23-04). MIDI-Takes ebenso (R28f-03).
             guard prepareDocumentUndo() else { return }
-            if loopTakeRegistrations != takes || (_midiRecorder?.registeredTakes ?? 0) != midiTakes {
+            if loopTakeRegistrations != takes || (_midiRecorder?.registeredTakes ?? 0) != midiTakes
+                || performanceRegistrations != performances {
                 showTransportHint(strings.undoAfterTake)
                 return
             }
@@ -1747,7 +2641,9 @@ class SequencerEngine: ObservableObject {
 
     /// Ohne Undo (Laden/Neu): der Undo-Stapel wird dort ohnehin geleert.
     func replaceSong(_ new: Song) {
-        var s = new
+        var s = new.withoutSilent
+        contentEndCache = nil
+        if !isPlaying { timelinePinned = nil }
         s.clamp(patternCount: patterns.count)
         songState.song = s
         if !isPlaying { armExternalStart() }
@@ -1771,6 +2667,7 @@ class SequencerEngine: ObservableObject {
         _s01PublishCount &+= 1
         #endif
         rack.hostSync.setIdleTempo(bpmOverride ?? bpm)   // Plug-ins sehen das Tempo auch im Stillstand
+        currentPerfStamp = performanceStamp()            // vor dem Bau der Fassungen (R37-03)
         // Ein bereits vollzogener Wechsel muss VOR dem Bauen übernommen sein — sonst trüge
         // der neue Bundle noch die alte Aktivierung.
         #if DEBUG
@@ -1788,11 +2685,119 @@ class SequencerEngine: ObservableObject {
         // sonst bekäme eine wieder gebrauchte Spur im ersten Snapshot keinen Slot.
         releaseUnusedSlots(keeping: plannedRuntimeIDs())
         trimMIDICaches()
-        let snap   = buildPatternSnapshot(for: currentPattern, index: currentPatternIndex)
+        freezeUnbound = []
+        // Arrangement (v1.20.165): im Song-Lauf baut jeder Abschnitt seine Spuren aus den Zeilen
+        // (abweichende Quellen, Clip-Phase); ohne Song-Lauf das Pattern wie bisher.
+        var live = Set<UUID>()
+        let ps = playSong                          // Wiedergabefassung mit stillem Nachlauf (Z1a)
+        let songLayout: ArrangementLayout? = songRunStart != nil && ps.isActive
+            ? playbackLayout() : nil
+        var sections: [String: PatternSnapshot] = [:]
+        var sectionBindings: [String: Set<UUID>] = [:]
+        func content(_ scene: Int) -> Int {
+            guard let l = songLayout, l.cells.indices.contains(scene) else { return 0 }
+            var h = Hasher()
+            for c in l.cells[scene] { h.combine(c.row); h.combine(c.trackID); h.combine(c.lead); h.combine(c.spans); h.combine(c.cut) }
+            if patterns.indices.contains(l.sections[scene].pattern) { h.combine(l.sections[scene].meter) }
+            else if l.sections.indices.contains(scene) { h.combine(-1); h.combine(l.sections[scene].meter) }   // still (Z1a)
+            h.combine(sceneTempo(scene))
+            return h.finalize()
+        }
+        func songBase(_ scene: Int) -> Int {
+            guard let starts = songLayout?.sceneStarts, starts.indices.contains(scene) else { return -1 }
+            return starts[scene]
+        }
+        func section(_ scene: Int, previous: Int?) -> PatternSnapshot? {
+            let key = "\(scene)|\(previous ?? -1)"
+            // Stiller Abschnitt (Zeitachse Z1a): keine Pattern-Spur, keine Bindung, Taktart und Tempo der Zeitachse. Nie
+            // der Rückfall auf das aktuelle Pattern (Codex 108-2).
+            if let l = songLayout, l.sections.indices.contains(scene), l.sections[scene].pattern < 0 {
+                if let s = sections[key] { return s }
+                var snap = PatternSnapshot(tracks: [], hasSolo: false, meter: l.sections[scene].meter,
+                                           pattern: SongScene.silentPattern, perfStamp: currentPerfStamp)
+                snap.bpm = sceneTempo(scene)
+                snap.songRunEnd = songRunEnd(scene, layout: l)
+                snap.songCycleEnd = songCycleEnd(scene, layout: l)
+                sectionBindings[key] = []
+                sections[key] = snap
+                return snap
+            }
+            guard let l = songLayout, let comp = compositePattern(scene, layout: l) else { return nil }
+            if let s = sections[key] { return s }
+            let bound = sectionRuntimeIDs(comp)
+            var snap = buildPatternSnapshot(for: comp.pattern, index: comp.base, sectionSlots: bound,
+                                            rasters: sectionRasters(scene, layout: l))
+            let cells = Dictionary(l.cells[scene].map { ($0.trackID, $0.lead) }, uniquingKeysWith: { a, _ in a })
+            let windows = Dictionary(l.cells[scene].filter(\.windowed).map { ($0.trackID, $0.spans) },
+                                     uniquingKeysWith: { a, _ in a })
+            // Technische Grenze im Clip (Z2a-2d): im direkten Lauf aus dem Vorgänger weiter, auch über einen Taktartwechsel;
+            // die Spuren behalten ihr Raster (Pattern-Taktart), der Plan trägt ihre Lage.
+            let ps = playSong
+            let technical = previous == scene - 1 && ps.scenes.indices.contains(scene) && ps.scenes[scene].technicalJoin
+            // Durchlaufen nur bei gleicher Taktart des vorigen Abschnitts (Codex ARR-04).
+            let sameMeter = technical || previous.map { l.sections.indices.contains($0)
+                && patterns.indices.contains(l.sections[$0].pattern)
+                && l.sections[$0].meter == comp.pattern.timeSignature } ?? false
+            // Weiterlauf nur bei gleichem Raster der Spur (Codex R77-04): ein anderes Raster beginnt neu.
+            let before: [UUID: TimeSignature] = sameMeter ? previous.flatMap { p in
+                // Eine Spur mit Bereichen (L3a/L3b) reicht einen Weiterlauf nur weiter, wenn ihr letzter Bereich bis zum
+                // Abschnittsende spielt; ob sie dort wirklich lief, belegt der Tick (`TrackRuntime.lastPulse`).
+                l.cells.indices.contains(p) ? Dictionary(l.cells[p].filter { $0.reachesEnd(l.sections[p].pulses) }
+                                                            .map { ($0.trackID, cellRaster(p, $0, layout: l)) },
+                                                         uniquingKeysWith: { a, _ in a }) : nil
+            } ?? [:] : [:]
+            let here = Dictionary(l.cells[scene].map { ($0.trackID, cellRaster(scene, $0, layout: l)) }, uniquingKeysWith: { a, _ in a })
+            // Ein Schnitt am ersten Einsatz der Spur (R1b) beginnt einen eigenen Clip: kein Weiterlauf, auch ohne Fenster
+            // und für die Freeze-Spur ihres Kanals (Codex 91-4/91-8).
+            let cutIDs = Set(l.cells[scene].filter(\.cut).map(\.trackID))
+            func continues(_ id: UUID) -> Bool { before[id] != nil && before[id] == here[id] && !cutIDs.contains(id) }
+            var tracks = snap.tracks
+            for (k, t) in comp.pattern.tracks.enumerated() where k < tracks.count {
+                tracks[k].phaseLead = cells[t.id] ?? 0
+                let cont = continues(t.id)
+                if let w = windows[t.id] {
+                    tracks[k].window = SectionWindow(spans: ContiguousArray(w.map {
+                        SectionWindow.Span(from: $0.range.lowerBound, to: $0.range.upperBound, lead: $0.lead) }))
+                    // Weiterlauf nur in den ersten Bereich ab dem Abschnittsanfang (L3b).
+                    tracks[k].continues = cont && w.first?.range.lowerBound == 0
+                } else {
+                    tracks[k].continues = cont
+                }
+            }
+            // Freeze-Spuren (hinten angehängt): Clip-Phase ihrer Kanalspuren, die im Abschnitt alle gleich ist
+            // (`freezeDeviatingSection`), damit der Take auch beim Direkteinstieg und im Cycle an der Lage startet
+            // (R9zb-01).
+            if tracks.count > comp.pattern.tracks.count {
+                for k in comp.pattern.tracks.count..<tracks.count {
+                    guard case .frozen = tracks[k].lane.payload,
+                          let ch = freezeRecords.keys.first(where: { rack.freezeRoute($0)?.route == tracks[k].route }),
+                          let first = freezeTracks(comp.pattern, channel: ch).first else { continue }
+                    tracks[k].phaseLead = cells[first.id] ?? 0
+                    // Laufen die Kanalspuren weiter, läuft auch der Take weiter (R9zc-01/03): kein Neustart, kein
+                    // doppelter Start auf der Grenze, derselbe Ursprung wie die Spuren.
+                    let mine = freezeTracks(comp.pattern, channel: ch)
+                    tracks[k].continues = !mine.isEmpty && mine.allSatisfy { continues($0.id) }
+                }
+            }
+            snap = PatternSnapshot(tracks: tracks, hasSolo: snap.hasSolo, meter: snap.meter, pattern: snap.pattern)
+            snap.bpm = sceneTempo(scene)                         // Tempo des Abschnitts (Etappe 8a)
+            snap.songRunEnd = songRunEnd(scene, layout: l)
+            snap.songCycleEnd = songCycleEnd(scene, layout: l)
+            snap.technicalEntry = technical
+            live.formUnion(bound)
+            sectionBindings[key] = bound
+            sections[key] = snap
+            return snap
+        }
+        // Laufender Abschnitt; vor einem ausstehenden Sprung der bisherige, vor dem Einstieg des Songs
+        // (eingeschaltet während der Wiedergabe) das Pattern.
+        let currentScene = songPlanner.entry == nil ? songRunStart : songPlanner.previousRun?.scene
+        let snap = currentScene.flatMap { section($0, previous: nil) }
+            ?? buildPatternSnapshot(for: currentPattern, index: currentPatternIndex)
         #if DEBUG
         _onPublishMeter?(snap.meter)
         #endif
-        var live   = Set(runtimeIDs(of: currentPatternIndex))
+        if currentScene == nil || songLayout == nil { live.formUnion(runtimeIDs(of: currentPatternIndex)) }
         // Negative Spuroffsets brauchen Vorlauf (Codex T8): größten über alle Patterns führen.
         let reserve = min(TrackData.maxTimingOffset, max(0, -earliestFeel()))
         if reserve != negativeOffsetReserve {
@@ -1802,26 +2807,65 @@ class SequencerEngine: ObservableObject {
         var queued: PatternSnapshot?
         var later: [PlaybackStateBundle.PlanStep] = []
         var entries: [PlanEntry] = []
-        if let q = queuedPatternIndex, patterns.indices.contains(q), q != currentPatternIndex {
-            // Song: der ganze Plan (je Pattern ein Snapshot, Wiederholungen teilen ihn);
+        var stepBindingList: [Set<UUID>] = []
+        // Song-Schritt auf dasselbe Pattern (v1.20.164: Cycle-Sprung, Positionieren; v1.20.165:
+        // Abschnitt mit anderen Zeilen) ist ein Wechsel.
+        let songStepFirst = songPlanner.plan.first.flatMap { $0.pattern == queuedPatternIndex ? $0 : nil }
+        // Ein stiller Abschnitt (Z1a) ist ein Songschritt ohne Pattern.
+        if let q = queuedPatternIndex, patterns.indices.contains(q) || (q == SongScene.silentPattern && songStepFirst != nil),
+           q != currentPatternIndex || songStepFirst != nil {
+            // Song: der ganze Plan (je Abschnitt ein Snapshot, Wiederholungen teilen ihn);
             // sonst nur die manuelle Vormerkung.
-            var built: [Int: PatternSnapshot] = [currentPatternIndex: snap]
+            var built: [Int: PatternSnapshot] = playingSilent ? [:] : [currentPatternIndex: snap]
             func snapshot(_ p: Int) -> PatternSnapshot {
                 if let s = built[p] { return s }
                 let s = buildPatternSnapshot(for: patterns[p], index: p); built[p] = s
                 live.formUnion(runtimeIDs(of: p))
                 return s
             }
-            queued = snapshot(q)
+            // Ein Schritt ohne gültiges Pattern (stiller Abschnitt, dessen Fassung sich geändert hat) wird nie als Pattern
+            // aufgelöst (Codex 109): er schweigt bis zum Nachziehen.
+            func stepSnapshot(_ st: SongPlanner.Step) -> PatternSnapshot {
+                section(st.scene, previous: predecessor(st))
+                    ?? (patterns.indices.contains(st.pattern) ? snapshot(st.pattern)
+                        : PatternSnapshot(tracks: [], hasSolo: false, meter: timeSignature,
+                                          pattern: SongScene.silentPattern, perfStamp: currentPerfStamp))
+            }
+            func stepBindings(_ st: SongPlanner.Step) -> Set<UUID> {
+                sectionBindings["\(st.scene)|\(predecessor(st) ?? -1)"]
+                    ?? (patterns.indices.contains(st.pattern) ? Set(runtimeIDs(of: st.pattern)) : [])
+            }
             if let first = songPlanner.plan.first, first.pattern == q {
-                entries = songPlanner.plan.map { ($0.pattern, $0.scene, $0.pulse) }
+                queued = stepSnapshot(first)
+                entries = songPlanner.plan.map { ($0.pattern, $0.scene, $0.pulse, $0.offset, $0.sequential, content($0.scene)) }
+                let jumpPulse = songPlanner.entry.flatMap { $0.force ? $0.pulse : nil }
                 later = songPlanner.plan.dropFirst().map {
-                    PlaybackStateBundle.PlanStep(snapshot: snapshot($0.pattern), switchAtPulse: $0.pulse)
+                    PlaybackStateBundle.PlanStep(snapshot: stepSnapshot($0), switchAtPulse: $0.pulse,
+                                                 entryOffset: $0.offset, songBase: songBase($0.scene),
+                                                 jump: $0.pulse == jumpPulse)
                 }
+                stepBindingList = songPlanner.plan.map(stepBindings)
             } else {
-                entries = [(q, nil, -1)]
+                queued = snapshot(q)
+                entries = [(q, nil, -1, 0, false, 0)]
+                stepBindingList = [Set(runtimeIDs(of: q))]
             }
         }
+        // Ausführbar ist ein Schritt nur mit allen Slots seiner Belegung (Codex R4-01). Halten abgelöste,
+        // noch erreichbare Linien sie, endet der veröffentlichte Plan vor diesem Schritt: der Tick spielt
+        // am Grenzpuls weiter (Horizont, gezählt), Main veröffentlicht neu, sobald die Slots frei sind;
+        // der Wechsel folgt dann am nächsten Taktstrich ab dem geplanten Puls.
+        var planCut: Int?
+        if let i = stepBindingList.firstIndex(where: { ids in ids.contains { slotByTrack[$0] == nil } }) {
+            planCut = i
+            if i == 0 { queued = nil; later = []; entries = []; stepBindingList = [] }
+            else {
+                later = Array(later.prefix(i - 1)); entries = Array(entries.prefix(i))
+                stepBindingList = Array(stepBindingList.prefix(i))
+            }
+        }
+        // Schritte früherer Linien, die der Tick noch erreichen kann, behalten ihre Bindungen (R2-04).
+        live.formUnion(reachablePlannedBindings())
         releaseUnusedSlots(keeping: live)
         let songQueued = queued != nil && songNextScene != nil
         // Plan-Linie: Fortschreibung, solange jeder schon geplante künftige Schritt gleich
@@ -1829,21 +2873,98 @@ class SequencerEngine: ObservableObject {
         let steps = Dictionary(uniqueKeysWithValues: entries.enumerated().map { (patternSerial + $0.offset + 1, $0.element) })
         let previous = publisher.current?.bundle
         var prevID: UInt32 = 0, prevBase = 0, prevSteps: [PatternSnapshot] = []
-        if planLedger.record(steps, serial: patternSerial),
-           let prev = previous, prev.session == sessionCounter {
-            prevID = prev.planID; prevBase = prev.serial; prevSteps = prev.plannedSnapshots
+        var older: [PlaybackStateBundle.PrevLine] = []
+        let stepBindings = Dictionary(uniqueKeysWithValues: stepBindingList.enumerated().map { (patternSerial + $0.offset + 1, $0.element) })
+        let tickDone = kernel.midiRecordLink.tickDone.load(ordering: .acquiring)
+        let stampPlan = stampPlanField()
+        // Rückstau (R4-02): zu viele noch erreichbare abgelöste Linien — keine weitere, bis der Tick
+        // weitergezogen ist (praktisch nur bei angehaltenem Tick-Thread).
+        // Technische Grenzen (Z2a-2d): Main bestätigt sie ohne Patternwechsel (Codex 119-4).
+        let plannedSnaps = queued.map { [$0] + later.map(\.snapshot) } ?? []
+        let technical = Set(plannedSnaps.indices.filter { plannedSnaps[$0].technicalEntry && $0 < entries.count }
+                                .map { patternSerial + $0 + 1 })
+        // Auftragskennung am Sprungschritt (Codex 120-2).
+        var orders: [Int: UInt32] = [:]
+        // Auch der Einstieg eines im Lauf eingeschalteten Songs (Codex 121); das Sprungkennzeichen bleibt getrennt.
+        if songQueued, let e = songPlanner.entry,
+           let i = songPlanner.plan.firstIndex(where: { $0.pulse == e.pulse && $0.scene == e.scene }), i < entries.count {
+            orders[patternSerial + i + 1] = e.order
         }
-        let bundle = PlaybackStateBundle(snapshot: snap, bpm: bpmOverride ?? bpm, swing: swing,
+        if !planLedger.continuesCurrent(steps, serial: patternSerial, technical: technical, orders: orders),
+           planLedger.reachableSuperseded(tickDone: tickDone, stampPlan: stampPlan).count >= PlanLedger.maxReachableLines {
+            scheduleRebind()
+            return
+        }
+        let newLine = planLedger.record(steps, serial: patternSerial, bindings: stepBindings, technical: technical,
+                                        orders: orders, tickDone: tickDone, stampPlan: stampPlan)
+        if let prev = previous, prev.session == sessionCounter {
+            // Vorgänger-Linien (R3-03, R4-02): bei neuer Linie die bisherige zuerst; alle mitgeführten
+            // bleiben, solange der Tick sie noch erreichen kann — keine Obergrenze, die still verwirft.
+            let reachable = Set(planLedger.reachableSuperseded(tickDone: tickDone, stampPlan: stampPlan))
+            var lines = prev.predecessorLines.filter { reachable.contains($0.id) }
+            if newLine { lines.insert(.init(id: prev.planID, base: prev.serial, steps: prev.plannedSnapshots), at: 0) }
+            if let first = lines.first { prevID = first.id; prevBase = first.base; prevSteps = first.steps }
+            older = Array(lines.dropFirst())
+        }
+        // Tempo je Quelle (R65/R66): INT spielt das Wiedergabetempo unter INT bzw. das Projekttempo, EXT die Schätzung
+        // bzw. das zuletzt unter EXT veröffentlichte Tempo. Der Tick wählt nach seiner zugelassenen Quelle.
+        let playing = bpmOverride ?? bpm
+        // Unter EXT bleibt das INT-Feld beim zuletzt unter INT veröffentlichten Tempo (R68-02): ein Projektwechsel unter
+        // EXT erreicht keinen noch zugelassenen INT-Tick; der Wechsel auf INT publiziert das Projekttempo.
+        if clockMode == .internal { intTempo = playing } else { extTempo = playing }
+        let intT = clockMode == .internal ? playing : (intTempo > 0 ? intTempo : projectBPM)
+        // MIDI-CC-Kurven vor dem Bündel (Codex 107-5): ein neu gebrauchter Kanal wird geweckt, bevor der Tick einreiht.
+        let wokeBefore = rack.activeCCChannels
+        let ccSnaps = rack.ccAutomationSnapshots(blocked: ccAutomationBlocked())
+        if !rack.activeCCChannels.isSubset(of: wokeBefore) { rack.updateSleep(wakeOnly: true) }
+        let bundle = PlaybackStateBundle(snapshot: snap, bpm: intT, swing: swing,
                                          meter: timeSignature, switchOnBar: switchOnBar,
                                          serial: patternSerial, queued: queued,
                                          switchAtPulse: songQueued ? songPlanner.switchAtPulse : -1,
-                                         stopAtPulse: songPlanner.stopAtPulse, later: later,
+                                         stopAtPulse: planCut == nil ? songPlanner.stopAtPulse : -1, later: later,
                                          session: sessionCounter, planID: planLedger.currentID,
-                                         prevPlanID: prevID, prevBase: prevBase, prevSteps: prevSteps,
-                                         planEndPulse: songQueued ? songPlanner.planEndPulse : -1)
+                                         prevPlanID: prevID, prevBase: prevBase, prevSteps: prevSteps, olderLines: older,
+                                         planEndPulse: planCut.flatMap { songNextScene != nil && songPlanner.plan.indices.contains($0) ? songPlanner.plan[$0].pulse : nil }
+                                             ?? (songQueued ? songPlanner.planEndPulse : -1),
+                                         queuedEntryOffset: songQueued ? (songPlanner.plan.first?.offset ?? 0) : 0,
+                                         startOffset: sessionStart.offset, startBar: sessionStart.bar,
+                                         startSongBase: sessionStart.songBase,
+                                         queuedSongBase: songQueued ? songBase(songPlanner.plan.first?.scene ?? -1) : -1,
+                                         songPulses: ps.loops ? (songLayout?.totalPulses ?? 0) : 0,
+                                         songOn: songRunStart != nil && ps.isActive,
+                                         linear: linearMIDISnapshots(),
+                                         songEntryEpoch: songEntryEpoch,
+                                         queuedJump: songQueued && songPlanner.entry.map { $0.force && $0.pulse == songPlanner.plan.first?.pulse } == true,
+                                         automation: rack.automationSnapshots(), automationRevision: rack.automationRevision,
+                                         paramAutomation: rack.paramAutomationSnapshots(blocked: ccParameterTargets()),
+                                         ccAutomation: ccSnaps,
+                                         tempoMap: sessionTempoMap?.version ?? 0,
+                                         // Der erste fehlende Schritt ist der Sprung (Codex 120-3): Bedienschritt, keine Pflichtkante.
+                                         planEndIsOperator: songNextScene != nil && (planCut.map { c in
+                                             songPlanner.plan.indices.contains(c) && songPlanner.entry.map {
+                                                 $0.force && $0.pulse == songPlanner.plan[c].pulse } == true
+                                         } ?? songPlanner.planEndIsJump),
+                                         extBPM: extTempo > 0 ? extTempo : playing,
+                                         strictEdges: strictSongEdges)
         let newBox = PlaybackBundleBox(bundle)
-
         publisher.publish(newBox)
+        // Erst nach der Veröffentlichung zählt der Tick-Fortschritt für abgelöste Linien (R4-02).
+        planLedger.markPublished(tickStarted: kernel.midiRecordLink.tickStarted.load(ordering: .sequentiallyConsistent))
+        #if DEBUG
+        _lastPlanCut = planCut
+        #endif
+        if planCut != nil { scheduleRebind() } else if rebindPendingSession != sessionCounter { rebindAttempts = 0 }
+        // Take ohne Slot (R9zg-01: alle Slots vom laufenden Plan belegt): der Kanal taut sofort auf und spielt live,
+        // statt mit stummen Quellspuren und ungebundenem Take zu schweigen.
+        if !freezeUnbound.isEmpty, !thawingUnbound {
+            thawingUnbound = true; defer { thawingUnbound = false }
+            let ids = freezeUnbound; freezeUnbound = []
+            for id in ids where freezeRecords[id] != nil {
+                thawChannel(id, announce: false)
+                showTransportHint(strings.freezeNoSlot(rack.channel(id)?.name ?? ""), beep: false)
+            }
+            publishSnapshot()
+        }
         reportMIDIBudget()
         updateLiveKeys()
         scheduleChordLabels()
@@ -1865,9 +2986,186 @@ class SequencerEngine: ObservableObject {
     /// Identitäten, für die `publishSnapshot` gleich Slots bindet (aktuelles, vorgemerktes und
     /// geplante Patterns) — dieselbe Auswahl wie dort.
     private func plannedRuntimeIDs() -> Set<UUID> {
+        // Arrangement (v1.20.167, Codex ARR-02/03): Belegung der laufenden und geplanten Abschnitte,
+        // nicht ihrer Basispatterns.
+        if songRunStart != nil, playSong.isActive {
+            let l = playbackLayout()
+            var out = Set<UUID>()
+            if let c = songPlanner.entry == nil ? songRunStart : songPlanner.previousRun?.scene {
+                out.formUnion(sectionRuntimeIDs(c, layout: l))
+            } else {
+                out.formUnion(runtimeIDs(of: currentPatternIndex))
+            }
+            for st in songPlanner.plan { out.formUnion(sectionRuntimeIDs(st.scene, layout: l)) }
+            return out.union(reachablePlannedBindings())
+        }
         var out = Set<UUID>()
         for p in plannedPatternIndices() { out.formUnion(runtimeIDs(of: p)) }
         return out
+    }
+
+    /// Runtime-Identitäten eines Abschnitts: seine zusammengesetzten Spuren und die Freeze-Spuren
+    /// seines Basispatterns (Codex ARR-02).
+    /// Genau die Bindungen, die der Abschnitts-Snapshot vergibt (Codex R2-03) — dieselbe Regel wie
+    /// `runtimeIDs` für Patterns: Lauflichter eingefrorener Spuren nur, solange Spuren und Freeze-Spuren
+    /// in `maxTracksPerPattern` passen (Spur 1 immer). `compositePattern` begrenzt die Spuren so, dass
+    /// jeder Abschnitt höchstens `maxTracksPerPattern` Bindungen hat — zwei Abschnitte passen immer.
+    func sectionRuntimeIDs(_ comp: (pattern: Pattern, base: Int), assuming extra: (UUID, FreezeRecord)? = nil) -> Set<UUID> {
+        let baseTracks = Set(patterns[comp.base].tracks.map(\.id))
+        let freezeIDs = runtimeIDs(of: comp.base, assuming: extra).filter { !baseTracks.contains($0) }
+        // Spuren eingefrorener Kanäle behalten ihren Slot (v1.20.209, wie `runtimeIDs`).
+        return Set(comp.pattern.tracks.map(\.id) + freezeIDs)
+    }
+
+    /// Sitzung des eingeplanten Auftrags (R6a-03): ein Auftrag einer früheren Sitzung blockiert keinen
+    /// neuen und räumt nach seinem Ablauf nichts der neuen ab.
+    private var rebindPendingSession: UInt32?
+    private var rebindAttempts = 0
+    private var rebindSession: UInt32 = 0
+    #if DEBUG
+    var _rebindPending: Bool { rebindPendingSession == sessionCounter }
+    /// Nur Tests: statt `asyncAfter` den eingeplanten Rückruf hier abgeben (gezielte Zustellung).
+    var _rebindScheduler: ((@escaping () -> Void) -> Void)?
+    #endif
+    #if DEBUG
+    /// Nur Tests: Index des ersten nicht ausführbaren Schritts der letzten Veröffentlichung.
+    var _lastPlanCut: Int?
+    /// Nur Tests: Neuveröffentlichung sofort statt nach 5 ms (über `_runRebind`).
+    func _runRebind() -> Bool { rebind() }
+    #endif
+
+    /// Wiederholt die Veröffentlichung in kurzen Abständen (Main), bis keine abgelöste Linie mehr
+    /// erreichbar ist; dann sind deren Slots frei und der neue Plan bekommt sie (R3-01).
+    /// Vertrag (Codex R5-05): gewartet wird, solange der Transport in derselben Sitzung läuft — die
+    /// erste Sekunde alle 5 ms, danach alle 100 ms (z. B. angehaltene externe Clock: der Tick zieht
+    /// erst weiter, wenn die Clock wiederkommt). Stopp oder neue Sitzung beenden den Auftrag. Fehlen
+    /// Slots nach dem Freiwerden aller abgelösten Linien weiter, gilt dieselbe Taktung.
+    private func scheduleRebind() {
+        let session = sessionCounter
+        guard rebindPendingSession != session else { return }
+        rebindPendingSession = session
+        if rebindSession != session { rebindSession = session; rebindAttempts = 0 }
+        let ms = Self.rebindDelayMs(attempt: rebindAttempts)
+        let fire: () -> Void = { [weak self] in
+            guard let self, self.rebindPendingSession == session else { return }   // abgelöst: nichts tun
+            self.rebindPendingSession = nil
+            if !self.rebind() { self.scheduleRebind() }
+        }
+        #if DEBUG
+        if let s = _rebindScheduler { s(fire); return }
+        #endif
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(ms), execute: fire)
+    }
+
+    static func rebindDelayMs(attempt: Int) -> Int { attempt < 200 ? 5 : 100 }
+
+    /// true = erledigt (veröffentlicht oder Auftrag beendet), false = später erneut.
+    @discardableResult
+    private func rebind() -> Bool {
+        guard isPlaying, sessionCounter == rebindSession else { rebindAttempts = 0; return true }
+        rebindAttempts += 1
+        let tick = kernel.midiRecordLink.tickDone.load(ordering: .acquiring)
+        guard planLedger.reachableSuperseded(tickDone: tick, stampPlan: stampPlanField()).isEmpty else { return false }
+        publishSnapshot()                                  // kürzt sie erneut, plant sie sich selbst wieder ein
+        return true
+    }
+
+    /// Planfeld des letzten Wechselstempels (12 Bit), solange Main ihn noch nicht nachgezogen hat.
+    private func stampPlanField() -> UInt32? {
+        let stamp = rtSwitchStamp.load(ordering: .acquiring)
+        guard planLedger.matchesSession(stampByte: UInt32(stamp >> 56)) else { return nil }
+        let k = Int((UInt32((stamp >> 32) & 0xFFF) &- UInt32(truncatingIfNeeded: patternSerial)) & 0xFFF)
+        guard k >= 1, k < 0x800 else { return nil }        // schon nachgezogen
+        return UInt32((stamp >> 44) & 0xFFF)
+    }
+
+    /// Bindungen aller Schritte, die der Tick noch erreichen kann (R2-04, R3-01): die geplanten der
+    /// aktuellen Linie und der jeweils nächste Schritt abgelöster, noch erreichbarer Linien.
+    private func reachablePlannedBindings() -> Set<UUID> {
+        planLedger.plannedBindings(after: patternSerial,
+                                   tickDone: kernel.midiRecordLink.tickDone.load(ordering: .acquiring),
+                                   stampPlan: stampPlanField())
+    }
+
+    /// Belegung, die der Tick vor dem ersten geplanten Schritt noch spielt (Planungsbudget).
+    private func plannedOccupied(_ l: ArrangementLayout) -> Set<UUID> {
+        if let c = songPlanner.entry == nil ? songRunStart : songPlanner.previousRun?.scene {
+            return sectionRuntimeIDs(c, layout: l)
+        }
+        return Set(runtimeIDs(of: currentPatternIndex))
+    }
+
+    func sectionRuntimeIDs(_ scene: Int, layout: ArrangementLayout) -> Set<UUID> {
+        compositePattern(scene, layout: layout).map { sectionRuntimeIDs($0) } ?? []
+    }
+
+    /// Raster je Spur eines Abschnitts mit eigener Taktart (Lineare Basis L2b): jede Spur in der Taktart des Patterns,
+    /// aus dem sie kommt; sie läuft als Polyrhythmus gegen den Takt des Abschnitts. nil ohne eigene Taktart (Altverhalten:
+    /// alle Spuren im Raster des Abschnitts).
+    func sectionRasters(_ scene: Int, layout: ArrangementLayout, song given: Song? = nil) -> [UUID: TimeSignature]? {
+        let song = given ?? playSong               // Wiedergabefassung (Codex 116-1); Export: seine Fassung (Z2a-4)
+        guard song.scenes.indices.contains(scene), song.scenes[scene].meter != nil,
+              layout.cells.indices.contains(scene) else { return nil }
+        var out: [UUID: TimeSignature] = [:]
+        for c in layout.cells[scene] where patterns.indices.contains(c.pattern) { out[c.trackID] = patterns[c.pattern].timeSignature }
+        return out
+    }
+
+    /// Raster einer klingenden Zeile (L2b): mit eigener Abschnittstaktart die ihres Patterns, sonst die des Abschnitts.
+    func cellRaster(_ scene: Int, _ c: ArrangementLayout.Cell, layout: ArrangementLayout, song given: Song? = nil) -> TimeSignature {
+        let song = given ?? playSong
+        if song.scenes.indices.contains(scene), song.scenes[scene].meter != nil, patterns.indices.contains(c.pattern) {
+            return patterns[c.pattern].timeSignature
+        }
+        return layout.sections.indices.contains(scene) ? layout.sections[scene].meter : .common
+    }
+
+    /// Spuren eines Abschnitts als Pattern (v1.20.165): Reihenfolge des Abschnitts-Patterns, jede
+    /// Zeile aus ihrer Quelle (abweichend oder das Pattern), schweigende Zeilen fehlen; Zeilen, die nur
+    /// eine abweichende Quelle hat, hinten. Taktart des Abschnitts-Patterns. Spuren eingefrorener
+    /// Kanäle macht `applyFreezes` wie im Pattern stumm (es klingt der Take des Abschnitts-Patterns).
+    func compositePattern(_ scene: Int, layout: ArrangementLayout, limit: Bool = true,
+                          song given: Song? = nil) -> (pattern: Pattern, base: Int)? {
+        let song = given ?? playSong
+        guard song.scenes.indices.contains(scene), layout.cells.indices.contains(scene) else { return nil }
+        let base = song.scenes[scene].pattern
+        guard patterns.indices.contains(base) else { return nil }
+        let cells = layout.cells[scene]
+        func track(_ c: ArrangementLayout.Cell) -> TrackData? {
+            patterns.indices.contains(c.pattern) ? patterns[c.pattern].tracks.first { $0.id == c.trackID } : nil
+        }
+        // Mehrere Quellen je Zeile (R1b, Codex 91-5): je Zeile des Abschnitts-Patterns alle ihre Spuren in der Reihenfolge
+        // ihres ersten Einsatzes (die Zellen sind so geordnet), dann Zeilen, die nur eine abweichende Quelle hat.
+        var tracks: [TrackData] = []
+        var used = Set<UUID>()
+        for t in patterns[base].tracks {
+            for c in cells where c.row == t.row { if used.insert(c.trackID).inserted, let tr = track(c) { tracks.append(tr) } }
+        }
+        let baseRows = Set(patterns[base].tracks.map(\.row))
+        for c in cells where !baseRows.contains(c.row) { if used.insert(c.trackID).inserted, let tr = track(c) { tracks.append(tr) } }
+        // Audio-Loop-Spuren schweigen in einem Abschnitt mit anderer Taktart als ihr Pattern (Codex R77-01): ihre Länge ist
+        // in Takten des Patterns gerechnet, die Loop-Fenster folgen dem Takt des Abschnitts. Mit Fenster im Abschnitt (L3a)
+        // ebenso: Fenster gibt es vorerst nur für Step-, CC- und MIDI-Spuren.
+        if layout.sections.indices.contains(scene) {
+            let own = layout.sections[scene].meter
+            tracks.removeAll { t in
+                // Ein Schnitt (R1b, Codex 93-2) ebenso: der Loop liest seine Lage aus dem gemeinsamen Taktanker, ein Neustart
+                // des Clips erreicht ihn nicht.
+                t.isAudioLoop && (cells.first { $0.trackID == t.id }.map { $0.windowed || $0.cut
+                    || (patterns.indices.contains($0.pattern) ? patterns[$0.pattern].timeSignature != own : true) } ?? true)
+            }
+        }
+        // Höchstens `maxTracksPerPattern` Bindungen je Abschnitt (R2-03): klingende Spuren plus
+        // Freeze-Spuren; darüber hinaus fallen Zusatzzeilen von hinten weg (sie schweigen hier).
+        let comp = Pattern(name: patterns[base].name, trackCount: 0)
+        comp.tracks = tracks
+        // Eine Rechnung für Grenze und Bindung (R3-02): Spur 1 und Takes zählen mit.
+        while limit, comp.tracks.count > 1, sectionRuntimeIDs((comp, base)).count > Self.maxTracksPerPattern {
+            comp.tracks.removeLast()
+        }
+        // Taktart aus der Zeitkarte (L2a); Altprojekte: die des Szenen-Patterns. Das Raster der Spuren folgt ihr wie bisher.
+        comp.timeSignature = layout.sections.indices.contains(scene) ? layout.sections[scene].meter : patterns[base].timeSignature
+        return (comp, base)
     }
 
     /// MIDI-Cache nur für die gespielten Patterns (R29f-04, beim Stopp R29g-05): die übrigen geben
@@ -1879,9 +3177,28 @@ class SequencerEngine: ObservableObject {
         }
     }
 
+    /// Freie Slots für die Takes eines Kanals in den laufenden und geplanten Abschnitten bzw. Patterns (R9zh-01).
+    func canBindFreeze(_ id: UUID, _ record: FreezeRecord) -> Bool {
+        reconcilePatternSwitch()                       // ein vom Tick schon vollzogener Wechsel gibt Slots frei (R9zi-05)
+        let planned = plannedRuntimeIDs()
+        let releasable = slotByTrack.keys.filter { !planned.contains($0) }.count
+        var pats = Set<Int>()
+        if songRunStart != nil, playSong.isActive {
+            var scenes = songPlanner.plan.map(\.scene)
+            if let c = songPlanner.entry == nil ? songRunStart : songPlanner.previousRun?.scene { scenes.append(c) }
+            let ps = playSong
+            for s in scenes where ps.scenes.indices.contains(s) { pats.insert(ps.scenes[s].pattern) }
+            pats.insert(currentPatternIndex)
+        } else { pats = plannedPatternIndices() }
+        let need = pats.filter { record.loopPulses[$0] != nil }
+            .map { Self.freezeTrackID(channel: id, pattern: $0) }.filter { slotByTrack[$0] == nil }.count
+        return need <= freeSlots.count + releasable
+    }
+
     private func plannedPatternIndices() -> Set<Int> {
         var ps: Set<Int> = [currentPatternIndex]
-        if let q = queuedPatternIndex, patterns.indices.contains(q), q != currentPatternIndex {
+        let songStep = songPlanner.plan.first.map { $0.pattern == queuedPatternIndex } ?? false
+        if let q = queuedPatternIndex, patterns.indices.contains(q), q != currentPatternIndex || songStep {
             ps.insert(q)
             if let first = songPlanner.plan.first, first.pattern == q {
                 for st in songPlanner.plan where patterns.indices.contains(st.pattern) { ps.insert(st.pattern) }
@@ -1898,6 +3215,14 @@ class SequencerEngine: ObservableObject {
         return m
     }
 
+    /// Langsamstes Tempo der Wiedergabe: Projekt- bzw. Wiedergabetempo und jedes wirksame Szenentempo (Karte der
+    /// Sitzung im Lauf, sonst das Modell).
+    var slowestPlayTempo: Double {
+        guard sceneTemposActive else { return bpm }
+        if sessionTempiCaptured { return min(bpm, sessionTempi?.byScene.values.min() ?? bpm) }
+        return min(bpm, playSong.scenes.compactMap(\.bpm).min() ?? bpm)
+    }
+
     /// Frühester Einsatz einer Spur relativ zum Step (Sekunden, ≤ 0): Versatz, Humanize und der
     /// negativste Nudge mal der konkreten Länge seines Steps (Gruppen, R29-11). Den Snapshot der
     /// Lane baut es nur, wenn ein aktiver Step früher liegt.
@@ -1907,11 +3232,16 @@ class SequencerEngine: ObservableObject {
         v -= t.humanize.clamped.time
         let n = min(t.lane.stepCount, t.lane.steps.count)
         if t.lane.steps.prefix(n).contains(where: { $0.isActive && $0.nudge < 0 }) {
-            let pulseSeconds = 60.0 / (max(1, bpm) * Double(MIDITime.pulsesPerQuarter))
+            // Langsamstes Tempo, das spielen kann (Codex 43, R43-05): ein Nudge vor einer Tempokante zählt im Tempo des
+            // Abschnitts links davon.
+            let pulseSeconds = 60.0 / (max(1, slowestPlayTempo) * Double(MIDITime.pulsesPerQuarter))
             let lane = buildLaneSnapshot(t, meter: meter)
             var worst = 0.0
+            // Feste Zufallsrichtung (R9z-02): ein Step klingt auf jedem Rasterplatz und nimmt dessen Länge.
+            let anySlot = t.diceSeed != 0 && t.lane.direction == .random
+            let longest = (0..<lane.stepCount).map { lane.pulses(ofStep: $0) }.max() ?? 0
             for k in 0..<min(n, lane.stepCount) where t.lane.steps[k].isActive && t.lane.steps[k].nudge < 0 {
-                worst = min(worst, max(-Step.maxNudge, t.lane.steps[k].nudge) * lane.pulses(ofStep: k))
+                worst = min(worst, max(-Step.maxNudge, t.lane.steps[k].nudge) * (anySlot ? longest : lane.pulses(ofStep: k)))
             }
             v += worst * pulseSeconds
         }
@@ -1931,11 +3261,13 @@ class SequencerEngine: ObservableObject {
     }
 
     func updateChordLabels() {
-        let pattern = currentPattern
-        let labels = ChordNamer.labels(for: pattern)
-        for td in pattern.tracks {
-            guard let vm = vmCache[td.id], vm.data === td else { continue }
-            vm.setChordLabels(labels[td.id] ?? [:])
+        // Spielendes und gezeigtes Pattern (Codex 96-7): im Song zeigt der Editor eines, das nicht spielt.
+        for pattern in Set([currentPatternIndex, editedPatternIndex]).map({ patterns[$0] }) {
+            let labels = ChordNamer.labels(for: pattern)
+            for td in pattern.tracks {
+                guard let vm = vmCache[td.id], vm.data === td else { continue }
+                vm.setChordLabels(labels[td.id] ?? [:])
+            }
         }
     }
 
@@ -1943,6 +3275,7 @@ class SequencerEngine: ObservableObject {
     /// Veröffentlichung (Ausgang, Pattern, Kanäle geändert) und bei Fokuswechsel.
     func updateLiveKeys(focus: UUID? = nil) {
         liveKeys.setTarget(liveKeysSlot(focus: focus ?? stepSelection.laneFocus.trackID))
+        publishControllerTable()                        // Controller-Zuweisungen folgen Belegung und Plug-ins (v1.20.453)
         rack.updateSleep(wakeOnly: true)                // Keyboard-Ziel wach (v1.20.109)
     }
 
@@ -1952,7 +3285,7 @@ class SequencerEngine: ObservableObject {
     func instrumentChannelsInUse() -> Set<UUID> {
         var indices: Set<Int> = [currentPatternIndex]
         if let q = queuedPatternIndex { indices.insert(q) }
-        if song.enabled { for s in song.scenes { indices.insert(s.pattern) } }
+        if song.enabled { for s in playSong.scenes { indices.insert(s.pattern) } }
         var out: Set<UUID> = []
         for i in indices where patterns.indices.contains(i) {
             for t in patterns[i].tracks where !t.isMuted {
@@ -1964,9 +3297,26 @@ class SequencerEngine: ObservableObject {
                 }
             }
         }
+        // Plug-in-Kurven (R26-09): ein ruhendes Plug-in empfinge sie nicht — der Kanal bleibt wach, solange der Song sie
+        // spielen kann.
+        let songPlays = playSong.isActive
+        if songPlays {
+            // Nur wirksame Kurven (R27-07), aus der letzten Auflösung.
+            for (id, queues) in rack.activeParamQueues where !queues.isEmpty { out.insert(id) }
+            out.formUnion(rack.activeCCChannels)          // MIDI-CC-Kurven (B3)
+        }
+        // Lineare MIDI-Spuren (R11a-01): ihr Instrument wird gebraucht, sobald der Song sie spielen kann.
+        if songPlays {
+            for t in linearMIDI.tracks where !t.isMuted && t.lane.hasMIDINotes {
+                if case .instrument(let ch) = t.output { out.insert(ch) }
+            }
+        }
         if let f = stepSelection.laneFocus.trackID, let t = track(withID: f),
-           let row = currentPattern.tracks.first(where: { $0.id == f || $0.row == t.row }),
+           let row = currentPattern.tracks.first(where: { $0.id == f || $0.row == t.row }) ?? Optional(t),
            case .instrument(let ch) = row.output { out.insert(ch) }
+        if let f = stepSelection.laneFocus.trackID, let t = linearMIDITrack(f), case .instrument(let ch) = t.output { out.insert(ch) }
+        // Kanäle mit Controller-Zuweisung (v1.20.453): ein Pedal muss sie jederzeit erreichen.
+        for c in rack.channels where !c.controls.isEmpty { out.insert(c.id) }
         return out
     }
 
@@ -1978,6 +3328,8 @@ class SequencerEngine: ObservableObject {
         if track == nil, let row = patterns.lazy.flatMap(\.tracks).first(where: { $0.id == id })?.row {
             track = currentPattern.tracks.first { $0.row == row }
         }
+        if track == nil { track = self.track(withID: id) }   // Spur eines nur gezeigten Patterns (Plan A1)
+        if track == nil { track = linearMIDITrack(id) }        // lineare Spur (Etappe 5b)
         guard let t = track, case .instrument(let ch) = t.output else { return -1 }
         if rack.isFrozen(ch) { return -1 }                  // eingefroren: kein Live-Spiel (v1.20.113)
         return rack.route(for: ch)
@@ -2005,7 +3357,11 @@ class SequencerEngine: ObservableObject {
             .sink { [weak self] newBPM in
                 guard let self else { return }
                 self.audioClock.bpm = newBPM
-                if self.transportState.isPlaying { self.publishSnapshot(bpmOverride: newBPM) }
+                // Laufender Transport, auch vor der UI-Übernahme eines MIDI-Starts (R64-01): der Tick antwortet aus dem
+                // Bundle; ein neues Wiedergabetempo muss dort ankommen, bevor ClockSource damit taktet.
+                if self.transportState.isPlaying || self.kernel.word().phase == .running {
+                    self.publishSnapshot(bpmOverride: newBPM)
+                }
                 // Die BPM-Schätzung aus der externen Clock ist keine Projektänderung.
                 guard !self.applyingExternalBPMEstimate else { return }
                 // Guard: @Published feuert objectWillChange auch bei true=true.
@@ -2024,7 +3380,7 @@ class SequencerEngine: ObservableObject {
             .sink { [weak self] newMode in
                 guard let self else { return }
                 // Start/Stopp der ClockSource folgt dem Transportwert (`syncClockProducer`).
-                if newMode == .external { self.extResetRequested.store(true, ordering: .releasing) }   // BPM-Zähler + EMA
+                self.extMeasureEpoch.wrappingIncrement(ordering: .releasing)   // jede Quellenkante: neue Messung
             }
             .store(in: &cancellables)
 
@@ -2041,6 +3397,11 @@ class SequencerEngine: ObservableObject {
         // Pattern-Wechsel ist selten — kein Performance-Problem.
         transportState.$currentPatternIndex
             .dropFirst()
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &cancellables)
+        transportState.$editedPatternIndex
+            .dropFirst()
+            .removeDuplicates()
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
 
@@ -2093,7 +3454,14 @@ class SequencerEngine: ObservableObject {
     /// Setzt BPM über TransportState — einziger von Views verwendeter Schreibpfad.
     /// Klemmt auf 20…300. Löst ClockSource-Sync und Snapshot-Update via Combine-Sink aus.
     func setBPM(_ value: Double) {
-        bpm = value.clamped(to: 20...300)
+        // Eingabe gilt dem Projekttempo; geändert und markiert wird am Projektwert, nicht am Wiedergabewert (der unter
+        // EXT die Schätzung trägt, R43-07).
+        let v = value.clamped(to: 20...300)
+        let changed = v != projectBPM
+        // Unter EXT bestimmt der Master das Wiedergabetempo: nur der Projektwert ändert sich (Codex 44).
+        if clockMode == .internal { applyExternalBPMEstimate(v) }
+        projectBPM = v
+        if changed { presetEditorState.markChanged() }
     }
 
     /// Setzt ClockMode über TransportState — einziger von Views verwendeter Schreibpfad.
@@ -2102,15 +3470,121 @@ class SequencerEngine: ObservableObject {
     /// Sitzung der neuen Quelle vor; im Abschluss gilt die Quelle ab dem CAS, ein gemerkter
     /// Folgestart verfällt (Codex TP4-03).
     func setClockMode(_ mode: ClockMode) {
+        let previousMode = clockMode
+        // Quellenwechsel bei aktiver Tempokarte (Codex 43, R43-03): klarer Sitzungswechsel — erst anhalten, dann umschalten.
+        // Ohne Karte läuft die Sitzung wie bisher mit neuer Aktivierung weiter.
+        if mode != clockMode, isPlaying, sessionTempiCaptured, sessionTempi != nil { stop() }
+        // Ein Einzähler gehört zum Start mit interner Clock (Codex R75-07).
+        if mode != clockMode { rack.metronome.clearCountIn(); pendingFirstTick = nil }
         clockMode = mode
+        // Zurück auf INT: das Projekttempo gilt wieder, die letzte EXT-Schätzung verfällt (Codex 39 B1).
+        if mode == .internal, bpm != projectBPM { applyExternalBPMEstimate(projectBPM) }
         let q: TransportWord.Source = mode == .internal ? .int : .ext
-        if let (before, after) = kernel.transition({ TransportCore.local(.mode(q), $0) }),
-           after.phase == .mainBusy, before.phase != .mainBusy {
+        // Laufende Sitzung wechselt die Quelle (R65-01, R66-01): vor dem Quellen-CAS ein Bundle mit beiden Tempi des
+        // neuen Stands — INT das Projekttempo, EXT (unter EXT veröffentlicht) der jetzt angezeigte Wert als
+        // Ausgangsschätzung. Auch bei unverändertem Wert (der Tempo-Sink feuert dann nicht). Ticks der alten Quelle lesen
+        // ihr eigenes Tempo weiter.
+        let wasRunning = kernel.word().phase == .running
+        // Wechsel INT → EXT im Lauf (Codex 111-2): das Ende gilt ab jetzt für ein unbekanntes Tempo.
+        if mode != previousMode, wasRunning { _ = growTimeline(); publishSnapshot() }
+        #if DEBUG
+        if let h = _beforeModeCAS { _beforeModeCAS = nil; h() }
+        #endif
+        let switched = kernel.transition({ TransportCore.local(.mode(q), $0) })
+        if let (before, after) = switched, after.phase == .mainBusy, before.phase != .mainBusy {
             leaveMainBusy(prepared: q == .ext ? prepareSession() : nil)
         }
+        // Hat ein MIDI-Start zwischen Phasenprüfung und Quellen-CAS gewonnen (R67-01), trifft der CAS schon `running`:
+        // das Bundle der vorbereiteten Sitzung trägt dann noch das alte Projekttempo. Vor dem Clock-Start
+        // (`reconcileTransport`) nachpublizieren.
+        if mode != previousMode, !wasRunning, let (_, after) = switched, after.phase == .running { publishSnapshot() }
         updateExtLookahead()
         reconcileTransport()
+        // Erfassung verwerfen nur, wenn keine Sitzung sie mehr besitzt (`stopped`, Vorschau im Stillstand). Eine
+        // vorbereitete (`armed`, R63-01) behält ihre Erfassung bis zum Start und Abschluss — auch die kartenlose unter
+        // EXT, sonst fiele sie nach EXT → INT im Lauf auf die Modelltempi zurück; im Abschluss (`stopping`, R62-01)
+        // gehört sie der auslaufenden Sitzung, `completeStop` räumt sie ab.
+        if kernel.word().phase == .stopped { sessionTempiCaptured = false }
     }
+
+    /// Tempo eines Abschnitts für den Takt-Thread (Etappe 8a): unter externer Clock bestimmt der Master (0 = Bundle).
+    /// Im Lauf aus der Karte der Sitzung, sonst (Vorschau im Stillstand) aus dem Modell.
+    func sceneTempo(_ scene: Int) -> Double {
+        // Erfasste Sitzung zuerst (R62-01): ihre Tempi gelten bis zum Abschluss, auch wenn die Quelle schon gewechselt
+        // hat (ohne Karte, etwa unter EXT erfasst, 0 = Bundle).
+        // Wiedergabefassung (Z1a): der stille Nachlauf erbt das Tempo des letzten Abschnitts.
+        if sessionTempiCaptured { return sessionTempi?.tempo(at: scene, in: playSong) ?? 0 }
+        guard sceneTemposActive else { return 0 }
+        return playSong.tempo(at: scene)
+    }
+
+    /// Song für den Planer: Szenentempi aus der Karte der Sitzung, jede Szene mit ihrem aufgelösten Tempo.
+    private var plannedTempoSong: Song {
+        let song = playSong
+        // Erfasste Sitzung zuerst (R62-01), wie `sceneTempo`.
+        guard sessionTempiCaptured else { return sceneTemposActive ? song : song.withoutTempi }
+        guard let map = sessionTempi else { return song.withoutTempi }
+        var s = song
+        for i in s.scenes.indices { s.scenes[i].bpm = map.tempo(at: i, in: song) }
+        return s
+    }
+
+    /// Song mit Bereichen (L3b, Codex 83-5/84-1): Pflichtkanten und Laufgrenzen auch ohne Tempokarte (`strictEdges`).
+    /// Arrangement (Codex 119-2): Taktart- und Abschnittsgrenzen sind auch ohne Tempokarte Pflichtkanten.
+    var strictSongEdges: Bool { songRunStart != nil && (song.hasWindows || arrangementModel != nil) && playSong.isActive }
+
+    /// Natürliches Ende des Laufs ab Szene `scene` in ungefalteten Song-Pulsen (exklusiv) für die Kartenprüfung im Tick
+    /// (R46-01): Beginn der Folgeszene, über die Loop-Naht hinaus um die Stücklänge weiter, bzw. Stückende. Ohne Cycle
+    /// (R47-01: der gilt nur bei einem Eintritt davor, das weiß erst der Tick). −1 ohne Karte oder ohne Ende.
+    private func songRunEnd(_ scene: Int, layout l: ArrangementLayout) -> Int {
+        guard sessionTempoMap != nil || strictSongEdges, l.sections.indices.contains(scene) else { return -1 }
+        let starts = l.sceneStarts
+        let r = plannedTempoSong.run(from: scene, playing: l.sections[scene].pattern)
+        let end: Int
+        switch r.then {
+        case .scene(let j):
+            guard starts.indices.contains(j) else { return -1 }
+            end = j > scene ? starts[j] : l.totalPulses + starts[j]
+        case .end: end = l.totalPulses
+        case .never: return -1
+        }
+        return end
+    }
+
+    /// Cycle-Ende, wenn es hinter dem Szenenanfang liegt (Kartenlauf; der Tick wendet es nur bei einem Eintritt davor
+    /// an). −1 ohne Karte oder ohne Cycle.
+    private func songCycleEnd(_ scene: Int, layout l: ArrangementLayout) -> Int {
+        guard sessionTempoMap != nil || strictSongEdges, l.sceneStarts.indices.contains(scene),
+              let c = l.cyclePulses(playSong.cycle), l.sceneStarts[scene] < c.upperBound else { return -1 }
+        return c.upperBound
+    }
+
+    /// Legt die Karte der neuen Sitzung fest (in `prepareSession`): nur unter INT und nur, wenn der Song Tempi trägt.
+    private func captureSessionTempi() {
+        sessionTempiCaptured = true
+        let song = playSong
+        // Nur für einen Song-Lauf (Codex 45): ein Pattern-Lauf (auch mit Performance-Mitschrift) hat keine Karte;
+        // Abschnittstempi eines erst im Lauf eingeschalteten Songs klingen ab dem nächsten Start.
+        guard sceneTemposActive, song.isActive, song.scenes.contains(where: { $0.bpm != nil }) else {
+            sessionTempi = nil; sessionTempoMap = nil; return
+        }
+        let map = SessionTempi(song: song, base: projectBPM)
+        sessionTempi = map
+        tempoMapVersion &+= 1
+        let current = song
+        sessionTempoMap = TempoMap(version: tempoMapVersion,
+                                   layout: ArrangementLayout.build(song: current, patterns: patterns, fallbackPattern: currentPatternIndex),
+                                   tempo: { map.tempo(at: $0, in: current) })
+    }
+
+    /// Nach dem Veröffentlichen der Sitzung (in `prepareSession`): lineare Spuren legen Regionen, Ziele und Karte der
+    /// neuen Fassung ab, bevor der erste Tick läuft (Codex 46). Ohne Karte unverändert.
+    private func publishLinearMap() {
+        if sessionTempoMap != nil { rack.linear.refresh() }
+    }
+    /// Szenentempi wirken (Etappe 8a): freigeschaltet und INT. Freigeschaltet seit v1.20.315, nachdem lineare
+    /// Audiospur, Loops, Freeze und Export die Tempokarte kennen (Codex 43, R43-01).
+    var sceneTemposActive: Bool { sceneTemposEnabled && clockMode == .internal }
 
     // MARK: - Transportbesitz (v1.20.0, ENGINEERING „Transportbesitz“)
     //
@@ -2126,6 +3600,9 @@ class SequencerEngine: ObservableObject {
         guard let (before, after) = kernel.transition({ w in
             w.phase == .mainBusy ? TransportCore.leaveMainBusy(w, prepared: prepared) : nil
         }) else { return }
+        // Ohne Sitzung zurück im Stillstand (R64-02): keine Erfassung bleibt stehen, auch wenn der Quellenbefehl in
+        // einem schon gehaltenen `mainBusy` lief.
+        if after.phase == .stopped { sessionTempiCaptured = false; sessionTempi = nil; sessionTempoMap = nil }
         guard after.phase == .running else { return }
         if after.source == .int {
             // Neue INT-Sitzung: 0xFA mit dem ersten 0xF8 (Arch-Slice-16b). Vor dem Clock-Start.
@@ -2149,7 +3626,15 @@ class SequencerEngine: ObservableObject {
         _armPausePoint?()
         #endif
         queuedPatternIndex = nil
+        contentEndCache = nil              // Länge der Sitzung (Z1a): frisch, festgehalten bis `endUI` (Codex 109/110)
+        timelinePinnedInputs = timelineInputs()
+        timelinePinned = contentEnd(timelinePinnedInputs!, song)
+        timelinePinnedBPM = bpm
+        captureSessionTempi()
         beginSongIfActive()
+        // Scharfe Loop-Spur gegen die Fassung dieser Sitzung (Codex 143): Pattern-Tausch, lineare Aufnahme oder
+        // Inhaltsende können sie verlassen haben. Vor dem ersten Tick entschärfen, auch für EXT.
+        revalidateLoopRecording()
         // Neue Sitzung: frische Slot-Epochen → jeder Track startet mit frischer Runtime.
         beginRuntimeSession()
         noteOut.clear()
@@ -2158,8 +3643,10 @@ class SequencerEngine: ObservableObject {
         playbackDisplay.clearAll()
         resetSnapshotAcquireDisplay()   // S01: Fehleranzeige gilt je Sitzung
         publishSnapshot()
-        extResetRequested.store(true, ordering: .releasing)   // sauberer Messbeginn
+        publishLinearMap()
         updateExtLookahead()
+        // Siegerwort an die neue Sitzung binden (R57-01, R58): nur ihr Sieger kann es füllen. Die vorige ist abgelegt.
+        TickKernel.prepareWon(kernel.wonStopEdge, session: sessionCounter)
         return sessionCounter
     }
 
@@ -2176,14 +3663,26 @@ class SequencerEngine: ObservableObject {
     private func takeOverUI(_ s: UInt32) {
         uiSession = s
         isPlaying = true
+        beginPerformanceIfArmed(session: s)   // jeder Start (lokal, extern) mit Taste an (Etappe 7)
         displaySignal?.resume()       // D4: Signal nur während Playback aktiv.
         startOffWatchdog()
+        // Im Stillstand geänderter Stand, dessen Vorbereitung ein Master-Start überholt hat (R11c-01/02). Die Zeitachse
+        // (Codex 110-1): ist ihr Ende nach der Vorbereitung verworfen worden, gilt jetzt das aktuelle, neu geplant.
+        if timelinePinned == nil {
+            timelinePinnedInputs = timelineInputs()
+            timelinePinned = contentEnd(timelinePinnedInputs!, song)
+            timelinePinnedBPM = bpm
+            if songRunStart != nil { scheduleSongNext(); republishOnTakeOver = true }
+        }
+        if republishOnTakeOver { republishOnTakeOver = false; publishSnapshot() }
     }
 
     private func endUI() {
         guard uiSession != nil else { return }
         uiSession = nil
         isPlaying = false
+        timelinePinned = nil          // Länge der Sitzung (Z1a) gilt bis hier
+        timelinePinnedInputs = nil
         displaySignal?.suspend()      // D4: genau einmal je übernommener Sitzung
         stopOffWatchdog()
     }
@@ -2199,7 +3698,8 @@ class SequencerEngine: ObservableObject {
             audioClock.stop()
             audioClock.bpm = bpm
             updateExtLookahead()   // INT-Vorlauf: Ausgabepuffer + negative Offsets
-            audioClock.start(token: w.activation)
+            audioClock.start(token: w.activation, firstTickAt: pendingFirstTick)   // Einzähler (v1.20.333)
+            pendingFirstTick = nil
             clockToken = w.activation
         } else if clockToken != nil {
             audioClock.stop()
@@ -2211,6 +3711,12 @@ class SequencerEngine: ObservableObject {
     /// Transports — ein 0xFA vom Master in diesem Fenster startet erst danach. nil = läuft.
     /// `done(nil, false)` = abgewiesen (Transport läuft oder startet gerade): nichts geändert.
     /// Puffergröße im Stillstand wählen; false = Transport läuft (nichts geändert).
+    /// Abtastrate des Audiogeräts im Stillstand wählen (v1.20.482); false = Transport läuft.
+    @discardableResult
+    func setSampleRate(_ rate: Double) -> Bool {
+        withQuiescentTransport { rack.setSampleRate(rate) }
+    }
+
     @discardableResult
     func setIOBuffer(_ frames: Int) -> Bool {
         withQuiescentTransport { rack.setIOBuffer(frames) }
@@ -2245,7 +3751,8 @@ class SequencerEngine: ObservableObject {
         ownsQuiescentTransport = true
         defer { ownsQuiescentTransport = false }
         body()
-        if rearmExternal, before.source == .ext { prepared = prepareSession() }
+        // Neu vorbereiten nach der Quelle, die nach dem Rumpf gilt (R64-02): ein Wechsel auf INT im Rumpf bereitet nichts vor.
+        if rearmExternal, kernel.word().source == .ext { prepared = prepareSession() }
         return true
     }
 
@@ -2263,6 +3770,11 @@ class SequencerEngine: ObservableObject {
     var _armPausePoint: (() -> Void)?
     /// Tests: Uhr des Abschlusses (gedachte Host-Zeit statt `mach_absolute_time`).
     var _stopClock: UInt64?
+    /// Tests (R54-02): Ablage, gemeinsamer Endbeleg und Sitzung des Transportworts.
+    var _endHistory: SessionEndHistory { kernel.endHistory }
+    var _sessionEndEdge: ManagedAtomic<DoubleWord> { kernel.sessionEndEdge }
+    var _wonStopEdge: ManagedAtomic<DoubleWord> { kernel.wonStopEdge }
+    var _transportSession: UInt32 { kernel.word().session }
     /// Tests: ClockSource nicht starten (INT-Sitzung läuft, aber kein Tick sendet 0xFA).
     var _holdClockSource = false
     /// Tests: nach gewonnenem Start-CAS, vor dem eigenen 0xFA (Codex TIR3-01).
@@ -2292,6 +3804,13 @@ class SequencerEngine: ObservableObject {
     func _receiveRT(_ e: TransportCore.MIDIEvent) -> Bool { midi.onTransportRT?(e) ?? false }
     /// Tests: externer Befehl wie vom MIDIManager — RT-Übergang, dann Main-Nachbereitung.
     func _receive(_ e: TransportCore.MIDIEvent) { if _receiveRT(e) { reconcileTransport() } }
+    /// Tests: Befehl mit Paketzeit wie vom MIDIManager (Kante zuerst), dann Main-Nachbereitung.
+    func _receive(_ e: TransportCore.MIDIEvent, packetTime: UInt64) {
+        midi.onTransportEdgeRT?(packetTime)
+        if _receiveRT(e) { reconcileTransport() }
+    }
+    /// Tests: Zeitpunkt, an dem der letzte Abschluss die Audio-Spuren enden ließ.
+    var _lastAudioStopAt: UInt64?
     #endif
 
     /// Vorläufe beider Clock-Quellen (v1.15.2, Codex T3/R8/T8) aus Renderhorizont, Overshoot
@@ -2330,26 +3849,62 @@ class SequencerEngine: ObservableObject {
     /// und startet beim Verlassen (Folgestart); während eines Abschlusses wird nur der Folgestart
     /// gemerkt. Im EXT-Modus geht 0xFA sofort hinaus, im INT-Modus mit dem ersten 0xF8.
     func play() {
+        // Ein noch nicht übernommener Fokuswunsch gilt vor dem Start (Codex 98-2).
+        if !isPlaying { applyPendingFocusMode() }
         guard !midiShuttingDown else { return }
+        prepareCountIn()
         rack.updateSleep(wakeOnly: true)
-        rack.diagnostics.event("play", ["bpm": bpm])
+        // Herkunft (v1.20.470): die ersten Aufrufer, damit ein Start „von Geisterhand“ zuzuordnen ist.
+        rack.diagnostics.event("play", ["bpm": bpm, "via": rack.diagnostics.isRecording
+            ? Thread.callStackSymbols.dropFirst().prefix(4).map { String($0.suffix(70)) } : []])
         if let (before, after) = kernel.transition({ TransportCore.local(.play, $0) }) {
             if after.phase == .mainBusy, before.phase != .mainBusy {
                 leaveMainBusy(prepared: prepareSession())
             }
         }
         reconcileTransport()
+        // Automation hängt am Song-Zeitstrahl (Stephan 14.12.2026): in der Pattern-Schleife wird sie nicht gelesen.
+        if !song.enabled, rack.channels.contains(where: { $0.automation.contains { $0.enabled && !$0.points.isEmpty } }) {
+            showTransportHint(Str(UserDefaults.standard.string(forKey: "appLanguage") ?? "en").automationNeedsSong, beep: false)
+        }
+        hintIfSongHasNoSection()
     }
 
     func stop() {
+        rack.metronome.clearCountIn()             // Einzähler endet mit dem Stopp (v1.20.333)
+        pendingFirstTick = nil
         var at = mach_absolute_time()
         #if DEBUG
         if let t = _stopClock { at = t }
         #endif
-        if let (before, _) = kernel.transition({ TransportCore.local(.stop, $0) }),
-           before.phase == .running {
+        // Sitzungsende für die Automationseingänge vor dem Übergang (R27-02): Befehlszeit der laufenden Sitzung.
+        let w0 = kernel.word()
+        var endBefore: DoubleWord?
+        let endMark = DoubleWord(first: UInt(at), second: UInt(w0.session) | 1 << 32)
+        let cur = kernel.sessionEndEdge.load(ordering: .sequentiallyConsistent)
+        // Ein früheres Ende derselben Sitzung (Songende) bleibt.
+        // Nur ein früheres Ende behalten (Codex 46 R46-03): CAS statt Lesen + Tauschen — ein dazwischen vom Tick gesetztes
+        // früheres Ende bleibt.
+        if w0.phase == .running {
+            var c = cur
+            while !(c.second == endMark.second && c.first <= endMark.first) {
+                let (done, seen) = kernel.sessionEndEdge.compareExchange(expected: c, desired: endMark,
+                                                                          ordering: .sequentiallyConsistent)
+                if done { endBefore = c; break }
+                c = seen
+            }
+        }
+        let won = kernel.transition({ TransportCore.local(.stop, $0) })
+        if let (before, _) = won, before.phase == .running {
             localStopSession = before.session
+            // Sieger (R55-01, R56-01)
+            TickKernel.publishWon(kernel.wonStopEdge, DoubleWord(first: UInt(at), second: UInt(before.session) | 1 << 32))
             _midiRecorder?.transportWillStop(at: at, session: before.session)   // Eingang an der Befehlszeit (R28f-01)
+            markPerformanceStop(session: before.session, at: at)                // Performance an derselben Zeit (R41-01)
+        }
+        // Nicht diese Sitzung gestoppt: den eigenen Beleg zurücknehmen.
+        if let b = endBefore, won.map({ $0.0.phase == .running && $0.0.session == w0.session }) != true {
+            _ = kernel.sessionEndEdge.compareExchange(expected: endMark, desired: b, ordering: .acquiringAndReleasing)
         }
         reconcileTransport()
     }
@@ -2372,8 +3927,12 @@ class SequencerEngine: ObservableObject {
                 w.phase == .running && w.session == pending.session ? TransportCore.local(.stop, w) : nil
             }) != nil {
                 localStopSession = pending.session
+                // Sieger (R55-01, R56-01)
+                TickKernel.publishWon(kernel.wonStopEdge,
+                                      DoubleWord(first: UInt(pending.host), second: UInt(pending.session) | 1 << 32))
                 songEndStop = (pending.session, pending.host)
                 _midiRecorder?.transportWillStop(at: pending.host, session: pending.session)
+                markPerformanceStop(session: pending.session, at: pending.host)
             }
             reconcileTransport()
         } else if !songStopScheduled {
@@ -2416,6 +3975,7 @@ class SequencerEngine: ObservableObject {
         if let t = _stopClock { stopAt = t }
         #endif
         _midiRecorder?.transportWillStop(at: stopAt, session: s)
+        markPerformanceStop(session: s, at: stopAt)        // externer Stopp: Zeit auf Main; ein lokaler Befehl war früher
         endUI()
         syncClockProducer()            // stopping → ClockSource steht
         // Arch-Slice-16b: ein nie gesendetes 0xFA verfällt mit der Sitzung.
@@ -2437,6 +3997,9 @@ class SequencerEngine: ObservableObject {
     private func completeStop(_ s: UInt32) {
         // Diagnose (Codex TP5-04): größte Zahl verlorener CAS eines Transportbefehls bisher.
         rack.diagnostics.event("transportRetries", ["max": kernel.maxTransportRetries.load(ordering: .relaxed)])
+        // Karte endet mit der Sitzung — erst nach der Tick-Quieszenz (R61-01): bis dahin trägt jedes veröffentlichte
+        // Bundle dieser Sitzung ihre Fassung, ein noch zugelassener Tick schreibt keinen Beleg mit Fassung 0.
+        sessionTempiCaptured = false; sessionTempi = nil; sessionTempoMap = nil
         teardownRTState()
         // Ein vom Tick-Thread bereits vollzogener Patternwechsel wird noch übernommen, damit die
         // Anzeige das zuletzt gespielte Pattern zeigt. Arch-Slice-19: -1 = kein Step-Highlight.
@@ -2474,9 +4037,44 @@ class SequencerEngine: ObservableObject {
         #if DEBUG
         if let t = _stopClock { flushAt = t }
         #endif
+        // Nur die Kante des Stopps dieser Sitzung (R9k-01), und nur wenn ein externer Befehl ihn gewonnen hat — das
+        // steht im Transportwort selbst (`extStop`, R9n-01). Abholen bis zum Erfolg (der Wert ändert sich hier nur noch
+        // durch einen späteren Befehl einer anderen Sitzung).
+        var extEdge: UInt64 = 0
+        let stopWord = kernel.word()
+        if stopWord.phase == .stopping, stopWord.extStop, stopWord.session == s {
+            var cur = kernel.extStopEdge.load(ordering: .acquiring)
+            while cur.second == UInt(s) | 1 << 32 {
+                // Erst dauerhaft ins Fenster dieser Sitzung, dann den Beleg löschen (R9q-01).
+                rack.barClock.stop(at: UInt64(cur.first), transport: s)
+                let r = kernel.extStopEdge.compareExchange(expected: cur, desired: DoubleWord(first: 0, second: 0),
+                                                           ordering: .acquiringAndReleasing)
+                if r.exchanged { extEdge = UInt64(cur.first); break }
+                cur = r.original
+            }
+        }
+        // Endgültiges Ende dieser Sitzung ablegen, bevor eine neue beginnen kann (R49-01, R51-01, R54-02): das früheste aus
+        // Tickende (ein zugelassener Tick kann es nach dem Stopp-CAS noch geschrieben haben; hier ist er quieszent) und
+        // der Kante des Stopps, der tatsächlich gewonnen hat (`wonStopEdge`, vom Sieger nach seinem CAS geschrieben;
+        // extern zusätzlich die abgeholte `extStop`-Kante). Nie aus dem gemeinsamen Endbeleg, den ein verlorener Versuch
+        // vorläufig gesetzt haben kann. Ohne bekannte Kante: 0 (abgelöste Puffer verstummen).
+        do {
+            let tag = UInt(s) | 1 << 32
+            var end: UInt64?
+            let te = kernel.tickEndEdge.load(ordering: .sequentiallyConsistent)
+            if te.second == tag { end = UInt64(te.first) }
+            let w = kernel.wonStopEdge.load(ordering: .sequentiallyConsistent)
+            if w.second == tag { end = min(end ?? UInt64(w.first), UInt64(w.first)) }
+            if extEdge != 0 { end = min(end ?? extEdge, extEdge) }
+            kernel.endHistory.record(session: s, edge: DoubleWord(first: UInt(end ?? 0), second: tag))
+        }
         var natural = planned.flatMap { $0 &+ 1 <= flushAt ? $0 : nil }
         if let e = songEndStop, e.session == s { natural = e.host }   // eigener Stopp auf T
         songEndStop = nil
+        if let writer = bounceWriter {
+            if let natural { writer.natural.store(natural, ordering: .releasing) }
+            else { writer.interrupted.store(true, ordering: .releasing) }
+        }
         #if DEBUG
         _lastStopWasNatural = natural != nil
         _beforeFlushHook?()
@@ -2491,15 +4089,13 @@ class SequencerEngine: ObservableObject {
         // Der Flush hat auch geplante Note-Offs verworfen: jede Note, deren Off noch aussteht,
         // bekommt jetzt ein sofortiges Off (Notenbuch).
         noteOut.sendPendingNoteOffs()
+        // Automation: letzte Lage an der Stoppkante, solange der Songplan noch steht (R19-03, R20-02).
+        automationTransportStopping(at: natural ?? (!local && extEdge != 0 ? extEdge : flushAt))
         clearSongSchedule()
         queuedPatternIndex = nil
         trimMIDICaches()                                       // Songplan leer: nur das aktuelle Pattern
-        extResetRequested.store(true, ordering: .releasing)   // EXT-Messzustand: MIDI-Thread setzt selbst zurück
         for td in currentPattern.tracks {
-            if let vm = vmCache[td.id] {
-                vm.lastFiredNotes.forEach { sendImmediateNoteOff(td, note: $0) }
-                vm.lastFiredNotes = []
-            }
+            vmCache[td.id]?.lastFiredNotes = []          // nur Anzeige; Offs kommen aus dem Notenbuch (A6)
             // Gehostete Instrumente hat sendPendingNoteOffs/silenceAll bereits beruhigt. Nur
             // ausdrücklich externe Spuren bekommen All Notes Off — nie eine verwaiste (R27-01).
             if rack.resolve(td.output) == .external {
@@ -2512,18 +4108,31 @@ class SequencerEngine: ObservableObject {
         // Plug-in-Transport und Zweigpläne unter gewonnenem Besitz (Codex TP2/TP5B-05): ein
         // ausstehender Plan wird jetzt vor jeder neuen Sitzung eingesetzt.
         ownsQuiescentTransport = true
-        rack.transportStopped(at: natural ?? flushAt, session: s)
+        // Externer Stopp: Audio endet auf der Kante des Befehls, nicht auf Mains Uhrzeit (R9e-05).
+        let audioStop = natural ?? (!local && extEdge != 0 ? extEdge : flushAt)
+        #if DEBUG
+        _lastAudioStopAt = audioStop
+        #endif
+        let performanceEnd = performanceEndPulse(session: s, at: audioStop)   // vor dem Anhalten der Host-Uhr
+        rack.transportStopped(at: audioStop, session: s)
+        automationTransportStopped()                    // Touch/Latch/Write übernehmen (v1.20.241)
+        // EXT: eine halbe Sekunde Ruhe nach der Kante (R9zm-01) — ein Neustart des Masters direkt nach dem Stopp trifft
+        // dann nicht in den kurzen Besitz des Einsetzens (dort zählte erst der zweite F8 als Puls 0).
+        freezeInstallNotBefore = clockMode == .external ? HostTime.shifted(audioStop, bySeconds: 0.5) : audioStop
         rack.transportQuiesced()
         // MIDI-Aufnahme nach Flush und Offs: Abschnitt an seiner Grenze versiegeln (R28f-01).
         _midiRecorder?.transportDidStop(session: s, natural: natural)
+        finishPerformance(session: s, endPulse: performanceEnd)   // Etappe 7: unter Besitz, vor jeder neuen Sitzung (R34-01)
         ownsQuiescentTransport = false
         // Nächste Sitzung: EXT immer vorbereitet (armed), INT nur für einen Folgestart. In INT
         // ändert nur Main den Folgestart, das Lesen hier ist daher endgültig.
+        // Fokuswunsch aus dem Lauf (Plan A3, Codex A-2): unter diesem Besitz, vor der Vorbereitung des Folgestarts.
+        takePendingFocusModeAtStop()
         let w = kernel.word()
         // Ohne Folgestart gibt `teardownRTState` (nach bewiesener Quieszenz) den veröffentlichten
         // Bundle samt Songplan frei (R29h-04, geprüft in `stopReleasesThePublishedSongPlan`).
         leaveMainBusy(prepared: w.follow || w.source == .ext ? prepareSession() : nil)
-        DispatchQueue.main.async { self.objectWillChange.send() }
+        DispatchQueue.main.async { self.objectWillChange.send(); self.installParkedFreezes() }
         reconcileTransport()
     }
 
@@ -2579,19 +4188,6 @@ class SequencerEngine: ObservableObject {
     // `epoch`: Belegung des Slots, für die geplant wurde (`TrackSnapshot.routeEpoch`).
 
 
-    /// Sofortiges Note-Off von Main an den Ausgang einer Spur (Spur entfernt,
-    /// Patternwechsel, Stop).
-    func sendImmediateNoteOff(_ td: TrackData, note: Int) {
-        switch rack.resolve(td.output) {
-        case .external:
-            midi.noteOff(channel: td.midiChannel, note: note)
-        case .rack(let route):
-            rack.sendFromMain(route: route, UInt8(0x80 | (td.outputChannel(route: route) - 1) & 0x0F), UInt8(note & 0x7F), 0)
-        case .missing:
-            break      // verwaiste Spur: hat nichts gespielt, nichts extern abschneiden (R27-01)
-        }
-    }
-
     /// Route fürs Vorhören beim Ziehen (R27-01): nil = verwaist, nichts vorhören.
     func previewRoute(for td: TrackData) -> Int? {
         switch rack.resolve(td.output) {
@@ -2612,7 +4208,7 @@ class SequencerEngine: ObservableObject {
     /// Stellt den Ausgang einer Spur ein (nil = externe MIDI-Ausgabe), rücknehmbar, und
     /// hebt den gewählten Kanal im Mixer hervor.
     func setOutput(of td: TrackData, to channelID: UUID?) {
-        if let id = channelID, rack.channel(id)?.source.isAux == true { return }   // kein Spurziel (v1.19.0)
+        if let id = channelID, let src = rack.channel(id)?.source, src.isAux || src.isBus || src.isAudioLinear { return }   // kein Spurziel (v1.19.0, Bus v1.20.158, linear v1.20.177)
         // Wer den Ausgang einer Spur wählt, will sie spielen: Fokus (und damit Keyboard) dorthin.
         stepSelection.laneFocus.set(td.id)
         defer { updateLiveKeys(focus: td.id) }
@@ -2752,9 +4348,12 @@ class SequencerEngine: ObservableObject {
     /// alten gelegen hätte. Main zieht Index und Anzeige nach (reconcilePatternSwitch).
     func switchPattern(_ idx: Int) {
         guard (0..<patterns.count).contains(idx) else { return }
-        // Im laufenden Song bestimmt die Szenenfolge das Pattern.
-        if isPlaying && songRunStart != nil { return }
+        // Im laufenden Song bestimmt die Szenenfolge das Pattern; die Wahl zeigt es nur im Editor (Plan A1).
+        if isPlaying && songRunStart != nil { showPattern(idx); return }
+        // Patternwahl außerhalb des Songs: der Editor zeigt wieder, was spielt, und folgt dem Wechsel — im Stillstand erst
+        // mit dem Besitz, damit eine abgelehnte Wahl den Editor stehen lässt (Codex 96-5).
         if isPlaying {
+            showPattern(currentPatternIndex)
             reconcilePatternSwitch()
             // Das aktuelle Pattern erneut wählen hebt eine Vormerkung auf.
             queuedPatternIndex = (idx == currentPatternIndex) ? nil : idx
@@ -2763,22 +4362,44 @@ class SequencerEngine: ObservableObject {
             // Sofortwahl nur unter Besitz des ruhenden Transports, samt Vorbereitung der nächsten
             // EXT-Sitzung (Codex R18-02). Startet der Master gerade oder steht ein Stopp aus:
             // nichts wählen, Hinweis.
-            guard withQuiescentTransport(rearmExternal: true, { applyPatternSwitch(idx); syncMeter() }) else {
+            guard withQuiescentTransport(rearmExternal: true, {
+                showPattern(currentPatternIndex); applyPatternSwitch(idx); syncMeter()
+            }) else {
                 showTransportHint(strings.patternSwitchBusy)
                 return
             }
         }
     }
 
+    /// Zeigt ein Pattern im Editor, ohne die Wiedergabe zu ändern (Plan A1). Zeigt es wieder das spielende, folgt der
+    /// Editor dessen Wechseln erneut. Eine laufende Geste im bisher gezeigten Pattern endet (seine Lanes verschwinden).
+    func showPattern(_ idx: Int) {
+        guard patterns.indices.contains(idx), idx != editedPatternIndex else { return }
+        interactionController.cancelActiveSession(resolveTrack: { [unowned self] in self.track(withID: $0) })
+        learnTarget = nil
+        transportState.editedPatternIndex = idx
+        scheduleLaneShapes()
+        updateChordLabels()
+    }
+
+    /// Bricht die Geste im Editor ab, wenn ein Wechsel der Wiedergabe das gezeigte Pattern mitnimmt (Codex A-3): zeigt
+    /// der Editor ein anderes Pattern, bleibt seine Geste stehen.
+    private func cancelEditorGesture(ifShownChangesTo idx: Int) {
+        // Auch beim Mitlauf (Plan A5): er nimmt das gezeigte Pattern mit.
+        guard editorTakesPlaybackSwitch, idx != editedPatternIndex else { return }
+        interactionController.cancelActiveSession(resolveTrack: { [unowned self] in self.track(withID: $0) })
+    }
+
+    /// Plan A3: Editor-Fokus spielt das gezeigte Pattern (unter Besitz des ruhenden Transports).
+    func applyPatternSwitchForFocus(_ idx: Int) { applyPatternSwitch(idx) }
+    func disarmLoopRecordingForFocus(hint: String) { disarmLoopRecording(hint: hint) }
+
     /// Sofortiger Wechsel im Stop-Zustand (Main).
     private func applyPatternSwitch(_ idx: Int) {
         for td in currentPattern.tracks {
-            if let vm = vmCache[td.id] {
-                vm.lastFiredNotes.forEach { sendImmediateNoteOff(td, note: $0) }
-                vm.lastFiredNotes = []
-            }
+            vmCache[td.id]?.lastFiredNotes = []          // nur Anzeige; Offs kommen aus dem Notenbuch (A6)
         }
-        cancelInteractionSession()   // die Lanes des alten Patterns verschwinden
+        cancelEditorGesture(ifShownChangesTo: idx)
         currentPatternIndex = idx
         _midiRecorder?.structureDidChange()
         playbackDisplay.clearAll(except: Set(patterns[idx].tracks.map(\.id)))
@@ -2840,8 +4461,14 @@ class SequencerEngine: ObservableObject {
     //   - Ein Placement wirkt nur, solange sein Pattern noch Teil von `patterns` ist
     //     (nach Pattern-Paste/Load ist es wirkungslos statt falsch).
 
-    /// Ein Track an seiner Position in genau einem Pattern.
+    final class TrackRemoval {
+        var channel: InstrumentRack.TakenLoop?
+        let instruments = InstrumentRemoval()
+    }
+
+    /// Ein Track an seiner Position in genau einem Pattern. Der erste Eintrag hält die Instrumente der Gruppe.
     struct TrackPlacement {
+        let removal = TrackRemoval()
         let pattern: Pattern
         let track:   TrackData
         let index:   Int
@@ -2887,6 +4514,7 @@ class SequencerEngine: ObservableObject {
                            index: p.tracks.count)
         }
         insertPlacements(set)
+        selectLoopTarget(channel)
         return set
     }
 
@@ -2896,7 +4524,7 @@ class SequencerEngine: ObservableObject {
     private func audioLoopOrdinal(strings s: Str) -> Int {
         var taken = Set(rack.channels.map(\.name))
         for p in patterns { for t in p.tracks { taken.insert(t.name) } }
-        let preferred = currentPattern.ordinalForNewTrack
+        let preferred = editedPattern.ordinalForNewTrack
         if !taken.contains(s.audioLoopTrackName(preferred)) { return preferred }
         var n = 1
         while taken.contains(s.audioLoopTrackName(n)) { n += 1 }
@@ -2906,22 +4534,52 @@ class SequencerEngine: ObservableObject {
     /// Mit Undo: Spuren UND der eigens angelegte Kanal werden gemeinsam entfernt bzw.
     /// wiederhergestellt (Codex M3) — Identität und Material bleiben im Undo-Eintrag erhalten.
     func addAudioLoopTrackUndoable(actionName: String) {
-        let set = addAudioLoopTrack()
-        guard let um = undoManager, let channel = set.first?.track.instrumentID else { return }
-        final class Taken { var value: (data: InstrumentChannelData, index: Int, storage: AudioLoopStorage?)? }
-        let taken = Taken()
-        registerReversibleUndo(um: um, target: self, actionName: actionName,
-                               forward: { e in
-                                   if let t = taken.value {
-                                       e.rack.putAudioLoopChannel(t.data, index: t.index, storage: t.storage)
-                                       taken.value = nil
-                                   }
-                                   e.insertPlacements(set)
-                               },
-                               backward: { e in
-                                   e.removePlacements(set)
-                                   taken.value = e.rack.takeAudioLoopChannel(channel)
-                               })
+        registerStructureUndo(addAudioLoopTrack(), inserted: true, actionName: actionName)
+    }
+
+    /// Erst nach erfolgreichem Lesen eine neue Zeile anlegen. Ihr Struktur-Undo
+    /// bewahrt das geladene Material zusammen mit dem Kanal auf.
+    func importAsNewLoop(_ url: URL, action: String, done: @escaping (AudioLoopFileIO.ImportError?) -> Void) {
+        let document = documentEpoch, sr = rack.loopSampleRate ?? 48_000
+        let tempo = bpm, quarters = timeSignature.quartersPerBar
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = AudioLoopFileIO.load(url, sampleRate: sr, bpm: tempo, quartersPerBar: quarters)
+            DispatchQueue.main.async {
+                guard let self, self.documentEpoch == document else { done(.busy); return }
+                guard (self.rack.loopSampleRate ?? 48_000) == sr, self.bpm == tempo,
+                      self.timeSignature.quartersPerBar == quarters else { done(.busy); return }
+                switch result {
+                case .failure(let error): done(error)
+                case .success(let material):
+                    let placements = self.addAudioLoopTrack()
+                    guard let id = placements.first?.track.instrumentID else { done(.budget); return }
+                    guard self.rack.exchangeLoop(id, expected: nil, with: material, keepUndo: false) else {
+                        self.removePlacements(placements, deleting: false)
+                        done(.busy); return
+                    }
+                    self.registerStructureUndo(placements, inserted: true, actionName: action)
+                    done(nil)
+                }
+            }
+        }
+    }
+
+    func loopPatterns(_ channel: UUID) -> [Int] {
+        patterns.indices.filter { i in patterns[i].tracks.contains { $0.isAudioLoop && $0.instrumentID == channel } }
+    }
+
+    func setPatternLoopMute(row: UUID, pattern: Int, channel: UUID, muted: Bool, action: String) {
+        guard patterns.indices.contains(pattern),
+              let track = patterns[pattern].tracks.first(where: { $0.row == row && $0.isAudioLoop && $0.instrumentID == channel }),
+              track.isMuted != muted else { return }
+        func set(_ t: TrackData, _ value: Bool) {
+            ModelWriter().apply(.setMuted(trackID: t.id, old: t.isMuted, new: value), to: t)
+        }
+        set(track, muted)
+        if let um = undoManager {
+            registerReversibleUndo(um: um, target: track, actionName: action,
+                                   forward: { set($0, muted) }, backward: { set($0, !muted) })
+        }
     }
 
     // MARK: Loop-Material als Dokumentbefehl (v1.15.2, Codex M2)
@@ -3020,28 +4678,80 @@ class SequencerEngine: ObservableObject {
     /// Taste R (Stephan 25.11.): Spur im Fokus ist eine MIDI-Spur → deren Aufnahme ein/aus wie
     /// die Aufnahmetaste im Spurkopf; sonst wie bisher der Audio-Loop.
     func toggleRecordingForFocus() {
+        if let id = stepSelection.laneFocus.trackID, let t = linearMIDITrack(id) {   // lineare Spur im Fokus (R11c-10)
+            if let ch = t.instrumentID, rack.isFrozen(ch) { frozenChannelNeeded(ch) }
+            midiRecorder.toggle(t.id, actionName: strings.undoMIDIRecording, regionName: strings.midiRecordingName)
+            return
+        }
         if let id = stepSelection.laneFocus.trackID {
-            var track = currentPattern.tracks.first { $0.id == id }
-            if track == nil, let row = patterns.lazy.flatMap(\.tracks).first(where: { $0.id == id })?.row {
+            var track = recordableTrack(id)
+            // Über die Zeile nur, solange der Editor dem spielenden Pattern folgt (Fokus über einen Patternwechsel);
+            // eine Spur eines nur gezeigten Patterns nimmt nicht auf (Entscheidung Stephan 14.12.2026, Plan A1).
+            if track == nil, editorFollowsPlayback,
+               let row = patterns.lazy.flatMap(\.tracks).first(where: { $0.id == id })?.row {
                 track = currentPattern.tracks.first { $0.row == row }
+            }
+            if track == nil, let shown = self.track(withID: id), shown.lane.kind == .midi || shown.isAudioLoop {
+                showTransportHint(strings.recordOnlyPlayingPattern); return
             }
             if let t = track, t.lane.kind == .midi {
                 if case .instrument(let ch) = t.output, rack.isFrozen(ch) { frozenChannelNeeded(ch) }
                 midiRecorder.toggle(t.id, actionName: strings.undoMIDIRecording, regionName: strings.midiRecordingName)
                 return
             }
-            if let t = track, t.isAudioLoop { toggleAudioLoopRecording(t); return }
+            if let t = track, t.isAudioLoop { loopRecordKey(t); return }
         }
+        if let t = lastAudioLoopTrack.flatMap({ id in currentPattern.tracks.first { $0.id == id } })
+            ?? currentPattern.tracks.first(where: { $0.isAudioLoop }) { loopRecordKey(t); return }
         toggleAudioLoopRecording()
     }
 
-    func toggleAudioLoopRecording(_ td: TrackData? = nil) {
+    /// Spur, die aufnehmen darf (Plan A1, Entscheidung Stephan: nur was spielt; Codex 96-1…3): eine lineare MIDI-Spur,
+    /// im Song jede Spur, die ein Abschnitt tatsächlich spielt (auch aus einem anderen Pattern als dem Basispattern),
+    /// sonst eine Spur des spielenden Patterns. Spuren eines nur gezeigten Patterns nicht.
+    /// Spuren, die im aktiven Song irgendwo spielen. Zwischengespeichert je Song und Spurbestand (Codex 99): die scharfe
+    /// MIDI-Spur fragt im 20-ms-Abholen, ein Neuaufbau des Arrangements je Abfrage wäre zu teuer. Der Schlüssel trägt
+    /// je Spur ihre Zeile und die Dokumentepoche (Codex 100): eine geladene Datei mit gleichen Spur-IDs, aber vertauschten
+    /// Zeilen spielt andere Spuren.
+    func songTrackIDs() -> Set<UUID> {
+        let token = patterns.map { $0.tracks.flatMap { [$0.id, $0.row] } }
+        let ps = playSong
+        if let c = songTrackIDCache, c.song == ps, c.epoch == documentEpoch, c.token == token { return c.ids }
+        let ids = Set(playbackLayout().cells.flatMap { $0.map(\.trackID) })
+        songTrackIDCache = (ps, documentEpoch, token, ids)
+        return ids
+    }
+
+    func recordableTrack(_ id: UUID) -> TrackData? {
+        if let t = linearMIDITrack(id) { return t }
+        // Wiedergabefassung (Codex 109-5): ein rein lineares Arrangement spielt keine Pattern-Spur.
+        if playSong.isActive {
+            guard songTrackIDs().contains(id) else { return nil }
+            return track(withID: id)
+        }
+        return currentPattern.tracks.first { $0.id == id }
+    }
+
+    func toggleAudioLoopRecording(_ td: TrackData? = nil, punchIn: UInt64 = 0) {
         guard let track = td ?? lastAudioLoopTrack.flatMap({ id in currentPattern.tracks.first { $0.id == id } })
                 ?? currentPattern.tracks.first(where: { $0.isAudioLoop }),
               let ch = track.instrumentID, let core = rack.loopCore(for: ch) else { return }
-        lastAudioLoopTrack = track.id
         let active = core.isRecordRequested || core.state == .recording
-        rack.setLoopRecording(!active, for: ch, bpm: bpm, quartersPerBar: timeSignature.quartersPerBar)
+        // Diagnose (v1.20.470, Stephan: Aufnahme schaltet sich von selbst an und aus): jeder Umschaltwunsch mit Herkunft.
+        rack.diagnostics.event("loopRecToggle", ["track": track.name, "on": !active, "punch": punchIn != 0,
+                                                "via": rack.diagnostics.isRecording
+                                                    ? Thread.callStackSymbols.dropFirst().prefix(4).map { String($0.suffix(70)) } : []])
+        // Einschalten nur auf einer Spur, die spielt (Codex 96-2, 109-5: der Kanal ist zwischen Patterns geteilt; ein rein
+        // lineares Arrangement spielt keine). Ausschalten geht immer (Codex 110-5).
+        if !active, recordableTrack(track.id) == nil { showTransportHint(strings.recordOnlyPlayingPattern); return }
+        selectLoopTarget(ch)
+        lastAudioLoopTrack = track.id
+        // Loop-Aufnahme rechnet mit der Taktlänge des Patterns (Codex R77-01): nicht in Songs mit eigener Abschnittstaktart.
+        if !active, !loopRecordingFitsPlayback { showTransportHint(strings.loopOwnMeter); return }
+        if !active { core.setPunch(in: punchIn) }      // 0 = am Takt wie bisher (Looper Schritt 3)
+        rack.setLoopRecording(!active, for: ch, bpm: bpm, quartersPerBar: timeSignature.quartersPerBar,
+                              pedalUnit: punchIn != 0 && !core.hasMaterial ? timeSignature.denominator : 0)
+        refreshMetronomeArm()
     }
 
 
@@ -3065,7 +4775,7 @@ class SequencerEngine: ObservableObject {
     func insertTrack(after index: Int, kind: LaneKind = .step) -> [TrackPlacement] {
         guard canGrowTracks else { return [] }
         let s = Str(UserDefaults.standard.string(forKey: "appLanguage") ?? "en")
-        let anchor = currentPattern.tracks.indices.contains(index) ? currentPattern.tracks[index].row : nil
+        let anchor = editedPattern.tracks.indices.contains(index) ? editedPattern.tracks[index].row : nil
         let row = UUID()
         let set = patterns.map { p in
             let at = anchor.flatMap { a in p.tracks.firstIndex { $0.row == a } }.map { $0 + 1 }
@@ -3082,10 +4792,25 @@ class SequencerEngine: ObservableObject {
     @discardableResult
     func duplicateTrack(at index: Int) -> [TrackPlacement] {
         guard canGrowTracks, let row = row(at: index) else { return [] }
+        let originals = patterns.flatMap(\.tracks).filter { $0.row == row && $0.isAudioLoop }
+        let ids = Set(originals.compactMap(\.instrumentID))
+        guard rack.channels.count + ids.count <= InstrumentRack.maxChannels,
+              ids.allSatisfy({ rack.channel($0)?.audioLoop != nil && rack.loopCore(for: $0)?.isQuiescent == true })
+        else { return [] }
+        var copies: [UUID: UUID] = [:]
+        for id in ids {
+            guard let c = rack.channel(id), let dup = rack.duplicateChannel(id, name: c.name + " 2") else {
+                for created in copies.values { rack.removeChannel(created) }
+                showTransportHint(strings.loopImportReason(.budget))
+                return []
+            }
+            copies[id] = dup
+        }
         let newRow = UUID()
         let set = patterns.compactMap { p -> TrackPlacement? in
             guard let i = p.tracks.firstIndex(where: { $0.row == row }) else { return nil }
             let copy = p.tracks[i].freshCopy()
+            if copy.isAudioLoop, let id = copy.instrumentID, let dup = copies[id] { copy.output = .audioLoop(dup) }
             copy.row = newRow
             copy.name = p.tracks[i].name + " 2"
             return TrackPlacement(pattern: p, track: copy, index: i + 1)
@@ -3094,21 +4819,39 @@ class SequencerEngine: ObservableObject {
         return set
     }
 
-    /// Entfernt die Zeile der Spur `index` (aktuelles Pattern) aus allen Patterns, die sie
-    /// haben und danach nicht leer wären. Rückgabe: die entfernten Instanzen samt Position.
+    /// Entfernt die Zeile der Spur `index` (aktuelles Pattern) aus allen Patterns, die sie haben. Seit v1.20.439 auch
+    /// die letzte: ein Projekt darf ganz ohne Step-Spuren auskommen (reine Audio-/MIDI-Projekte), leere Patterns spielen
+    /// still. Rückgabe: die entfernten Instanzen samt Position.
     @discardableResult
     func removeTrack(at index: Int) -> [TrackPlacement] {
-        guard currentPattern.tracks.count > 1, let row = row(at: index) else { return [] }
-        let set = patterns.compactMap { p -> TrackPlacement? in
-            guard p.tracks.count > 1, let i = p.tracks.firstIndex(where: { $0.row == row }) else { return nil }
-            return TrackPlacement(pattern: p, track: p.tracks[i], index: i)
+        guard let row = row(at: index) else { return [] }
+        return removeRows([row])
+    }
+
+    /// Die Arrangement-Zeile muss im gerade editierten Pattern nicht vorkommen.
+    /// Aufsteigende Indizes je Pattern ergeben beim Einsetzen die alte Reihenfolge.
+    private func removeRows(_ rows: Set<UUID>) -> [TrackPlacement] {
+        let set = patterns.flatMap { p in
+            p.tracks.enumerated().compactMap { i, t in
+                rows.contains(t.row) ? TrackPlacement(pattern: p, track: t, index: i) : nil
+            }
         }
-        removePlacements(set)
+        guard removePlacements(set) else { return [] }
         return set
     }
 
     /// Setzt Tracks an ihrer Position ein (Add/Insert/Duplicate und Undo von Remove).
     func insertPlacements(_ set: [TrackPlacement]) {
+        let restore = set.compactMap { $0.removal.channel }
+        guard rack.channels.count + restore.count + (set.first?.removal.instruments.count ?? 0) <= InstrumentRack.maxChannels else {
+            showTransportHint(strings.mixerAuxRackFull)
+            return
+        }
+        let restoresInstruments = (set.first?.removal.instruments.count ?? 0) > 0
+        if let first = set.first, !first.removal.instruments.restore(self) { return }
+        // Rückwärts einsetzen, da sich die Indizes beim Entnehmen verschoben haben.
+        for taken in restore.reversed() { rack.putAudioLoopChannel(taken) }
+        for item in set { item.removal.channel = nil }
         withStructureTransaction {
             for p in set where patterns.contains(where: { $0 === p.pattern }) {
                 guard !p.pattern.tracks.contains(where: { $0 === p.track }) else { continue }
@@ -3117,28 +4860,58 @@ class SequencerEngine: ObservableObject {
             }
         }
         structureDidChange()
+        if restoresInstruments { refreshInstrumentStart() }
     }
 
     /// Entfernt Tracks per Identität (Remove und Undo von Add/Insert/Duplicate).
-    func removePlacements(_ set: [TrackPlacement]) {
+    @discardableResult
+    func removePlacements(_ set: [TrackPlacement], deleting: Bool = true) -> Bool {
+        guard let first = set.first else { return false }
+        let removed = Set(set.map { ObjectIdentifier($0.track) })
+        var remaining = Set(patterns.flatMap(\.tracks).filter {
+            $0.isAudioLoop && !removed.contains(ObjectIdentifier($0))
+        }.compactMap(\.instrumentID))
+        // Alte Projekte konnten mehrere Zeilen auf denselben Loop legen. Nur der letzte Besitzer nimmt ihn mit.
+        let owners = set.filter { item in
+            guard item.track.isAudioLoop, let id = item.track.instrumentID, rack.channel(id)?.audioLoop != nil,
+                  patterns.contains(where: { $0 === item.pattern }), item.pattern.tracks.contains(where: { $0 === item.track })
+            else { return false }
+            return remaining.insert(id).inserted
+        }
+        guard owners.allSatisfy({ rack.loopCore(for: $0.track.instrumentID)?.isQuiescent == true }) else {
+            showTransportHint(strings.loopImportReason(.busy))
+            return false
+        }
+        let instruments = first.removal.instruments
+        if deleting {
+            instruments.prepare(self, tracks: set.compactMap { item in
+                guard patterns.contains(where: { $0 === item.pattern }),
+                      item.pattern.tracks.contains(where: { $0 === item.track }) else { return nil }
+                return item.track
+            })
+        }
+        for owner in owners { if let id = owner.track.instrumentID { rack.loops.settleTake(id) } }
         withStructureTransaction {
             for p in set where patterns.contains(where: { $0 === p.pattern }) {
-                guard p.pattern.tracks.count > 1,
-                      let at = p.pattern.tracks.firstIndex(where: { $0 === p.track }) else { continue }
-                if let vm = vmCache[p.track.id] {
-                    vm.lastFiredNotes.forEach { sendImmediateNoteOff(p.track, note: $0) }
-                    vm.lastFiredNotes = []
-                }
+                guard let at = p.pattern.tracks.firstIndex(where: { $0 === p.track }) else { continue }
+                vmCache[p.track.id]?.lastFiredNotes = []   // nur Anzeige; Offs kommen aus dem Notenbuch (A6)
                 p.pattern.tracks.remove(at: at)
             }
         }
         pruneVMCache(keeping: Set(patterns.flatMap { $0.tracks.map(\.id) }))
+        for owner in owners {
+            guard let id = owner.track.instrumentID else { continue }
+            owner.removal.channel = rack.takeAudioLoopChannel(id)
+        }
+        if deleting { instruments.take(self) }
+        if instruments.count > 0 { refreshInstrumentStart() }
         structureDidChange()
+        return true
     }
 
     /// Zeile der Spur `index` im aktuellen Pattern.
     func row(at index: Int) -> UUID? {
-        currentPattern.tracks.indices.contains(index) ? currentPattern.tracks[index].row : nil
+        editedPattern.tracks.indices.contains(index) ? editedPattern.tracks[index].row : nil
     }
 
     /// Alle Spuren einer Zeile über alle Patterns.
@@ -3176,6 +4949,23 @@ class SequencerEngine: ObservableObject {
         }
     }
 
+    /// Pattern umbenennen (v1.20.480, Clip-Menü im Arrangement), mit Undo. Leerer Name = Buchstabe.
+    func renamePatternUndoable(_ index: Int, to name: String, actionName: String) {
+        guard patterns.indices.contains(index) else { return }
+        let p = patterns[index]
+        let new = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let value = new.isEmpty ? Pattern.slotNames[index] : String(new.prefix(40))
+        let old = p.name
+        guard old != value else { return }
+        p.name = value
+        songState.objectWillChange.send()                         // Arrangement zeigt die Namen der Clips
+        if let um = undoManager {
+            registerReversibleUndo(um: um, target: self, actionName: actionName,
+                forward: { e in p.name = value; e.songState.objectWillChange.send() },
+                backward: { e in p.name = old; e.songState.objectWillChange.send() })
+        }
+    }
+
     func renameRow(of td: TrackData, to name: String) {
         changeRow(of: td, actionName: ModelCommand.setName(trackID: td.id, old: td.name, new: name).undoActionName,
                   get: { $0.name }, set: { $0.name = $1 }, to: name)
@@ -3192,7 +4982,7 @@ class SequencerEngine: ObservableObject {
     /// Sucht eine Spur per UUID über alle Patterns.
     func track(withID id: UUID) -> TrackData? {
         for p in patterns { if let t = p.tracks.first(where: { $0.id == id }) { return t } }
-        return nil
+        return linearMIDI.tracks.first { $0.id == id }     // lineare Spur (Meldungen, R11a-14)
     }
 
     /// Bricht eine laufende Drag-Session ab, wenn sich das Modell unter ihr ändert
@@ -3225,10 +5015,11 @@ class SequencerEngine: ObservableObject {
 
     // MARK: Undo-fähige Strukturoperationen (einziger Aufrufweg aus Views)
 
-    private func registerStructureUndo(_ set: [TrackPlacement], inserted: Bool, actionName: String) {
+    private func registerStructureUndo(_ set: [TrackPlacement], inserted: Bool, actionName: String, ownsInstrument: Bool = false) {
         guard let um = undoManager, !set.isEmpty else { return }
+        if ownsInstrument, let first = set.first { first.removal.instruments.createdChannel = first.track.instrumentID }
         let insert: (SequencerEngine) -> Void = { $0.insertPlacements(set) }
-        let remove: (SequencerEngine) -> Void = { $0.removePlacements(set) }
+        let remove: (SequencerEngine) -> Void = { $0.removePlacements(set, deleting: !inserted || ownsInstrument) }
         registerReversibleUndo(um: um, target: self, actionName: actionName,
                                forward:  inserted ? insert : remove,
                                backward: inserted ? remove : insert)
@@ -3237,6 +5028,23 @@ class SequencerEngine: ObservableObject {
     func addTrackUndoable(kind: LaneKind, actionName: String) {
         registerStructureUndo(addTrack(kind: kind), inserted: true, actionName: actionName)
     }
+
+    /// Neue Zeile in allen Patterns; `configure` richtet jede neue Instanz vor dem Einsetzen ein, damit Einrichtung und
+    /// Einfügen ein Undo-Schritt sind (v1.20.231, Region als Zyklus). Rückgabe: die neue Zeile, nil ohne Platz.
+    @discardableResult
+    func addTrackUndoable(kind: LaneKind, actionName: String, ownsInstrument: Bool = false, configure: (Pattern, TrackData) -> Void) -> UUID? {
+        guard canGrowTracks else { return nil }
+        let s = Str(UserDefaults.standard.string(forKey: "appLanguage") ?? "en")
+        let row = UUID()
+        let set = patterns.map { p -> TrackPlacement in
+            let t = makeTrack(for: p, kind: kind, row: row, strings: s)
+            configure(p, t)
+            return TrackPlacement(pattern: p, track: t, index: p.tracks.count)
+        }
+        insertPlacements(set)
+        registerStructureUndo(set, inserted: true, actionName: actionName, ownsInstrument: ownsInstrument)
+        return row
+    }
     func insertTrackUndoable(after index: Int, kind: LaneKind, actionName: String) {
         registerStructureUndo(insertTrack(after: index, kind: kind), inserted: true,
                               actionName: actionName)
@@ -3244,6 +5052,20 @@ class SequencerEngine: ObservableObject {
     func duplicateTrackUndoable(at index: Int, actionName: String) {
         registerStructureUndo(duplicateTrack(at: index), inserted: true, actionName: actionName)
     }
+    func removeLoopChannelUndoable(_ id: UUID, actionName: String) {
+        let set = patterns.flatMap { p in
+            p.tracks.enumerated().compactMap { i, t in
+                t.output == .audioLoop(id) ? TrackPlacement(pattern: p, track: t, index: i) : nil
+            }
+        }
+        guard !set.isEmpty, removePlacements(set) else { return }
+        registerStructureUndo(set, inserted: false, actionName: actionName)
+    }
+
+    func removeRowsUndoable(_ rows: Set<UUID>, actionName: String) {
+        registerStructureUndo(removeRows(rows), inserted: false, actionName: actionName)
+    }
+
     func removeTrackUndoable(at index: Int, actionName: String) {
         registerStructureUndo(removeTrack(at: index), inserted: false, actionName: actionName)
     }
@@ -3297,9 +5119,9 @@ class SequencerEngine: ObservableObject {
     /// ans Ende. Andere Patterns bleiben unberührt. nil = keine Bewegung.
     /// Hinweis: die neue Zeile 0 bestimmt die Länge eines Patterns ohne Song.
     func trackMovePlan(from: Int, to: Int) -> (before: [TrackOrder], after: [TrackOrder])? {
-        let n = currentPattern.tracks.count
+        let n = editedPattern.tracks.count
         guard from != to, from >= 0, from < n, to >= 0, to < n else { return nil }
-        var order = currentPattern.tracks.map(\.row)
+        var order = editedPattern.tracks.map(\.row)
         let row = order.remove(at: from)
         order.insert(row, at: to)
         let below = Array(order[(to + 1)...])
@@ -3337,8 +5159,8 @@ class SequencerEngine: ObservableObject {
 
     /// Verschiebt die Spur mit `id` (aktuelles Pattern) an die Position von `targetID`.
     func moveTrackUndoable(id: UUID, onto targetID: UUID, actionName: String) {
-        guard let from = currentPattern.tracks.firstIndex(where: { $0.id == id }),
-              let to = currentPattern.tracks.firstIndex(where: { $0.id == targetID }) else { return }
+        guard let from = editedPattern.tracks.firstIndex(where: { $0.id == id }),
+              let to = editedPattern.tracks.firstIndex(where: { $0.id == targetID }) else { return }
         moveTrackUndoable(from: from, to: to, actionName: actionName)
     }
 
@@ -3352,8 +5174,8 @@ class SequencerEngine: ObservableObject {
 
     /// Ziehen im Spurkopf: die Spur `id` kommt in die Lücke `gap`.
     func moveTrackUndoable(id: UUID, toGap gap: Int, actionName: String) {
-        guard let from = currentPattern.tracks.firstIndex(where: { $0.id == id }),
-              let to = Self.moveDestination(from: from, gap: gap, count: currentPattern.tracks.count)
+        guard let from = editedPattern.tracks.firstIndex(where: { $0.id == id }),
+              let to = Self.moveDestination(from: from, gap: gap, count: editedPattern.tracks.count)
         else { return }
         moveTrackUndoable(from: from, to: to, actionName: actionName)
     }
@@ -3375,17 +5197,11 @@ class SequencerEngine: ObservableObject {
         scheduleLaneShapes()           // eingeklappte Spuren zählen nicht zur Scrollbreite
     }
 
-    /// Klappt die Zeile der Spur `index` ein oder aus — in allen Patterns (ohne Undo).
-    func setTrackCollapsed(at index: Int, _ collapsed: Bool) {
-        guard let row = row(at: index) else { return }
-        applyCollapse(tracks(inRow: row).map { CollapseChange(track: $0, collapsed: collapsed) })
-    }
-
     /// Mit Undo: der alte Zustand jeder betroffenen Instanz wird gemerkt (Codex A17-06).
     func setTrackCollapsedUndoable(at index: Int, _ collapsed: Bool, actionName: String) {
-        guard index >= 0, index < currentPattern.tracks.count,
-              currentPattern.tracks[index].isCollapsed != collapsed else { return }
-        let tracks = tracks(inRow: currentPattern.tracks[index].row)
+        guard index >= 0, index < editedPattern.tracks.count,
+              editedPattern.tracks[index].isCollapsed != collapsed else { return }
+        let tracks = tracks(inRow: editedPattern.tracks[index].row)
         let before = tracks.map { CollapseChange(track: $0, collapsed: $0.isCollapsed) }
         let after = tracks.map { CollapseChange(track: $0, collapsed: collapsed) }
         applyCollapse(after)
@@ -3402,10 +5218,7 @@ class SequencerEngine: ObservableObject {
         guard patterns.indices.contains(idx), patterns[idx] !== new else { return }
         cancelInteractionSession()
         for td in patterns[idx].tracks {
-            if let vm = vmCache[td.id] {
-                vm.lastFiredNotes.forEach { sendImmediateNoteOff(td, note: $0) }
-                vm.lastFiredNotes = []
-            }
+            vmCache[td.id]?.lastFiredNotes = []          // nur Anzeige; Offs kommen aus dem Notenbuch (A6)
         }
         patterns[idx] = new   // $patterns → rebuildAllTrackSubs (emittierter Wert)
         pruneVMCache(keeping: Set(patterns.flatMap { $0.tracks.map(\.id) }))
@@ -3422,29 +5235,55 @@ class SequencerEngine: ObservableObject {
     /// (Entscheidung Stephan, Codex R20-03) nur unter Besitz des ruhenden Transports: Tausch, Wahl
     /// (`select`) und (EXT) Vorbereitung der nächsten Sitzung in einem Besitz. Sonst false.
     @discardableResult
-    func installPattern(_ p: Pattern, at slot: Int, select: Bool = false, prepare: (() -> Void)? = nil) -> Bool {
+    func installPattern(_ p: Pattern, at slot: Int, select: Bool = false, prepare: (() -> Void)? = nil,
+                        removal: InstrumentRemoval = InstrumentRemoval(), restoring: Bool = false) -> Bool {
         guard patterns.indices.contains(slot) else { return false }
+        // Ein Pattern-Tausch darf die letzte Referenz eines Loop-Kanals nicht beseitigen.
+        let others = patterns.indices.filter { $0 != slot }.flatMap { patterns[$0].tracks }
+        var owners = Set((others + p.tracks).filter(\.isAudioLoop).compactMap(\.instrumentID))
+        var recovered: [TrackData] = []
+        for track in patterns[slot].tracks where track.isAudioLoop {
+            guard let id = track.instrumentID, owners.insert(id).inserted, rack.channel(id)?.audioLoop != nil else { continue }
+            let copy = track.freshCopy()
+            if p.tracks.contains(where: { $0.row == track.row }) { copy.row = UUID() }
+            copy.isMuted = true
+            recovered.append(copy)
+        }
+        guard recovered.isEmpty || p.tracks.count + recovered.count <= Self.maxTracksPerPattern else { return false }
+        var installed = false
         func swap() {
+            if restoring {
+                guard removal.restore(self) else { return }
+            } else {
+                removal.prepare(self, tracks: patterns[slot].tracks)
+            }
+            if !recovered.isEmpty { p.tracks.append(contentsOf: recovered) }
             prepare?()                       // z. B. Kanäle des Assistenten, im selben Besitz (R26-01)
             setPattern(at: slot, to: p)
+            if !restoring { removal.take(self) }
+            installed = true
             if select, currentPatternIndex != slot { applyPatternSwitch(slot) }
+            if select { showPattern(slot) }          // ausdrückliche Wahl zeigt das Ziel (Codex 96-6)
             syncMeter()
+            revalidateLoopRecording()        // ein getauschtes Pattern kann den Loop-Kanal nicht mehr spielen (Codex 143)
             publishSnapshot()
         }
         guard ownsQuiescentTransport || !isPlaying else { return false }
-        return withQuiescentTransport(rearmExternal: true, swap)
+        return withQuiescentTransport(rearmExternal: true, swap) && installed
     }
 
     /// Pattern einsetzen (⌘V). false: abgelehnt (Wiedergabe läuft, startet oder stoppt).
     @discardableResult
-    func replacePatternUndoable(at idx: Int, with new: Pattern, actionName: String) -> Bool {
+    func replacePatternUndoable(at idx: Int, with new: Pattern, actionName: String,
+                                select: Bool = false, prepare: (() -> Void)? = nil) -> Bool {
         guard patterns.indices.contains(idx) else { return false }
         let old = patterns[idx]
-        guard installPattern(new, at: idx) else { return false }
+        let removal = InstrumentRemoval()
+        guard installPattern(new, at: idx, select: select, prepare: prepare, removal: removal) else { return false }
         guard let um = undoManager else { return true }
         registerReversibleUndo(um: um, target: self, actionName: actionName, tag: .quiet,
-                               forward:  { $0.installPattern(new, at: idx) },
-                               backward: { $0.installPattern(old, at: idx) })
+                               forward:  { $0.installPattern(new, at: idx, removal: removal) },
+                               backward: { $0.installPattern(old, at: idx, removal: removal, restoring: true) })
         return true
     }
 
@@ -3483,5 +5322,12 @@ extension SequencerEngine: AdvanceRuntimeSource {
 extension SequencerEngine {
     /// Ein 24-PPQ-Tick der ClockSource (Clock-Thread). Ausführung: `TickKernel.clockTick`.
     /// Tests: mit dem Token der laufenden Aktivierung (wie die ClockSource dieses Laufs).
-    func clockTick(at timestamp: MIDITimeStamp) { kernel.clockTick(token: kernel.word().activation, at: timestamp) }
+    @discardableResult
+    func clockTick(at timestamp: MIDITimeStamp) -> ClockReply { kernel.clockTick(token: kernel.word().activation, at: timestamp) }
+    #if DEBUG
+    /// Prüfstand (Codex 39 B4): die echte Clock läuft, liefert aber keine Ticks; der Test treibt `clockTick` mit
+    /// vorgegebenen Zeiten durch dieselbe Produktionslogik.
+    func _detachClockSource() { audioClock.onTick = { _, _ in .rejected } }
+    var _songPlanPulses: [Int] { songPlanner.plan.map(\.pulse) }
+    #endif
 }

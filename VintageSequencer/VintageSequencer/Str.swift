@@ -18,12 +18,11 @@ struct Str {
 
     // MARK: - App / Menus / Alerts
 
-    var viewMenu:            String { e("View",        "Ansicht") }
     var showTooltips:        String { e("Show Tooltips", "Tooltips anzeigen") }
     var languageToggle:      String { de ? "Language: English" : "Sprache: Deutsch" }
 
-    var savePreset:          String { e("Save Preset…",        "Preset speichern…") }
-    var openPreset:          String { e("Open Preset…",        "Preset öffnen…") }
+    var savePreset:          String { e("Save Project…",       "Projekt speichern…") }
+    var openPreset:          String { e("Open Project…",       "Projekt öffnen…") }
     var openRecent:          String { e("Open Recent",         "Zuletzt geöffnet") }
     var clearRecent:         String { e("Clear Recent Files",  "Liste leeren") }
     var newProject:         String { e("New Project",         "Neues Projekt") }
@@ -47,23 +46,145 @@ struct Str {
           "Soll das aktuelle Preset vor dem Anlegen eines neuen Projekts gespeichert werden?")
     }
 
-    var saveDialogTitle:     String { e("Save Preset", "Preset speichern") }
-    var loadDialogTitle:     String { e("Load Preset", "Preset laden") }
+    var saveDialogTitle:     String { e("Save Project", "Projekt speichern") }
+    var loadDialogTitle:     String { e("Open Project", "Projekt öffnen") }
     var defaultPreset:       String { "MyPreset.fof" }
 
     func trackName(_ n: Int)    -> String { e("Track \(n)", "Spur \(n)") }
-    func padTrackName(_ n: Int) -> String { e("Pad \(n)", "Pad \(n)") }
     func audioLoopTrackName(_ n: Int) -> String { e("Loop \(n)", "Loop \(n)") }
 
     // Audio-Loop (v1.15.0)
     var addAudioLoopTrack:   String { e("Add Audio Loop Track", "Audio-Loop-Spur hinzufügen") }
     var mixerAudioLoopSource: String { "AUDIO-LOOP" }
+    // Lineare Audiospur (v1.20.175)
+    func linearTrackName(_ n: Int) -> String { e("Audio \(n)", "Audio \(n)") }
+    var addLinearAudioTrack: String { e("Add Linear Audio Track", "Lineare Audiospur hinzufügen") }
+    var mixerLinearSource:   String { "AUDIO" }
+    var linearImport:        String { e("Import Audio File…", "Audiodatei importieren…") }
+    var linearImportMessage: String { e("The file is copied at the output's sample rate into the FoF folder “Audio Files” and placed at the start position.",
+                                        "Die Datei wird in der Abtastrate des Ausgangs in den FoF-Ordner „Audiodateien“ kopiert und an der Startposition eingesetzt.") }
+    var linearImportFailed:  String { e("Audio file could not be imported", "Audiodatei ließ sich nicht importieren") }
+    /// Grund eines gescheiterten Imports (15.12.2026).
+    func importFailureReason(_ error: Error?) -> String {
+        switch error as? LinearAudioImport.Failure {
+        case .unreadable: return e("file cannot be read, or its format is not supported",
+                                   "Datei nicht lesbar oder Format nicht unterstützt")
+        case .conversion: return e("converting to the project's sample rate failed", "Umrechnen in die Abtastrate des Projekts fehlgeschlagen")
+        case .empty:      return e("the file contains no audio", "die Datei enthält keinen Ton")
+        case .noFolder:   return e("the FoF audio folder is not reachable", "der FoF-Ordner „Audiodateien“ ist nicht erreichbar")
+        case .noOutput:   return e("no audio output is active", "kein Audioausgang aktiv")
+        case nil:         return e("unknown error", "unbekannter Fehler")
+        }
+    }
+    var undoLinearImport:    String { e("Import Audio", "Audio importieren") }
+    // Dateien hineinziehen (v1.20.319)
+    var undoDropFiles:       String { e("Import Files", "Dateien importieren") }
+    var dropOnlyAudio:       String { e("Only audio files go onto an audio track", "Auf eine Audiospur passen nur Audiodateien") }
+    var dropOnlyMIDI:        String { e("Only MIDI files go onto a MIDI track", "Auf eine MIDI-Spur passen nur MIDI-Dateien") }
+    var dropMIDIFailed:      String { e("MIDI file could not be read or is too long", "MIDI-Datei ließ sich nicht lesen oder ist zu lang") }
+    var dropNoMoreTracks:    String { e("No more tracks possible", "Keine weiteren Spuren möglich") }
+    var dropUnknownFile:     String { e("Only audio and MIDI files can be dropped", "Nur Audio- und MIDI-Dateien lassen sich hineinziehen") }
+    var dropZoneLabel:       String { e("Drop audio or MIDI files here for new tracks", "Audio- oder MIDI-Dateien hierher ziehen: neue Spuren") }
+    var linearRemoveTrack: String { deleteTrack }
+    var undoRemoveLinear:    String { e("Delete Audio Track", "Audiospur löschen") }
+    var linearRemoveRegion: String { midiDeleteRegion }
+    var undoRemoveRegion: String { midiDeleteRegion }
+    var regionMenu:          String { e("Region", "Region") }
+    var undoSplitRegion:     String { e("Split Region", "Region teilen") }
+    var undoJoinRegions:     String { e("Join Regions", "Regionen verbinden") }
+    var undoRepeatRegions:   String { e("Repeat Regions", "Regionen wiederholen") }
+    var regionSplitAtStart:  String { e("Split at Start Position", "An der Startposition teilen") }
+    var regionJoin:          String { e("Join", "Verbinden") }
+    var regionRepeat:        String { e("Repeat", "Wiederholen") }
+    var regionSplitOutside:  String { e("The start position is not inside a selected region.",
+                                        "Die Startposition liegt in keiner gewählten Region.") }
+    var regionCopy: String { e("Copy (⌘C)", "Kopieren (⌘C)") }
+    var regionCut: String { e("Cut (⌘X)", "Ausschneiden (⌘X)") }
+    var regionPaste: String { e("Paste at Start Position (⌘V)", "An der Startposition einsetzen (⌘V)") }
+    var undoPasteRegions: String { e("Paste Regions", "Regionen einsetzen") }
+    var regionSnapLabel: String { e("Snap", "Raster") }
+    var regionSnapTip: String { e("Grid for moving and trimming regions; hold ⌥ while dragging to move freely.",
+                                  "Raster beim Verschieben und Kürzen von Regionen; ⌥ beim Ziehen schaltet es ab.") }
+    func regionSnapName(_ v: RegionSnap) -> String {
+        switch v {
+        case .off: return e("Snap: Off", "Raster: Aus")
+        case .sixteenth: return e("Snap: 1/16", "Raster: 1/16")
+        case .beat: return e("Snap: Beat", "Raster: Schlag")
+        case .bar: return e("Snap: Bar", "Raster: Takt")
+        }
+    }
+    var regionSplitTooShort: String { e("Both parts must be at least a sixteenth long.",
+                                        "Beide Teile müssen mindestens eine Sechzehntel lang sein.") }
+    var regionJoinMixedMute: String { e("Muted and unmuted regions cannot be joined.",
+                                        "Stumme und klingende Regionen lassen sich nicht verbinden.") }
+    var regionJoinAudioOnlySame: String { e("Only seamless parts of the same recording can be joined.",
+                                            "Verbinden geht nur bei lückenlosen Teilen derselben Aufnahme.") }
+    var undoMoveRegion:      String { e("Move Region", "Region verschieben") }
+    var undoTrimRegion:      String { e("Trim Region", "Region kürzen") }
+    var linearMoveLeft:      String { e("Move left", "Nach links verschieben") }
+    var linearMoveRight:     String { e("Move right", "Nach rechts verschieben") }
+    var linearRegionEditTip: String { e("Drag to move (⌥ without grid), drag an edge to trim, drag a top corner to fade; click to select, ⌫ removes, ← → move",
+                                        "Ziehen verschiebt (⌥ ohne Raster), Ziehen an einer Kante kürzt, an einer oberen Ecke blendet ein/aus; Klick wählt aus, ⌫ entfernt, ← → verschieben") }
+    var undoFadeRegion:      String { e("Fade Region", "Region blenden") }
+    var undoGainRegion:      String { e("Region Gain", "Pegel der Region") }
+    var linearGainUp:        String { e("Gain +1 dB", "Pegel +1 dB") }
+    var linearGainDown:      String { e("Gain −1 dB", "Pegel −1 dB") }
+    var linearGainReset:     String { e("Gain 0 dB", "Pegel 0 dB") }
+    var linearFadeReset:     String { e("Remove Fades", "Blenden entfernen") }
+    func linearRegionA11yValue(_ fadeIn: String, _ fadeOut: String, _ gain: String) -> String {
+        e("Fade in \(fadeIn), fade out \(fadeOut), gain \(gain)", "Einblendung \(fadeIn), Ausblendung \(fadeOut), Pegel \(gain)")
+    }
+    var linearGainSilent:    String { e("silent", "stumm") }
+    var linearFadeInLonger:  String { e("Longer Fade In", "Einblendung länger") }
+    var linearFadeInShorter: String { e("Shorter Fade In", "Einblendung kürzer") }
+    var linearFadeOutLonger: String { e("Longer Fade Out", "Ausblendung länger") }
+    var linearFadeOutShorter: String { e("Shorter Fade Out", "Ausblendung kürzer") }
+    var linearEmptyTip:      String { e("Linear audio track: right-click to import an audio file. Plays while the song runs.",
+                                        "Lineare Audiospur: Rechtsklick, um eine Audiodatei zu importieren. Spielt, solange der Song läuft.") }
+    var linearArmTip:        String { e("Arm: records from the input while the song runs; cycle passes become selectable takes",
+                                        "Scharf: nimmt vom Eingang auf, solange der Song läuft; Cycle-Durchgänge werden wählbare Takes") }
+    var linearMonitorTip:    String { e("Monitor the input through this channel (before its effects), also while stopped",
+                                        "Eingang über diesen Kanal mithören (vor seinen Effekten), auch im Stillstand") }
+    var linearGateTip:       String { e("Noise gate: at the input (before monitoring and recording), before or after the fader",
+                                        "Rauschgate: am Eingang (vor Mithören und Aufnahme), vor oder nach dem Fader") }
+    func linearInputMono(_ n: Int) -> String { e("Input \(n)", "Eingang \(n)") }
+    func linearInputStereo(_ n: Int) -> String { e("Inputs \(n)+\(n + 1) (stereo)", "Eingänge \(n)+\(n + 1) (Stereo)") }
+    var undoLinearTake:      String { e("Recording", "Aufnahme") }
+    var linearRecordNoFolder: String { e("Recording: no folder for audio files", "Aufnahme: kein Ordner für Audiodateien") }
+    var linearRecordFileFailed: String { e("Recording: file could not be created", "Aufnahme: Datei ließ sich nicht anlegen") }
+    var linearRecordWriteFailed: String { e("Recording: writing to disk failed, take shortened", "Aufnahme: Schreiben auf die Platte gescheitert, Take gekürzt") }
+    var linearRecordInputMismatch: String { e("Recording: input not available or at a different sample rate than the output",
+                                              "Aufnahme: Eingang fehlt oder läuft mit anderer Abtastrate als der Ausgang") }
+    var linearRecordInputFailed: String { e("Recording: the audio input could not be started, track disarmed",
+                                            "Aufnahme: Audioeingang ließ sich nicht starten, Spur entschärft") }
+    var linearRecordNoWriter: String { e("Recording: passes too short or disk too slow, material missing",
+                                         "Aufnahme: Durchgänge zu kurz oder Platte zu langsam, Material fehlt") }
+    func linearRateMismatch(file: Double, device: Double) -> String {
+        e("Audio file at \(sampleRateLabel(file)), device at \(sampleRateLabel(device)): the file stays silent. Settings ▸ Audio ▸ Sample rate.",
+          "Audiodatei mit \(sampleRateLabel(file)), Gerät mit \(sampleRateLabel(device)): die Datei bleibt still. Einstellungen ▸ Audio ▸ Abtastrate.")
+    }
+    var linearRegionLimit: String { e("Linear track: region limit reached", "Lineare Spur: Höchstzahl an Regionen erreicht") }
+    var linearRecordTruncated: String { e("Recording: disk too slow, take shortened", "Aufnahme: Platte zu langsam, Take gekürzt") }
+    func linearRegionA11y(_ name: String, _ at: Double, _ seconds: Double) -> String {
+        e("Region \(name), at \(String(format: "%.1f", at)) s, length \(String(format: "%.1f", seconds)) s",
+          "Region \(name), ab \(String(format: "%.1f", at)) s, Länge \(String(format: "%.1f", seconds)) s")
+    }
+    func linearRegionTip(_ name: String, _ seconds: Double) -> String {
+        e("\(name) · \(String(format: "%.1f", seconds)) s · right-click to remove",
+          "\(name) · \(String(format: "%.1f", seconds)) s · Rechtsklick zum Entfernen")
+    }
     var loopBadge:           String { "LOOP" }
     var loopRecLabel:        String { "REC" }
-    var loopArmLabel:        String { "ARM" }
     var loopEndLabel:        String { e("END", "ENDE") }
+    func recordKeyAccessibility(_ p: RecordPhase) -> String {
+        switch p {
+        case .idle: return e("Record", "Aufnahme")
+        case .armed: return e("Record, armed", "Aufnahme, scharf")
+        case .recording: return e("Record, recording", "Aufnahme, nimmt auf")
+        case .finishing: return e("Record, finishing", "Aufnahme, wird abgeschlossen")
+        }
+    }
     var loopUndoLabel:       String { "UNDO" }
-    var loopRedoLabel:       String { "REDO" }
     var loopClearLabel:      String { "CLR" }
     var loopMonLabel:        String { "MON" }
     var loopGateLabel:       String { "GATE" }
@@ -106,8 +227,10 @@ struct Str {
                                         "Nimmt auf (Overdub). Klick (R): am Ende dieses Durchlaufs beenden") }
     var loopFinishingTip:    String { e("Stops at the end of this pass. Click (R): keep recording",
                                         "Endet am Ende dieses Durchlaufs. Klick (R): weiter aufnehmen") }
-    var loopUndoTip:         String { e("Undo the last pass (click again: redo)",
-                                        "Letzten Durchlauf rückgängig (erneut: wiederherstellen)") }
+    var loopA11yEmpty: String { e("empty", "leer") }
+    func loopA11yLength(_ l: String) -> String { e("recorded, \(l)", "aufgenommen, \(l)") }
+    var loopUndoTip:         String { e("Undo only the last pass of this loop (click again: redo). ⌘Z undoes the last step of the whole project.",
+                                        "Nur den letzten Durchlauf dieser Loop zurücknehmen (erneut: wiederherstellen). ⌘Z nimmt den letzten Schritt im ganzen Projekt zurück.") }
     var loopClearTip:        String { e("Erase the loop", "Loop löschen") }
     var loopTempoOutOfRange: String { e("Tempo too far from the recording (half to double speed) — loop is silent.",
                                         "Tempo zu weit weg von der Aufnahme (halbe bis doppelte Geschwindigkeit) — Loop schweigt.") }
@@ -119,12 +242,12 @@ struct Str {
     var loopFileLabel:       String { "FILE" }
     var loopFileTip:         String { e("Load an audio file into the loop or save the loop as WAV. You can also drop a file onto the loop track.",
                                         "Audiodatei in den Loop laden oder den Loop als WAV speichern. Eine Datei lässt sich auch auf die Loop-Spur ziehen.") }
-    var loopImportItem:      String { e("Load Audio File…", "Audiodatei laden …") }
+    var loopImportItem:      String { e("Import Audio File…", "Audiodatei importieren…") }
     var loopExportItem:      String { e("Save Loop as WAV…", "Loop als WAV sichern …") }
     var loopImportTip:       String { e("The loop takes the file's length in bars (up to 16) and plays it in the project tempo.",
                                         "Der Loop übernimmt die Länge der Datei in Takten (bis 16) und spielt sie im Projekttempo.") }
     var undoLoopTake:        String { e("Loop Recording", "Loop-Aufnahme") }
-    var undoLoopImport:      String { e("Load Audio File", "Audiodatei laden") }
+    var undoLoopImport:      String { e("Import Audio File", "Audiodatei importieren") }
     var loopExportFailed:    String { e("The WAV file could not be written.", "Die WAV-Datei konnte nicht geschrieben werden.") }
     func loopImportFailed(_ name: String) -> String { e("\(name) could not be loaded.", "\(name) ließ sich nicht laden.") }
     func loopImportReason(_ r: AudioLoopFileIO.ImportError) -> String {
@@ -135,7 +258,11 @@ struct Str {
         case .busy:       return e("The loop is recording or has changed meanwhile.", "Der Loop nimmt gerade auf oder hat sich inzwischen geändert.")
         }
     }
-    var loopBarsTip:         String { e("Loop length in bars", "Loop-Länge in Takten") }
+    var loopBarsTip: String { e("Loop length and phase", "Loop-Länge und Phase") }
+    var loopAnnounce: String { e("Preset beat length", "Schlaglänge vorgeben") }
+    var loopThrough: String { e("Continuous", "Durchlaufend") }
+    var loopReset: String { e("Restart on each downbeat", "An der Eins neu") }
+    var loopSpontaneous: String { e("Pedal determines length", "Pedal bestimmt Länge") }
     var loopBarsLockedTip:   String { e("Loop length — erase the loop to change it",
                                         "Loop-Länge — zum Ändern erst den Loop löschen") }
     var loopMonitorTip:      String { e("Monitor the input through this channel",
@@ -298,9 +425,7 @@ struct Str {
     }
     var loopRateMismatch:    String { e("Input and output run at different sample rates — set both devices to the same rate (Audio MIDI Setup).",
                                         "Ein- und Ausgang laufen mit verschiedenen Abtastraten — beide Geräte auf dieselbe Rate stellen (Audio-MIDI-Setup).") }
-    var loopRecordMenuItem:  String { e("Audio Loop: Record / Stop", "Audio-Loop: Aufnahme / Ende") }
     var recordMenuItem:      String { e("Record / Stop (MIDI or Audio Loop track)", "Aufnahme / Ende (MIDI- oder Audio-Loop-Spur)") }
-    func trackDuplName(_ name: String) -> String { name + " 2" }
 
     func muteMenuItem(_ n: Int, isMuted: Bool) -> String {
         isMuted ? e("Unmute Track \(n)", "Spur \(n) einschalten")
@@ -325,11 +450,6 @@ struct Str {
                                         "MIDI Learn aktiv — nächste eingehende Note oder CC einem Parameter zuweisen · klicken zum Deaktivieren") }
     var learnInactiveTooltip: String { e("MIDI Learn — assign parameters via incoming MIDI messages",
                                          "MIDI Learn — Parameter per eingehender MIDI-Nachricht belegen") }
-    var stepSizeSmall:       String { e("Small (38 px) — more steps visible",
-                                        "Klein (38 px) — mehr Steps sichtbar") }
-    var stepSizeMedium:      String { e("Medium (46 px)", "Mittel (46 px)") }
-    var stepSizeLarge:       String { e("Large (54 px) — easier to click",
-                                        "Groß (54 px) — einfacher zu klicken") }
     var settingsTooltip:     String { e("Settings — MIDI output, step size and more",
                                         "Einstellungen — MIDI-Ausgang, Step-Größe und weitere Optionen") }
     func patternQueuedTip(_ letter: String) -> String {
@@ -356,17 +476,16 @@ struct Str {
 
     // MARK: - Track Header
 
-    var mutedTooltip:        String { e("Track muted (click to unmute)",    "Track stumm (klicken zum Einschalten)") }
-    var muteTooltip:         String { e("Mute this track",                   "Track stummschalten") }
+    var mutedTooltip:        String { e("Track muted (click to unmute)",    "Spur stumm (klicken zum Einschalten)") }
+    var muteTooltip:         String { e("Mute this track",                   "Spur stummschalten") }
     var soloActiveTooltip:   String { e("Solo active (all others muted)",    "Solo aktiv (alle anderen stumm)") }
     var soloTooltip:         String { e("Solo — mute all other tracks",      "Nur diesen Track Solo spielen") }
-    var deleteTooltip:       String { e("Delete track",                      "Track löschen") }
+    var deleteTooltip:       String { e("Delete track",                      "Spur löschen") }
     var feelTooltip:         String { e("Set timing offset (feel)",          "Timing-Versatz (Feel) einstellen") }
     var scaleTooltip:        String { e("Set key and mode",                  "Tonart und Modus einstellen") }
     var randomizeTooltip:    String { e("Randomize steps (single notes, chords or mixed, as chosen with ▾)",
                                         "Steps zufällig belegen (Einzeltöne, Akkorde oder gemischt, wie mit ▾ gewählt)") }
     var clearTooltip:        String { e("Clear all steps in this track",     "Alle Steps dieses Tracks löschen") }
-    var midiChannelTooltip:  String { e("MIDI channel · 10 ◆ = GM Drums",   "MIDI-Kanal · 10 ◆ = GM Drums") }
 
     var forwardDirTip:       String { e("Forward: Step 1 → N",               "Vorwärts: Step 1 → N") }
     var reverseDirTip:       String { e("Reverse: Step N → 1",               "Rückwärts: Step N → 1") }
@@ -374,8 +493,8 @@ struct Str {
     var randomDirTip:        String { e("Random: steps in random order",     "Zufällig: Steps in zufälliger Reihenfolge") }
 
     // Context menu
-    var insertTrackBelow:    String { e("Insert Track Below",  "Track darunter einfügen") }
-    var duplicateTrack:      String { e("Duplicate Track",     "Track duplizieren") }
+    var insertTrackBelow:    String { e("Insert Track Below",  "Spur darunter einfügen") }
+    var duplicateTrack:      String { e("Duplicate Track",     "Spur duplizieren") }
     var moveTrackUp:         String { e("Move Up",             "Nach oben") }
     var moveTrackDown:       String { e("Move Down",           "Nach unten") }
     var collapseTrack:       String { e("Collapse Track",      "Spur einklappen") }
@@ -384,12 +503,21 @@ struct Str {
     var collapseTrackTip:    String { e("Collapse or expand this track (keeps playing)",
                                         "Spur ein- oder aufklappen (spielt weiter)") }
     var dragTrackTip:        String { e("Drag to move the track", "Ziehen verschiebt die Spur") }
-    var deleteTrack:         String { e("Delete Track",        "Track löschen") }
+    var deleteTrack:         String { e("Delete Track",        "Spur löschen") }
 
     // Feel popover
     var feelHeader:          String { "FEEL" }
     var feelReset:           String { e("RESET", "RESET") }
     var humanizeHeader:      String { "HUMANIZE" }
+    var diceHeader:          String { e("DICE", "WÜRFEL") }
+    var diceLive:            String { e("LIVE", "LEBENDIG") }
+    var diceFixed:           String { e("FIXED", "FEST") }
+    var undoDice:            String { e("Dice", "Würfelart") }
+    var diceFixedShort:      String { e("FIX", "FEST") }
+    var diceLiveShort:       String { e("LIVE", "LEB.") }
+    var diceReroll:          String { e("REROLL", "NEU WÜRFELN") }
+    var diceHelp:            String { e("Live: random direction, probability and humanize change on every play. Fixed: the same place always plays the same, also after a jump and in the export.",
+                                        "Lebendig: Zufallsrichtung, Wahrscheinlichkeit und Humanize ändern sich bei jedem Abspielen. Fest: dieselbe Stelle klingt immer gleich, auch nach einem Sprung und im Export.") }
     var humanizeHelp:        String { e("Random deviation per note: timing (± ms) and velocity.",
                                         "Zufällige Abweichung je Anschlag: Timing (± ms) und Anschlagstärke.") }
     var nudgeHelp:           String { e("Moves this step earlier or later, in percent of its length (earliest 50 ms before the step).",
@@ -435,12 +563,6 @@ struct Str {
     var ccRandomizeLabel:    String { e("RND",  "RND") }
     var ccResetLabel:        String { e("CENTER", "MITTE") }
     var ccResetTooltip:      String { e("Set all steps to the center value 64", "Alle Steps auf den Mittelwert 64 setzen") }
-    var ccShowCurveTooltip:  String { e("Show curve",                  "Kurve anzeigen") }
-    var ccHideCurveTooltip:  String { e("Hide curve",                  "Kurve ausblenden") }
-    var ccDrawModeTooltip:   String { e("Draw mode",                   "Zeichenmodus") }
-    var ccDrawModeOnTooltip: String { e("Draw mode ON — drag to draw", "Zeichenmodus AN — ziehen zum Zeichnen") }
-    var ccMuteTooltip:       String { e("Mute this CC",                "Diese CC-Reihe stummschalten") }
-    var ccMutedTooltip:      String { e("CC muted — tap to unmute",    "CC stumm — antippen zum Einschalten") }
 
     // MARK: - Undo action names
 
@@ -450,21 +572,14 @@ struct Str {
     var undoLearnNote:       String { e("Learn Note",  "Note lernen") }
     var undoStep:            String { e("Step",       "Step") }
     var undoStepEdit:        String { e("Edit Step",  "Step ändern") }
-    var undoStepRatio:       String { e("Step Ratio", "Step Ratio") }
-    var undoStepCount:       String { e("Step Count", "Step-Anzahl") }
     var undoRename:          String { e("Rename Track",    "Spur umbenennen") }
-    var undoMoveStep:        String { e("Move Step",       "Step verschieben") }
-    var undoPitchDrag:       String { e("Pitch",           "Tonhöhe") }
-    var undoCCDraw:          String { e("Draw CC",         "CC zeichnen") }
-    var undoResetCC:         String { e("Reset CC",        "CC zurücksetzen") }
     var undoAddTrack:        String { e("Add Track",       "Spur hinzufügen") }
-    var undoDeleteTrack:     String { e("Delete Track",    "Spur löschen") }
+    var undoDeleteTrack: String { deleteTrack }
     var undoInsertTrack:     String { e("Insert Track",    "Spur einfügen") }
     var undoLoopPass:        String { e("Loop Pass", "Loop-Durchlauf") }
     var undoLoopClear:       String { e("Erase Loop", "Loop löschen") }
     var loopDeleteRecording: String { e("Delete Recording", "Aufnahme löschen") }
-    var undoDuplicateTrack:  String { e("Duplicate Track", "Spur duplizieren") }
-    var undoChangeTrackColor: String { e("Change Track Color", "Spurfarbe ändern") }
+    var undoDuplicateTrack: String { duplicateTrack }
     var trackColorMenu:       String { e("Track Color",        "Spurfarbe") }
 
     // CC-Lane Slice 1 (v1.8.0)
@@ -472,8 +587,8 @@ struct Str {
     var undoCCLaneDraw:      String { e("Draw CC Lane",  "CC-Lane zeichnen") }
     var undoCCLaneRandomize: String { e("Randomize CC",  "CC randomisieren") }
     var undoCCLaneReset:     String { e("Reset CC Lane", "CC-Lane zurücksetzen") }
-    var addStepTrack:        String { e("Add Step Track", "Step-Track hinzufügen") }
-    var addCCTrack:          String { e("Add CC Track",   "CC-Track hinzufügen") }
+    var addStepTrack:        String { e("Add Step Track", "Step-Spur hinzufügen") }
+    var addCCTrack:          String { e("Add CC Track",   "CC-Spur hinzufügen") }
     // MIDI-Spur mit Regionen und Piano Roll (v1.20.93)
     var addMIDITrack:        String { e("Add MIDI Track", "MIDI-Spur hinzufügen") }
     var midiRecordHelp:      String { e("Record: while playing, notes from the MIDI keyboard go into this track (overdub in the loop). Click again to finish the take.",
@@ -488,7 +603,6 @@ struct Str {
     var undoMIDIRecording:   String { e("MIDI Recording", "MIDI-Aufnahme") }
     var undoRegionEdit:      String { e("Edit Region", "Region bearbeiten") }
     var undoNotesEdit:       String { e("Edit Notes", "Noten bearbeiten") }
-    var undoMIDILength:      String { e("MIDI Track Length", "Länge der MIDI-Spur") }
     var midiNewRegion:       String { e("New Region", "Neue Region") }
     var midiOpenPianoRoll:   String { e("Open in Piano Roll", "In Piano Roll öffnen") }
     var midiDuplicateRegion: String { e("Duplicate Region", "Region duplizieren") }
@@ -500,6 +614,10 @@ struct Str {
     func patternPasteFailed(_ why: String) -> String { e("Pattern not pasted: \(why)", "Pattern nicht eingefügt: \(why)") }
     var undoWhileEditing:    String { e("Undo waits: finish the edit in the MIDI track first", "Rückgängig wartet: erst die Bearbeitung der MIDI-Spur beenden") }
     var undoWhileRecordingSettles: String { e("Undo waits: the MIDI recording is still being completed, try again in a moment", "Rückgängig wartet: die MIDI-Aufnahme wird noch abgeschlossen, gleich noch einmal versuchen") }
+    var replaceWhileRecordingSettles: String {
+        e("The MIDI recording is still being completed. Try again in a moment.",
+          "Die MIDI-Aufnahme wird noch abgeschlossen. Gleich noch einmal versuchen.")
+    }
     var midiTrackRecording:  String { e("This MIDI track is recording — edit it after the take", "Diese MIDI-Spur nimmt gerade auf – nach der Aufnahme bearbeiten") }
     var midiRecordIncomplete: String { e("MIDI recording incomplete: some notes could not be placed in time and were lost", "MIDI-Aufnahme unvollständig: einige Noten ließen sich zeitlich nicht einordnen und gingen verloren") }
     var midiRecordBeforeStart: String { e("Notes played before playback became audible were not recorded", "Noten vor dem hörbaren Beginn wurden nicht aufgenommen") }
@@ -518,17 +636,23 @@ struct Str {
     var pianoRollNoRegion:   String { e("The region no longer exists.", "Die Region gibt es nicht mehr.") }
     var padLengthHelp:       String { e("Long step: beats and bars of the pattern's time signature. Every step sounds legato with RND.",
                                         "Langer Step: Schläge und Takte der Taktart des Patterns. RND lässt jeden Step legato klingen.") }
-    var ratioLongHeader:     String { e("LONG STEPS", "LANGE STEPS") }
     var stepWidthAuto:       String { e("Auto", "Auto") }
     var holdLabel:           String { e("HOLD", "HALTEN") }
     var padWidthHeader:      String { e("STEP WIDTH", "STEP-BREITE") }
     // Song (v1.14.0)
-    var songHeader:          String { "SONG" }
     var songLoopLabel:       String { "LOOP" }
     var songEndLabel:        String { e("END", "ENDE") }
     var songPatternHeader:   String { "PATTERN" }
     var songBarsHeader:      String { e("BARS", "TAKTE") }
     func songBars(_ n: Int) -> String { barsShort(n) }
+    /// Zugängliche Beschriftung eines Abschnitts, unabhängig vom Zoom (Codex 103-4).
+    func sectionAccessibility(_ number: Int, pattern: String, bars: Int, bpm: Double?, meter: String?) -> String {
+        var parts = [e("Section \(number)", "Abschnitt \(number)"), e("pattern \(pattern)", "Pattern \(pattern)"),
+                     e("\(bars) bars", "\(bars) Takte")]
+        if let bpm { parts.append(songTempoShort(bpm)) }
+        if let meter { parts.append(meter) }
+        return parts.joined(separator: ", ")
+    }
     /// Kurze Taktangabe (Song, Loop-Länge, Pad-Länge).
     func barsShort(_ n: Int) -> String { de ? "\(n) T" : (n == 1 ? "1 bar" : "\(n) bars") }
     /// Anzeige einer Pad-Steplänge in Takten und Schlägen der Taktart (v1.18.12), sonst
@@ -550,8 +674,6 @@ struct Str {
     var tempoFieldHelp:    String { e("Tempo — drag up/down (⇧: fine), double-click to type",
                                       "Tempo — nach oben/unten ziehen (⇧: fein), Doppelklick zum Eintippen") }
     var positionPatternLegend: String { e("PATTERN", "PATTERN") }
-    var positionPatternHelp:   String { e("Playing pattern · ▸ next pattern · bars until the change (none: at the end of track 1)",
-                                          "Laufendes Pattern · ▸ nächstes Pattern · Takte bis zum Wechsel (ohne Zahl: am Ende von Spur 1)") }
     var positionBarsLegend: String { e("BAR BEAT DIV TICK", "TAKT SCHLAG TEIL TICK") }
     var positionTimeLegend: String { e("H MIN SEC MS", "STD MIN SEK MS") }
     func meterBeatUnit(_ m: TimeSignature) -> String {
@@ -585,8 +707,6 @@ struct Str {
     // Taktart (v1.18.12)
     var timeSignatureHelp:   String { e("Time signature of this pattern — bars of the song, audio loops, pad lengths, the grid and the plug-in transport follow it",
                                         "Taktart dieses Patterns — Takte im Song, Audio-Loops, Pad-Längen, Raster und der Takt für Plug-ins folgen ihr") }
-    var timeSignatureLocked: String { e("Stop playback to change the time signature",
-                                        "Zum Ändern der Taktart die Wiedergabe anhalten") }
     /// Länge einer Lane als Text: „Gruppe 3+4", ganze Takte „2 T", sonst Notenwert „1/16"
     /// (v1.18.31).
     func laneLength(_ lane: LaneData, meter: TimeSignature) -> String {
@@ -674,12 +794,6 @@ struct Str {
     var patternSwitchHelp:   String { e("Click: when a chosen pattern takes over without song mode",
                                         "Klick: wann ein gewähltes Pattern ohne Song-Modus übernimmt") }
     var undoTimeSignature:   String { e("Time Signature", "Taktart") }
-    var songEmptyHint:       String { e("No scenes yet — + adds one. A scene plays a pattern for a number of bars.",
-                                        "Noch keine Szenen — + fügt eine hinzu. Eine Szene spielt ein Pattern für eine Anzahl Takte.") }
-    var songEnableTip:       String { e("Song mode: Play runs the scenes in order; patterns change exactly on the bar line",
-                                        "Song-Modus: Play spielt die Szenen der Reihe nach; Patterns wechseln genau auf dem Taktstrich") }
-    var songDisableTip:      String { e("Song mode is on — click to play single patterns again",
-                                        "Song-Modus ist an — klicken, um wieder einzelne Patterns zu spielen") }
     var songLoopTip:         String { e("At the end the song starts again — click: stop at the end",
                                         "Am Ende beginnt der Song von vorn — klicken: am Ende anhalten") }
     var songEndTip:          String { e("At the end the song stops — click: loop",
@@ -688,12 +802,414 @@ struct Str {
     var songSceneTip:        String { e("Click: choose pattern and length · right-click: menu",
                                         "Klick: Pattern und Länge wählen · Rechtsklick: Menü") }
     var songDeleteScene:     String { e("Delete Scene", "Szene löschen") }
+    // Tempo je Abschnitt (v1.20.315)
+    var songTempoHeader:     String { "TEMPO" }
+    var songTempoAsBefore:   String { e("As before", "Wie vorher") }
+    var songTempoAsBeforeTip: String { e("No own tempo: this section keeps the tempo of the one before (the first one the project tempo)",
+                                         "Kein eigenes Tempo: der Abschnitt behält das Tempo des vorigen (der erste das Projekttempo)") }
+    var songTempoFieldTip:   String { e("Own tempo from this section on — type a value (20–300) and press Return",
+                                        "Eigenes Tempo ab diesem Abschnitt — Wert eingeben (20–300) und Return drücken") }
+    var songTempoUp:         String { e("Tempo up", "Tempo höher") }
+    var songTempoDown:       String { e("Tempo down", "Tempo tiefer") }
+    var songTempoExternal:   String { e("With external clock the device sets the tempo.",
+                                        "Bei externer Clock gibt das Gerät das Tempo vor.") }
+    // Taktart je Abschnitt (v1.20.337, Lineare Basis L2b)
+    var songMeterHeader:     String { e("TIME SIGNATURE", "TAKTART") }
+    var songMeterAsPattern:  String { e("As pattern", "Wie Pattern") }
+    var songMeterAsPatternTip: String { e("No own time signature: the section counts in the time signature of its pattern",
+                                          "Keine eigene Taktart: der Abschnitt zählt in der Taktart seines Patterns") }
+    var songMeterTip:        String { e("Own time signature of this section. The tracks keep their own grid and run against it as a polyrhythm",
+                                        "Eigene Taktart dieses Abschnitts. Die Spuren behalten ihr Raster und laufen als Polyrhythmus dagegen") }
+    var loopOwnMeter:        String { e("Loop recording needs a song whose sections all count in the time signature of the pattern.",
+                                        "Loop-Aufnahme braucht einen Song, dessen Abschnitte alle in der Taktart des Patterns zählen.") }
+    var loopDisarmedPlayTarget: String { e("Loop recording disarmed: Play now plays something else.",
+                                          "Loop-Aufnahme entschärft: Play spielt jetzt etwas anderes.") }
+    var focusNotTaken: String { e("The play mode could not change just now — click again.",
+                                  "Der Wiedergabemodus ließ sich gerade nicht wechseln – bitte noch einmal klicken.") }
+    var loopBusyMeter:       String { e("A loop recording is running: the song would change its bar length.",
+                                        "Eine Loop-Aufnahme läuft: der Song würde ihre Taktlänge ändern.") }
+    var loopMeterChanged:    String { e("Loop recording switched off: time signature changed.",
+                                        "Loop-Aufnahme abgeschaltet: Taktart geändert.") }
+    var songTimeStopped:     String { e("Songs with sections in their own time signature change their timing while stopped.",
+                                        "Songs mit eigener Abschnittstaktart ändern ihre Zeit im Stillstand.") }
+    /// Lineare Basis L3a: Songs mit Regionen über einen Teil eines Abschnitts.
+    var songWindowsStopped:  String { e("Songs with regions inside a section change while stopped.",
+                                        "Songs mit Regionen innerhalb eines Abschnitts ändern sich im Stillstand.") }
+    var arrangementStopped:  String { e("Change the arrangement while stopped.", "Arrangement im Stillstand ändern.") }
+    var arrangementInvalid:  String { e("This change does not fit the arrangement.", "Diese Änderung passt nicht ins Arrangement.") }
+    var arrangementStale:    String { e("The arrangement changed in the meantime.", "Das Arrangement hat sich inzwischen geändert.") }
+    var arrangementNoSlots:  String { e("Too many tracks for one pass: the change needs more playback slots.",
+                                        "Zu viele Spuren auf einmal: die Änderung braucht mehr Wiedergabeplätze.") }
+    // Zeitachse (Z2a-5a)
+    var timelineMarkers: String { e("Markers", "Marker") }
+    var timelineTempo: String { e("Tempo", "Tempo") }
+    var timelineMeter: String { e("Time signature", "Taktart") }
+    var timelinePatterns: String { e("Patterns", "Patterns") }
+    var timelineAddMarker: String { e("Add a marker at the start position", "Marker am Startpunkt setzen") }
+    var timelineAddTempo: String { e("Add a tempo change at the start position", "Tempowechsel am Startpunkt setzen") }
+    var timelineAddMeter: String { e("Add a time signature change at the start position", "Taktartwechsel am Startpunkt setzen") }
+    var timelineAddClip: String { e("Place the shown pattern at the start position", "Gezeigtes Pattern am Startpunkt einsetzen") }
+    var timelineLoopWhole: String { e("Repeat the whole piece", "Ganzes Stück wiederholen") }
+    var timelineEmptyHint: String {
+        e("Drop audio or MIDI files here, or add a track with +. Right-click the Patterns row to place a pattern.",
+          "Audio- oder MIDI-Dateien hierher ziehen oder mit + eine Spur anlegen. Rechtsklick in die Pattern-Zeile setzt ein Pattern ein.")
+    }
+    var timelineInspectorHint: String { e("Select a clip, marker, tempo or time signature (↑ ↓).",
+                                          "Clip, Marker, Tempo oder Taktart wählen (↑ ↓).") }
+    var timelineClipTip: String {
+        e("Drag to move, ⌥-drag to copy, drag the right edge to change the length. Double-click opens the pattern.",
+          "Ziehen verschiebt, mit ⌥ kopiert, die rechte Kante ändert die Länge. Doppelklick öffnet das Pattern.")
+    }
+    func timelineMarkerName(_ n: Int) -> String { e("Marker \(n)", "Marker \(n)") }
+    func timelineMarkerA11y(_ name: String, _ bar: Int) -> String { e("Marker \(name), bar \(bar)", "Marker \(name), Takt \(bar)") }
+    func timelineTempoA11y(_ bpm: String, _ bar: Int) -> String { e("Tempo \(bpm) BPM from bar \(bar)", "Tempo \(bpm) BPM ab Takt \(bar)") }
+    func timelineMeterA11y(_ m: String, _ bar: Int) -> String { e("Time signature \(m) from bar \(bar)", "Taktart \(m) ab Takt \(bar)") }
+    func timelineClipA11y(_ p: String, _ bar: Int, _ bars: Int) -> String {
+        e("Pattern \(p), bar \(bar), \(bars) bars", "Pattern \(p), Takt \(bar), \(bars) Takte")
+    }
+    var arrangementAliasTip: String {
+        e("Alias of the pattern clip: click selects it, double-click opens the pattern. Move and copy in the pattern track.",
+          "Alias des Pattern-Clips: Klick wählt ihn, Doppelklick öffnet das Pattern. Verschieben und Kopieren in der Pattern-Spur.")
+    }
+    func arrangementAliasA11y(_ track: String, _ p: String, _ bar: Int, _ bars: Int) -> String {
+        e("\(track): alias of pattern \(p), bar \(bar), \(bars) bars", "\(track): Alias von Pattern \(p), Takt \(bar), \(bars) Takte")
+    }
+    var arrangementOpenPattern: String { e("Open pattern", "Pattern öffnen") }
+    func arrangementStepRowA11y(_ name: String) -> String { e("Step track \(name)", "Step-Spur \(name)") }
+    var arrangementShowStepRows: String { e("Show step tracks", "Step-Spuren zeigen") }
+    var arrangementHideStepRows: String { e("Hide step tracks", "Step-Spuren ausblenden") }
+    var timelineStart: String { e("Start", "Start") }
+    var timelineLength: String { e("Length", "Länge") }
+    var timelinePattern: String { e("Pattern", "Pattern") }
+    var timelinePhase: String { e("Phase", "Phase") }
+    var timelinePhaseLikePiece: String { e("Like the piece", "Wie Stück") }
+    var timelineDuplicate: String { e("Duplicate", "Duplizieren") }
+    var timelineDelete: String { e("Delete", "Löschen") }
+    var timelineOpenPattern: String { e("Open pattern", "Pattern öffnen") }
+    var timelineName: String { e("Name", "Name") }
+    var timelineBar: String { e("Bar", "Takt") }
+    var timelineNumerator: String { e("Beats", "Schläge") }
+    var timelineDenominator: String { e("Note value", "Notenwert") }
+    var linearMIDIBeyondEnd: String { e("No room for a MIDI region this late in the piece",
+                                        "So spät im Stück ist kein Platz für eine MIDI-Region") }
+    var timelineGrouping: String { e("Grouping", "Gruppierung") }
+    var timelinePosition: String { e("Position", "Position") }
+    func timelineRulerValue(_ bar: Int, _ start: Int, _ cycle: (Int, Int, Bool)?) -> String {
+        let pos = e("Position bar \(bar), plays from bar \(start)", "Position Takt \(bar), spielt ab Takt \(start)")
+        guard let (a, b, on) = cycle else { return pos + e(", no cycle", ", kein Cycle") }
+        return pos + (on ? e(", cycle bars \(a) to \(b)", ", Cycle Takt \(a) bis \(b)")
+                         : e(", cycle off (bars \(a) to \(b))", ", Cycle aus (Takt \(a) bis \(b))"))
+    }
+
+    func arrangementConversionLosses(rows: Int, bindings: Int) -> String {
+        e("Converted to the arrangement. Track variations in \(rows) section(s) and \(bindings) stored link(s) were dropped.",
+          "Ins Arrangement umgewandelt. Spurabweichungen in \(rows) Abschnitt(en) und \(bindings) gespeicherte Bindung(en) entfallen.")
+    }
+    var arrangementLinearOnly: String { e("In the arrangement this comes later, with the pattern part.",
+                                          "Im Arrangement kommt das später, mit dem Pattern-Teil.") }
+    var songMeterStopped:    String { e("Change the time signature while stopped.", "Taktart im Stillstand ändern.") }
+    /// Kurzform im Abschnitt: ganze Zahl ohne Nachkommastellen.
+    func songTempoShort(_ bpm: Double) -> String {
+        bpm == bpm.rounded() ? String(format: "%.0f BPM", bpm) : String(format: "%.2f BPM", bpm)
+    }
+    func sectionTempoBadge(_ bpm: Double) -> String { e("Section ", "Abschnitt ") + songTempoShort(bpm) }
+    var sectionTempoBadgeTip: String { e("Tempo of the section playing now; the field on the left is the project tempo",
+                                         "Tempo des gerade spielenden Abschnitts; das Feld links ist das Projekttempo") }
     var songDuplicateScene:  String { e("Duplicate Scene", "Szene duplizieren") }
     var songMoveLeft:        String { e("Move Left", "Nach links") }
     var songMoveRight:       String { e("Move Right", "Nach rechts") }
     var undoSong:            String { e("Edit Song", "Song bearbeiten") }
-    var patternSongLockedTip: String { e("Song is playing — the scenes choose the pattern",
-                                         "Song läuft — die Szenen bestimmen das Pattern") }
+    // Arrangement (v1.20.163)
+    var splitDividerLabel: String { e("Divider between arrangement and pattern", "Trenner zwischen Arrangement und Pattern") }
+    func splitDividerValue(_ percent: Int) -> String { e("Pattern \(percent) %", "Pattern \(percent) %") }
+    var arrangementSections: String { e("SECTIONS", "ABSCHNITTE") }
+    // Automation (v1.20.240)
+    var automationSection: String { e("AUTOMATION", "AUTOMATION") }
+    var automationOtherChannels: String { e("BUSES & OTHER CHANNELS", "BUSSE & WEITERE KANÄLE") }
+    var automationShowTip: String { e("Show or hide this track's automation", "Automation dieser Spur zeigen oder ausblenden") }
+    var automationAddTip: String { e("Add an envelope for a channel", "Hüllkurve für einen Kanal anlegen") }
+    var automationVolume: String { e("Volume", "Lautstärke") }
+    var automationPan: String { e("Pan", "Panorama") }
+    func automationTargetName(_ t: AutomationTarget) -> String {
+        if case .parameter(let p) = t { return p.name }
+        if let n = t.ccNumber { return automationCCName(n) }
+        return t == .pan ? automationPan : automationVolume
+    }
+    /// MIDI-Controller mit gebräuchlichem Namen (B3, v1.20.385).
+    func automationCCName(_ n: UInt8) -> String {
+        let names: [UInt8: (String, String)] = [1: ("Mod Wheel", "Modulationsrad"), 2: ("Breath", "Blaswandler"),
+                                                4: ("Foot", "Fußregler"), 5: ("Portamento Time", "Portamento-Zeit"),
+                                                7: ("Volume", "Lautstärke"), 8: ("Balance", "Balance"),
+                                                10: ("Pan", "Panorama"), 11: ("Expression", "Expression"),
+                                                71: ("Resonance", "Resonanz"), 72: ("Release", "Release"),
+                                                73: ("Attack", "Attack"), 74: ("Cutoff", "Cutoff")]
+        guard let nm = names[n] else { return "CC \(n)" }
+        return "CC \(n) · " + e(nm.0, nm.1)
+    }
+    var automationAddCC: String { e("MIDI CC…", "MIDI-CC …") }
+    func ccAutomationState(_ st: InstrumentRack.CCAutomationState) -> String? {
+        switch st {
+        case .active: return nil
+        case .noInstrument: return e("no instrument", "kein Instrument")
+        case .bypassed: return e("instrument bypassed", "Instrument umgangen")
+        case .frozen: return e("frozen", "eingefroren")
+        case .conflict: return e("pattern CC track wins", "Pattern-CC-Spur hat Vorrang")
+        case .limit: return e("too many CC curves", "zu viele CC-Kurven")
+        }
+    }
+    func ccAutomationOverLimit(_ n: Int) -> String {
+        e("\(n) MIDI CC curve(s) over the limit of \(CCAutomationSnapshot.maxEntries) stay silent (later channels first).",
+          "\(n) MIDI-CC-Kurve(n) über der Grenze von \(CCAutomationSnapshot.maxEntries) bleiben stumm (spätere Kanäle zuerst).")
+    }
+    var ccAutomationExportMissing: String {
+        e("MIDI CC curves are not exported yet: ", "MIDI-CC-Kurven werden noch nicht exportiert: ")
+    }
+    var ccAutomationPatternWins: String {
+        e("A CC track in a pattern sends this controller to the same instrument. It takes priority, so this curve stays silent.",
+          "Eine CC-Spur in einem Pattern sendet diesen Regler an dasselbe Instrument. Sie hat Vorrang, diese Kurve bleibt stumm.")
+    }
+    /// VoiceOver: Punkte einer MIDI-CC-Kurve mit Lage (Takt/Schlag nicht bekannt: Pulse), Wert oder Ende (Codex 107-3).
+    func ccAutomationSummary(_ pts: [(Double, Double?)]) -> String {
+        guard !pts.isEmpty else { return e("empty", "leer") }
+        let shown = pts.prefix(8).map { p in
+            "\(Int(p.0)): " + (p.1.map { String(Int($0)) } ?? e("end", "Ende"))
+        }
+        return automationPoints(pts.count) + " — " + shown.joined(separator: ", ") + (pts.count > 8 ? " …" : "")
+    }
+    var automationEndHere: String { e("Automation Ends Here", "Automation endet hier") }
+    var automationEndHereTip: String { e("From this point the curve sends nothing until the next point",
+                                         "Ab diesem Punkt sendet die Kurve nichts bis zum nächsten Punkt") }
+    var paramCCWins: String {
+        e("A CC track or mapping owns this parameter, even when muted or in an unused pattern. Read is inactive.",
+          "Eine CC-Spur oder Zuweisung belegt diesen Regler, auch stumm oder in einem unbenutzten Pattern. Read bleibt wirkungslos.")
+    }
+    var paramExportMissing: String { e("Plug-in curves omitted on channels — ", "Plug-in-Kurven ausgelassen auf Kanälen — ") }
+    var paramUnavailable: String { e("No verified, separately restorable parameter", "Kein geprüft einzeln wiederherstellbarer Regler") }
+    var paramLimit: String { e("Limit reached (32 lanes per channel)", "Grenze erreicht (32 Kurven pro Kanal)") }
+    var paramSteps: String { e("Pulse steps", "Pulsstufen") }
+    var paramProtected: String {
+        e("Read uses the sound saved before automation. Turn Read off before editing the plug-in.",
+          "Read sichert den Klang vor der Automation. Vor Änderungen im Plug-in Read ausschalten.")
+    }
+    var automationAddParameter: String { e("Plug-in Parameter…", "Plug-in-Regler …") }
+    func automationParameterState(_ st: InstrumentRack.ParamAutomationState) -> String? {
+        switch st {
+        case .active: return nil
+        case .offGrid: return e("move points to whole pulses", "Punkte auf ganze Pulse setzen")
+        case .unresolved: return e("missing or unsupported", "fehlt oder ungeprüft")
+        case .frozen: return e("frozen", "eingefroren")
+        case .conflict: return e("CC or another envelope controls it", "CC oder andere Kurve steuert ihn")
+        case .limit: return e("too many on this plug-in", "zu viele an diesem Plug-in")
+        case .bypassed: return e("plug-in bypassed", "Plug-in überbrückt")
+        case .pending: return e("connecting…", "wird verbunden …")
+        }
+    }
+    var automationParameterStateTip: String {
+        e("This envelope has no effect right now.", "Diese Hüllkurve wirkt gerade nicht.")
+    }
+    func freezeBlockedByAutomation(_ ch: String) -> String {
+        e("\(ch): a plug-in parameter envelope is active — turn it off to freeze.",
+          "\(ch): Eine Hüllkurve auf einem Plug-in-Regler ist aktiv — zum Einfrieren ausschalten.")
+    }
+    /// Hüllkurve eines Sends (v1.20.247), mit dem Namen des Busses.
+    func automationSendName(_ bus: String) -> String { e("Send \(bus)", "Send \(bus)") }
+    var automationOff: String { e("Off", "Aus") }
+    var automationModeTip: String {
+        e("Automation mode (like Logic). Read plays the envelope; Touch writes while you hold the fader; Latch keeps writing after release; Write overwrites from Play until Stop. Off: the fader applies.",
+          "Automationsmodus (wie Logic). Read spielt die Hüllkurve; Touch schreibt, solange du den Fader hältst; Latch schreibt nach dem Loslassen weiter; Write überschreibt von Play bis Stopp. Aus: Es gilt der Fader.")
+    }
+    var recordOnlyPlayingPattern: String {
+        e("Recording works only in the pattern that is playing", "Aufnahme nur im Pattern, das gerade spielt")
+    }
+    var songHasNoSection: String {
+        e("No pattern in the arrangement yet — the pattern loops. Right-click the Patterns row to place one.",
+          "Noch kein Pattern im Arrangement – das Pattern spielt in Schleife. Rechtsklick in die Pattern-Zeile setzt eines ein.")
+    }
+    var playModeSong: String { e("SONG", "SONG") }
+    func playModePattern(_ name: String) -> String { e("PATTERN \(name)", "PATTERN \(name)") }
+    var playModeTip: String {
+        e("What Play plays: the song when the arrangement has focus, the shown pattern in a loop when the pattern has focus",
+          "Was Play spielt: den Song, wenn das Arrangement den Fokus hat, das gezeigte Pattern in Schleife, wenn das Pattern den Fokus hat")
+    }
+    var automationNeedsSong: String {
+        e("Automation plays only with the arrangement in focus — click into the timeline",
+          "Automation spielt nur, wenn das Arrangement den Fokus hat – in den Zeitstrahl klicken")
+    }
+    var automationRemove: String { e("Remove Envelope", "Hüllkurve entfernen") }
+    var automationLinear: String { e("Linear", "Linear") }
+    var automationHold: String { e("Hold", "Halten") }
+    var automationDeletePoint: String { e("Delete Point", "Punkt löschen") }
+    var automationClear: String { e("Clear All Points", "Alle Punkte löschen") }
+    var automationChangedMeanwhile: String {
+        e("The automation changed meanwhile. Edit not applied.", "Die Automation wurde inzwischen geändert. Bearbeitung nicht übernommen.")
+    }
+    func automationPoints(_ n: Int) -> String { n == 1 ? e("1 point", "1 Punkt") : e("\(n) points", "\(n) Punkte") }
+    var undoAutomation: String { e("Automation", "Automation") }
+    var automationTooManyPoints: String {
+        e("Automation not written: the envelope would exceed its point limit.",
+          "Automation nicht geschrieben: Die Hüllkurve hätte zu viele Punkte.")
+    }
+    var undoAutomationWrite: String { e("Write Automation", "Automation schreiben") }
+    func automationModeName(_ m: AutomationMode) -> String {
+        switch m {
+        case .read: return "Read"
+        case .touch: return "Touch"
+        case .latch: return "Latch"
+        case .write: return "Write"
+        }
+    }
+    var arrangementBars:     String { e("BAR", "TAKT") }
+    var arrangementEmptyHint: String { e("No sections yet — + adds one. A section plays a pattern for a number of bars; every track of the pattern becomes a clip.",
+                                         "Noch keine Abschnitte — + fügt einen hinzu. Ein Abschnitt spielt ein Pattern für eine Anzahl Takte; jede Spur des Patterns wird ein Clip.") }
+    var catchTip: String {
+        e("Catch: while the song plays and the arrangement has focus, the editor shows the playing pattern",
+          "Mitlauf: Läuft der Song und hat das Arrangement den Fokus, zeigt der Editor das spielende Pattern")
+    }
+    var patternRename: String { e("Rename Pattern…", "Pattern umbenennen …") }
+    func patternRenameTitle(_ letter: String) -> String { e("Name of pattern \(letter)", "Name von Pattern \(letter)") }
+    func patternInsertShown(_ name: String) -> String { e("Insert Shown Pattern \(name)", "Gezeigtes Pattern \(name) einsetzen") }
+    var patternNewHere: String { e("New Pattern Here", "Neues Pattern hier") }
+    var patternInsertHere: String { e("Insert Pattern Here", "Pattern hier einsetzen") }
+    var patternShow: String { e("Show Pattern in Editor", "Pattern im Editor zeigen") }
+    var patternNone: String { e("No patterns yet", "Noch keine Patterns") }
+    var tileDropInsideSong: String { e("Drop inside the song (within its sections)", "Innerhalb des Songs ablegen (in den Abschnitten)") }
+    var clipUndoPlacePattern: String { e("Place Pattern", "Pattern einsetzen") }
+    var arrangementSongOffHint: String { e("The pattern has focus — Play loops the pattern. Click into the timeline to play the song.",
+                                           "Das Pattern hat den Fokus – Play wiederholt das Pattern. Klick in den Zeitstrahl spielt den Song.") }
+    func arrangementClipTip(_ pattern: String, _ cycle: String?, spans: Int = 0) -> String {
+        let c = cycle.map { e(" · cycle \($0)", " · Zyklus \($0)") } ?? ""
+        let r = spans == 1 ? e(" · 1 range", " · 1 Bereich")
+              : spans > 1 ? e(" · \(spans) ranges", " · \(spans) Bereiche") : ""
+        return e("Pattern \(pattern)\(c)\(r) · drag: move (⌥ copy), edges: length, ⌫ delete, double-click: open in pattern view",
+                 "Pattern \(pattern)\(c)\(r) · Ziehen: verschieben (⌥ kopieren), Ränder: Länge, ⌫ löschen, Doppelklick: in der Pattern-Ansicht öffnen")
+    }
+    // Pattern-Clips bearbeiten (L5b, v1.20.351)
+    var clipUndoMove:     String { e("Move Clip", "Clip verschieben") }
+    var clipUndoCopy:     String { e("Copy Clip", "Clip kopieren") }
+    var clipUndoResize:   String { e("Resize Clip", "Cliplänge ändern") }
+    var clipUndoDelete:   String { e("Delete Clip", "Clip löschen") }
+    var clipUndoInsert:   String { e("Insert Bar", "Takt einsetzen") }
+    var clipDelete:       String { e("Delete Clip", "Clip löschen") }
+    func clipEditSection(_ n: Int) -> String { e("Section \(n): Choose Source…", "Abschnitt \(n): Quelle wählen…") }
+    var clipMoveLeft:     String { e("Move One Bar Earlier", "Einen Takt früher") }
+    var clipMoveRight:    String { e("Move One Bar Later", "Einen Takt später") }
+    func clipAccessibility(_ pattern: String, _ from: Int, _ to: Int) -> String {
+        e("Pattern \(pattern), bars \(from + 1) to \(to)", "Pattern \(pattern), Takt \(from + 1) bis \(to)")
+    }
+    var arrangementZoomIn:   String { e("Zoom in", "Vergrößern") }
+    var arrangementZoom:     String { e("Arrangement width", "Breite des Arrangements") }
+    var arrangementZoomFit:  String { e("Fit the whole piece", "Ganzes Stück einpassen") }
+    var arrangementTrackHeight: String { e("Track height", "Spurhöhe") }
+    var arrangementCycle:    String { e("Cycle", "Cycle") }
+    func clipPhaseName(_ p: ClipPhase) -> String {
+        switch p {
+        case .clip:       return e("From clip", "Ab Clip")
+        case .continuous: return e("Continuous", "Durchlaufend")
+        case .resume:     return e("Resume", "Fortsetzen")
+        }
+    }
+    func clipPhaseHeader(_ name: String) -> String { e("PHASE: \(name)", "PHASE: \(name)") }
+    var clipPhaseDefaultTip: String { e("Phase of new clips: where a track's cycle stands when its clip starts. From clip: starts at the clip. Continuous: counts from bar 1 of the song. Resume: continues across back-to-back clips of the track.",
+                                        "Phase neuer Clips: wo der Zyklus einer Spur steht, wenn ihr Clip beginnt. Ab Clip: beginnt am Clip. Durchlaufend: zählt ab Takt 1 des Stücks. Fortsetzen: läuft über direkt folgende Clips der Spur weiter.") }
+    var arrangementGapTip: String { e("Click: choose what this track plays in this section · double-click: insert a bar here",
+                                      "Klick: wählen, was diese Spur in diesem Abschnitt spielt · Doppelklick: hier einen Takt einsetzen") }
+    var arrangementEmptyCellTip: String { e("Click: choose what this track plays in this section",
+                                            "Klick: wählen, was diese Spur in diesem Abschnitt spielt") }
+    var rowCellSourceHeader: String { e("PLAYS IN THIS SECTION", "SPIELT IN DIESEM ABSCHNITT") }
+    var rowCellEmpty:        String { e("Empty", "Leer") }
+    var transposeAllMenu:      String { e("Transpose All Steps", "Alle Steps transponieren") }
+    var transposeSelectedMenu: String { e("Transpose Selected Steps", "Markierte Steps transponieren") }
+    var undoTranspose:         String { e("Transpose", "Transponieren") }
+    func transposeValue(_ v: Int) -> String {
+        let sign = v > 0 ? "+" : "−"
+        switch abs(v) {
+        case 12: return e("\(sign)1 Octave", "\(sign)1 Oktave")
+        case 7:  return e("\(sign)7 Semitones (Fifth)", "\(sign)7 Halbtöne (Quinte)")
+        case 5:  return e("\(sign)5 Semitones (Fourth)", "\(sign)5 Halbtöne (Quarte)")
+        case 1:  return e("\(sign)1 Semitone", "\(sign)1 Halbton")
+        default: return e("\(sign)\(abs(v)) Semitones", "\(sign)\(abs(v)) Halbtöne")
+        }
+    }
+    var octaveDown:            String { e("−OCT", "−OKT") }
+    var octaveUp:              String { e("+OCT", "+OKT") }
+    var cycleToRegion:       String { e("Set Cycle to Region", "Cycle auf Region setzen") }
+    var regionToCycle:       String { e("Make Cycle in Arrangement", "Als Zyklus ins Arrangement") }
+    var regionToCycleTip:    String { e("Turns this region into a new pattern MIDI track that loops in the section where the region starts; the region leaves the linear track.",
+                                        "Macht aus der Region eine neue Pattern-MIDI-Spur, die im Abschnitt, an dessen Anfang die Region liegt, als Schleife spielt; die Region verlässt die lineare Spur.") }
+    var regionToCycleNeedsSectionStart: String { e("The region must start at the beginning of a section.", "Die Region muss am Anfang eines Abschnitts liegen.") }
+    var regionToCycleBeyondSection: String { e("The region extends past its section. Shorten it to the section first.",
+                                               "Die Region ragt über ihren Abschnitt hinaus. Bitte zuerst auf den Abschnitt kürzen.") }
+    var regionToCycleStopFirst: String { e("A region can only become a cycle while stopped. Stop playback first.",
+                                           "Eine Region lässt sich nur im Stillstand zum Zyklus machen. Bitte zuerst die Wiedergabe anhalten.") }
+    var regionToCycleTooLong: String { e("The region is longer than the longest MIDI loop (64 bars).", "Die Region ist länger als die längste MIDI-Schleife (64 Takte).") }
+    // Performance aufnehmen (v1.20.258, Etappe 7)
+    // Metronom und Einzähler (v1.20.333)
+    var metronomeLabel: String { e("Metronome", "Metronom") }
+    var metronomeTip: String { e("Metronome: click on every beat, accented on the one. Right-click: only while recording or always, volume.",
+                                 "Metronom: Klick auf jeder Zählzeit, betont auf der Eins. Rechtsklick: nur bei Aufnahme oder immer, Lautstärke.") }
+    var metronomeOnlyRecording: String { e("Only while recording", "Nur bei Aufnahme") }
+    var metronomeAlways: String { e("Always", "Immer") }
+    var metronomeQuiet: String { e("Volume: quiet", "Lautstärke: leise") }
+    var metronomeMedium: String { e("Volume: medium", "Lautstärke: mittel") }
+    var metronomeLoud: String { e("Volume: loud", "Lautstärke: laut") }
+    var countInLabel: String { e("Count-in", "Einzähler") }
+    var countInTip: String { e("Count-in: before a recording (a track armed), FoF counts in at the tempo and time signature of the start position. Right-click: 1 or 2 bars.",
+                               "Einzähler: vor einer Aufnahme (eine Spur scharf) zählt FoF im Tempo und in der Taktart der Startstelle ein. Rechtsklick: 1 oder 2 Takte.") }
+    func countInBars(_ n: Int) -> String { n == 1 ? e("1 bar", "1 Takt") : e("\(n) bars", "\(n) Takte") }
+    var stateOn: String { e("on", "ein") }
+    var stateOff: String { e("off", "aus") }
+
+    var performanceTip: String { e("Record performance: while patterns play (song off), FoF records pattern changes and track mutes. On stop they are appended to the arrangement as sections and the song is switched on. A track muted now but heard in the recording is unmuted in its pattern; earlier sections keep it silent. Switching the key on while playing starts at the nearest bar; switching it off discards the recording.",
+                                   "Performance aufnehmen: Während Patterns spielen (Song aus), schreibt FoF Patternwechsel und Stummschaltungen mit. Beim Stopp kommen sie als Abschnitte hinten ans Arrangement, und der Song wird eingeschaltet. Eine jetzt stumme Spur, die in der Aufnahme klang, wird im Pattern entstummt; frühere Abschnitte behalten sie stumm. Einschalten im Lauf beginnt am nächstgelegenen Taktstrich, Ausschalten verwirft die Aufnahme.") }
+    var performanceSoloActive: String { e("Performance not added: a track in one of its patterns is soloed, so silent rows would change what earlier sections play. Clear solo and record again.",
+                                          "Performance nicht übernommen: In einem ihrer Patterns ist eine Spur auf Solo. Stumme Zeilen würden ändern, was frühere Abschnitte spielen. Bitte Solo lösen und neu aufnehmen.") }
+    var performanceTempoUnknown: String { e("Performance not added: the song has section tempos, and the tempo changed during the recording or came from an external clock. Record again at one fixed tempo with the internal clock.",
+                                            "Performance nicht übernommen: Der Song hat Abschnittstempi, und das Tempo hat sich während der Aufnahme geändert oder kam von einer externen Clock. Bitte mit interner Clock in einem festen Tempo neu aufnehmen.") }
+    var performanceWouldChangeArrangement: String { e("Performance not added: unmuting its tracks would change how earlier sections play (a track would start at a different point). Nothing was changed.",
+                                                      "Performance nicht übernommen: Das Entstummen ihrer Spuren würde ändern, wie frühere Abschnitte spielen (eine Spur setzte an anderer Stelle ein). Es wurde nichts verändert.") }
+    var performanceBlocksReplace: String { e("A performance is being recorded. Stop playback first, then open or create a project.",
+                                             "Eine Performance wird aufgenommen. Bitte zuerst stoppen, dann ein Projekt öffnen oder neu anlegen.") }
+    var performanceChangedAfterStop: String { e("Performance not added: a muted track it recorded was changed after stop. Your change was kept.",
+                                                "Performance nicht übernommen: Eine Spur, deren Stummschaltung sie aufgenommen hat, wurde nach dem Stopp verändert. Deine Änderung bleibt.") }
+    var performanceFrozen: String { e("Performance not added: frozen channels are not supported by performance recording yet.",
+                                      "Performance nicht übernommen: Eingefrorene Kanäle werden von der Performance-Aufnahme noch nicht unterstützt.") }
+    var freezeDuringPerformance: String { e("Freeze is not available while Record Performance is on. Switch it off first.",
+                                            "Einfrieren geht nicht, solange „Performance aufnehmen“ an ist. Bitte zuerst ausschalten.") }
+    var performanceDiscarded: String { e("Performance recording discarded.", "Performance-Aufnahme verworfen.") }
+    var performanceLabel: String { e("Record Performance", "Performance aufnehmen") }
+    var performanceStateOn: String { e("on", "an") }
+    var performanceStateOff: String { e("off", "aus") }
+    var performanceStateRecording: String { e("recording", "nimmt auf") }
+    var undoPerformance: String { e("Record Performance", "Performance aufnehmen") }
+    var performanceSongActive: String { e("The song is on: performance recording only works in pattern mode. Switch the song off first.",
+                                          "Der Song ist an: Performance aufnehmen geht nur im Pattern-Modus. Bitte zuerst den Song ausschalten.") }
+    func performanceAppended(_ n: Int) -> String { e("Performance: \(n) section(s) appended to the arrangement.",
+                                                     "Performance: \(n) Abschnitt(e) an das Arrangement angehängt.") }
+    func performanceDropped(_ n: Int) -> String { e("Performance: the arrangement is full, \(n) section(s) were left out.",
+                                                    "Performance: Das Arrangement ist voll, \(n) Abschnitt(e) fehlen.") }
+    var undoRegionToCycle:   String { e("Region to Cycle", "Region als Zyklus") }
+    var rollOutClip:         String { e("Roll Out to Linear MIDI", "Auf lineare MIDI-Spur ausrollen") }
+    var rollOutTip:          String { e("Writes exactly the notes this clip plays here (random choices fixed once) as a region on a linear MIDI track; the clip becomes empty.",
+                                       "Schreibt genau die Noten, die dieser Clip hier spielt (Zufall einmal festgelegt), als Region auf eine lineare MIDI-Spur; der Clip wird leer.") }
+    var rollOutNeedsSong:    String { e("Rolling out needs the song switched on.", "Ausrollen geht nur mit eingeschaltetem Song.") }
+    var rowCellMultiHint:    String { e("This row has several clips here – edit them in the arrangement (right-click a clip to split or join).", "Diese Zeile hat hier mehrere Clips – bearbeite sie im Arrangement (Rechtsklick auf einen Clip zum Teilen oder Verbinden).") }
+    var clipSplitHere:       String { e("Split at bar", "Teilen bei Takt") }
+    var clipJoinNext:        String { e("Join with next", "Mit nächstem verbinden") }
+    var clipUndoSplit:       String { e("Split Clip", "Clip teilen") }
+    var clipUndoJoin:        String { e("Join Clips", "Clips verbinden") }
+    var rollOutWouldShift:   String { e("This clip continues into the next section; rolling it out would move the notes there.", "Der Clip läuft im nächsten Abschnitt weiter; Ausrollen würde die Noten dort verschieben.") }
+    var rollOutNotPossible:  String { e("Only step and MIDI tracks with a clip here can be rolled out.", "Ausrollen geht nur für Step- und MIDI-Spuren mit einem Clip an dieser Stelle.") }
+    func rowCellLikeSection(_ p: String) -> String { e("Like section (\(p))", "Wie Abschnitt (\(p))") }
+    var rowCellPhaseHeader:  String { e("PHASE OF A CLIP STARTING HERE", "PHASE EINES HIER BEGINNENDEN CLIPS") }
+    var rowCellPhaseHint:    String { e("A clip lasts as long as the track plays the same pattern in consecutive sections.",
+                                        "Ein Clip dauert, solange die Spur in aufeinanderfolgenden Abschnitten dasselbe Pattern spielt.") }
+    var arrangementCycleOnTip: String { e("Cycle is on: playback repeats the yellow range · click: off",
+                                          "Cycle ist an: die Wiedergabe wiederholt den gelben Bereich · Klick: aus") }
+    var arrangementCycleOffTip: String { e("Cycle: repeat a range · drag in the ruler to set it",
+                                           "Cycle: einen Bereich wiederholen · im Lineal ziehen, um ihn festzulegen") }
+    var arrangementRulerTip: String { e("Upper half – cycle: drag to set, drag the middle to move, drag an edge to resize, click to turn on/off · lower half: click plays from this bar (while playing: jump at the next bar line)",
+                                        "Obere Hälfte – Cycle: ziehen setzt, Mitte ziehen verschiebt, Rand ziehen ändert die Länge, Klick schaltet ein/aus · untere Hälfte: Klick spielt ab diesem Takt (während der Wiedergabe: Sprung am nächsten Taktstrich)") }
+    var arrangementZoomOut:  String { e("Zoom out", "Verkleinern") }
     func patternSwitchTipNoKey(_ letter: String) -> String {
         e("Switch to Pattern \(letter) · switches at end of Track 1",
           "Pattern \(letter) wechseln · Wechsel erfolgt am Ende von Track 1")
@@ -721,6 +1237,9 @@ struct Str {
     var padChordsBooksAny:   String { e("Progressions from the books (random)", "Folgen aus den Büchern (zufällig)") }
     var padChordsFree:       String { e("Chords from the track's scale", "Akkorde aus der Skala des Tracks") }
     var padChordsBooksHeader: String { e("Lizzio · Callipari", "Lizzio · Callipari") }
+    var padChordsMore: String { e("More from the books", "Mehr aus den Büchern") }
+    var padChordsCharts: String { e("Like chart hits", "Wie in Chart-Hits") }
+    var padChordsStyles: String { e("Like the style", "Wie im Stil") }
     var rndNotesHeader:      String { e("RND rolls", "RND würfelt") }
     var rndNotesSingle:      String { e("Single notes", "Einzeltöne") }
     var rndNotesChords:      String { e("Chords", "Akkorde") }
@@ -766,19 +1285,18 @@ struct Str {
 
     // MARK: - Mixer / Instrument Rack (v1.13.0, Kanalzüge v1.13.1)
 
-    var rackTooltip:         String { e("Show or hide the mixer — AU instruments, effects, levels",
-                                        "Mixer ein-/ausblenden — AU-Instrumente, Effekte, Pegel") }
+    var mixerWindowTitle: String { e("Mixer", "Mixer") }
+    var mixerOwnWindow: String { e("Mixer in Own Window", "Mixer im eigenen Fenster") }
+    var mixerDockBack: String { e("Dock Mixer in Main Window", "Mixer ins Hauptfenster") }
     var rackAddChannelHelp:  String { e("Add an instrument channel (up to 16)", "Instrumentenkanal hinzufügen (bis zu 16)") }
     var rackRemoveChannel:   String { e("Delete Channel", "Kanal löschen") }
     func rackDefaultChannelName(_ n: Int) -> String { "Inst \(n)" }
-    var rackEmptyHint:       String { e("No instrument channels yet.\nAdd a channel with +, pick an AU instrument, then choose the channel as a track's output (CH/AU button in the track header).",
-                                        "Noch keine Instrumentenkanäle.\nMit + einen Kanal anlegen, ein AU-Instrument wählen und den Kanal als Ausgang einer Spur einstellen (Taste CH/AU im Spurkopf).") }
+    var rackEmptyHint:       String { e("No instrument channels yet.\nChoose +, a step or linear MIDI track, then New Instrument.",
+                                        "Noch keine Instrumentenkanäle.\nWähle +, eine Step-Spur oder lineare MIDI-Spur und dann Neues Instrument.") }
     func rackEngineError(_ m: String) -> String { e("Audio output could not be started: \(m)",
                                                     "Audioausgabe konnte nicht gestartet werden: \(m)") }
     var rackVolume:          String { e("Level", "Pegel") }
     var rackMuteHelp:        String { e("Mute channel", "Kanal stummschalten") }
-    var rackStatusMissingHelp: String { e("This plug-in is not installed on this Mac. Its saved sound is kept and written back when you save.",
-                                          "Dieses Plug-in ist auf diesem Mac nicht installiert. Der gespeicherte Klang bleibt erhalten und wird beim Speichern wieder geschrieben.") }
     var mixerChannel:        String { e("Channel", "Kanal") }
     var mixerSum:            String { e("SUM", "SUMME") }
     func mixerOpenEditorHelp(_ name: String) -> String { e("Open \(name)", "\(name) öffnen") }
@@ -835,7 +1353,6 @@ struct Str {
     func mixerAuxCompTooLarge(_ ms: Double) -> String {
         e(String(format: "not aligned (+%.0f ms)", ms), String(format: "nicht ausgeglichen (+%.0f ms)", ms))
     }
-    var mixerAuxInputHeader: String { e("Input", "Eingang") }
     func mixerAuxState(_ state: AuxRouting.State) -> String {
         switch state {
         case .connected:     return ""
@@ -851,6 +1368,14 @@ struct Str {
         }
     }
     var mixerDeleteTitle:    String { e("Delete channel?", "Kanal löschen?") }
+    func instrumentDeleteMessage(_ n: Int) -> String {
+        e("\(n) track\(n == 1 ? "" : "s") will fall silent. Undo restores the channel.",
+          "\(n) Spur\(n == 1 ? " verstummt" : "en verstummen"). Rückgängig stellt den Kanal wieder her.")
+    }
+    func instrumentRetained(_ name: String) -> String {
+        e("Kept “\(name)” because it is frozen or still in use.",
+          "„\(name)“ bleibt erhalten, weil der Kanal eingefroren ist oder noch verwendet wird.")
+    }
     func mixerDeleteMessage(_ n: Int) -> String {
         e("\(n) track\(n == 1 ? "" : "s") play this channel and will go back to external MIDI. This cannot be undone.",
           "\(n) Spur\(n == 1 ? " spielt" : "en spielen") diesen Kanal und \(n == 1 ? "geht" : "gehen") zurück auf externes MIDI. Das lässt sich nicht rückgängig machen.")
@@ -888,6 +1413,7 @@ struct Str {
     }
     // Freeze wie in Logic (v1.20.113)
     var freezeMenu:          String { e("Freeze", "Einfrieren") }
+    var freezeSourceMenu:    String { e("Freeze (Instrument Only)", "Einfrieren (nur Instrument)") }
     var thawMenu:            String { e("Unfreeze", "Auftauen") }
     var freezeCancelMenu:    String { e("Cancel Freezing", "Einfrieren abbrechen") }
     var mixerFrozen:         String { e("frozen", "eingefroren") }
@@ -909,6 +1435,34 @@ struct Str {
         e("\(c) frozen (\(bytes / 1_048_576) MB) — the plug-in no longer computes", "\(c) eingefroren (\(bytes / 1_048_576) MB) — das Plug-in rechnet nicht mehr")
     }
     func freezeThawed(_ c: String) -> String { e("\(c) unfrozen — plays live again", "\(c) aufgetaut — spielt wieder live") }
+    func freezeThawedForSection(_ c: String, _ n: Int, tempo: Bool = false) -> String {
+        tempo ? e("\(c) unfrozen — section \(n) has a different tempo than the frozen take, so it plays live",
+                  "\(c) aufgetaut — Abschnitt \(n) hat ein anderes Tempo als der eingefrorene Take, deshalb live") :
+        e("\(c) unfrozen — section \(n) plays other tracks on this channel than its pattern, so it plays live",
+          "\(c) aufgetaut — Abschnitt \(n) spielt auf diesem Kanal andere Spuren als sein Pattern, deshalb live")
+    }
+    func freezeAtStop(_ c: String) -> String {
+        e("\(c) frozen take ready — it takes over at the next stop, until then the channel plays live",
+          "\(c) eingefroren bereit — übernimmt beim nächsten Stopp, bis dahin spielt der Kanal live")
+    }
+    func freezeNoSlotLive(_ c: String) -> String {
+        e("\(c) stays live — no free track slot in the running song",
+          "\(c) bleibt live — im laufenden Song ist kein Spurplatz frei")
+    }
+    func freezeNoSlot(_ c: String) -> String {
+        e("\(c) unfrozen — no free track slot in the running song, so it plays live",
+          "\(c) aufgetaut — im laufenden Song ist kein Spurplatz frei, deshalb live")
+    }
+    func freezeThawedMixedPhase(_ c: String) -> String {
+        e("\(c) unfrozen — its tracks run in different positions than the frozen take, so it plays live",
+          "\(c) aufgetaut — seine Spuren laufen in anderer Lage als die eingefrorene Aufnahme, deshalb live")
+    }
+    func freezeBlockedBySection(_ c: String, _ n: Int, tempo: Bool = false) -> String {
+        tempo ? e("\(c) stays live — section \(n) has a different tempo than the project",
+                  "\(c) bleibt live — Abschnitt \(n) hat ein anderes Tempo als das Projekt") :
+        e("\(c) stays live — section \(n) plays other tracks on this channel than its pattern",
+          "\(c) bleibt live — Abschnitt \(n) spielt auf diesem Kanal andere Spuren als sein Pattern")
+    }
     // Export für Logic (v1.20.112)
     var logicExportMenu:     String { e("Export for Logic…", "Für Logic exportieren…") }
     var logicExportChoose:   String { e("Export Here", "Hier exportieren") }
@@ -916,15 +1470,99 @@ struct Str {
                                         "Ordner wählen. FoF legt darin einen neuen Ordner mit MIDI-Datei, Plug-in-Presets, Loops und Übersicht an.") }
     func logicExportDone(_ t: Int, _ p: Int) -> String { e("Exported for Logic: \(t) tracks, \(p) presets", "Für Logic exportiert: \(t) Spuren, \(p) Presets") }
     func logicExportFailed(_ m: String) -> String { e("Export failed: \(m)", "Export fehlgeschlagen: \(m)") }
+    // DAWproject (v1.20.217)
+    var dawExportMenu: String { e("Export as DAWproject (Cubase, Bitwig, Studio One)…", "Als DAWproject exportieren (Cubase, Bitwig, Studio One)…") }
+    var dawExportMessage: String { e("FoF writes notes, instruments, effects, mix, tempo and sections. Cubase does not load AU plug-ins; there the devices appear as missing.",
+                                     "FoF schreibt Noten, Instrumente, Effekte, Mischung, Tempo und Abschnitte. Cubase lädt keine AU-Plug-ins; dort erscheinen die Geräte als fehlend.") }
+    // Lineare MIDI-Spuren (v1.20.220)
+    func linearMIDITrackName(_ n: Int) -> String { e("MIDI \(n)", "MIDI \(n)") }
+    var addLinearMIDITrack: String { e("Add Linear MIDI Track", "Lineare MIDI-Spur hinzufügen") }
+    var arrangementAddTrackTip: String { e("Add a linear audio or MIDI track", "Lineare Audio- oder MIDI-Spur hinzufügen") }
+    var linearMIDIFrozenTarget: String { e("This channel is frozen — the linear track stays silent there until you unfreeze it.",
+                                           "Dieser Kanal ist eingefroren — die lineare Spur bleibt dort stumm, bis du ihn auftaust.") }
+    var linearMIDINewRegion: String { e("New Region", "Neue Region") }
+    var linearMIDIRemoveTrack: String { deleteTrack }
+    var linearMIDIOutput: String { trackOutputMenu }
+    var linearMIDIExternal: String { e("External MIDI", "Externes MIDI") }
+    func linearMIDIChannel(_ c: Int) -> String { e("Channel \(c)", "Kanal \(c)") }
+    var linearMIDIEmptyTip: String { e("Double-click: new region · right-click: menu", "Doppelklick: neue Region · Rechtsklick: Menü") }
+    var linearMIDIRegionTip: String { e("Drag: move (⌥ without grid) · right edge: length · double-click: Piano Roll · ⌫ removes",
+                                        "Ziehen: verschieben (⌥ ohne Raster) · rechte Kante: Länge · Doppelklick: Piano Roll · ⌫ entfernt") }
+    var linearMIDIFeedsFreeze: String { e("A linear MIDI track plays this channel — freezing is not possible yet.",
+                                          "Eine lineare MIDI-Spur spielt diesen Kanal — Einfrieren geht dafür noch nicht.") }
+    var linearMIDIRecordTip: String { e("Record from the keyboard while the song plays", "Vom Keyboard aufnehmen, während der Song läuft") }
+    var undoLinearMIDI: String { e("Linear MIDI Track", "Lineare MIDI-Spur") }
+    var dawImportMenu: String { e("Import DAWproject (Cubase, Bitwig, Studio One)…", "DAWproject importieren (Cubase, Bitwig, Studio One) …") }
+    var dawImportMessage: String { e("Choose a DAWproject file. Its MIDI tracks become linear MIDI tracks of a new project.",
+                                     "DAWproject-Datei wählen. Ihre MIDI-Spuren werden lineare MIDI-Spuren eines neuen Projekts.") }
+    var dawImportRunning: String { e("Importing DAWproject…", "DAWproject wird importiert …") }
+    func dawImportDone(_ name: String, _ tracks: Int, _ notes: Int) -> String {
+        e("Imported \"\(name)\": \(tracks) tracks, \(notes) notes", "„\(name)“ importiert: \(tracks) Spuren, \(notes) Noten")
+    }
+    func dawImportProblem(_ p: DAWProjectImport.Problem) -> String {
+        switch p {
+        case .notAProject: return e("This file is not a readable DAWproject.", "Diese Datei ist kein lesbares DAWproject.")
+        case .noTempo: return e("The project has no tempo.", "Das Projekt hat kein Tempo.")
+        case .tempoChanges: return e("The project changes tempo. FIRSTofFIFTH can only import a fixed tempo so far (between 20 and 300 BPM); notes after a change would land in the wrong place.",
+                                     "Das Projekt wechselt das Tempo. FIRSTofFIFTH kann bisher nur ein festes Tempo (20 bis 300 BPM) übernehmen; Töne nach einem Wechsel lägen an der falschen Stelle.")
+        case .meterOffBar(let b): return e("A time signature change at beat \(String(format: "%.2f", b)) is not on a bar line.",
+                                          "Ein Taktartwechsel bei Schlag \(String(format: "%.2f", b)) liegt nicht auf einem Taktstrich.")
+        case .tooManyMeters: return e("More than 16 different time signatures.", "Mehr als 16 verschiedene Taktarten.")
+        case .tooLong: return e("The project is too long for FIRSTofFIFTH (64 sections of up to 64 bars).",
+                                "Das Projekt ist zu lang für FIRSTofFIFTH (64 Abschnitte zu höchstens 64 Takten).")
+        case .tooManyNotes(let t): return e("Track \"\(t)\" has too many notes or clips.", "Spur „\(t)“ hat zu viele Noten oder Clips.")
+        case .nothing: return e("The project contains no MIDI notes.", "Das Projekt enthält keine MIDI-Noten.")
+        case .unsupportedMeter(let m, let b): return e("Time signature \(m) at beat \(String(format: "%.2f", b)) is not supported (numerator 1–16, denominator 2, 4, 8 or 16).",
+                                                       "Die Taktart \(m) bei Schlag \(String(format: "%.2f", b)) wird nicht unterstützt (Zähler 1–16, Nenner 2, 4, 8 oder 16).")
+        case .clipWithoutLength(let c): return e("Clip \"\(c)\" has no length.", "Clip „\(c)“ hat keine Länge.")
+        case .unresolvedReference(let c): return e("Clip \"\(c)\" refers to content that is missing in the file.",
+                                                   "Clip „\(c)“ verweist auf Inhalt, der in der Datei fehlt.")
+        case .tooManyMeterPoints(let n): return e("More than \(n) time signature changes.", "Mehr als \(n) Taktartwechsel.")
+        case .meterConflict(let b): return e("Two time signatures meet at beat \(String(format: "%.2f", b)).",
+                                             "Zwei Taktarten treffen bei Schlag \(String(format: "%.2f", b)) aufeinander.")
+        case .timelineTooLong: return e("The project is too long for the FIRSTofFIFTH timeline.",
+                                        "Das Projekt ist zu lang für die Zeitachse von FIRSTofFIFTH.")
+        }
+    }
+    func dawImportSkipped(_ k: Set<DAWProjectImport.Skipped>) -> String {
+        var parts: [String] = []
+        if k.contains(.devices) { parts.append(e("instruments and effects", "Instrumente und Effekte")) }
+        if k.contains(.audioTracks) { parts.append(e("audio tracks", "Audiospuren")) }
+        if k.contains(.automation) { parts.append(e("automation", "Automation")) }
+        if k.contains(.controllers) { parts.append(e("controller curves", "Controller-Kurven")) }
+        if k.contains(.extraTracks) { parts.append(e("tracks beyond 64", "Spuren über 64")) }
+        if k.contains(.roundedNotes) { parts.append(e("notes at the very end of a clip (too short to place)",
+                                                      "Noten ganz am Ende eines Clips (zu kurz zum Setzen)")) }
+        if k.contains(.invalidChannels) { parts.append(e("MIDI channels outside 1–16 (played on channel 1)",
+                                                         "MIDI-Kanäle außerhalb 1–16 (auf Kanal 1 gespielt)")) }
+        if k.contains(.innerTracks) { parts.append(e("notes of other tracks inside clips", "Noten anderer Spuren innerhalb von Clips")) }
+        if k.contains(.otherChannels) { parts.append(e("separate MIDI channels within a track (each track plays its most used channel)",
+                                                       "getrennte MIDI-Kanäle innerhalb einer Spur (jede Spur spielt ihren häufigsten Kanal)")) }
+        return e("Not imported: ", "Nicht übernommen: ") + parts.joined(separator: ", ") + "."
+    }
+    var dawExportRunning: String { e("Exporting DAWproject…", "DAWproject wird exportiert …") }
+    func dawExportDone(_ t: Int) -> String { e("Exported as DAWproject: \(t) tracks", "Als DAWproject exportiert: \(t) Spuren") }
     var logicExportOverviewFile: String { e("Overview.txt", "Übersicht.txt") }
     func logicExportOverviewTitle(_ n: String) -> String { e("\(n) — export for Logic (FIRSTofFIFTH)", "\(n) — Export für Logic (FIRSTofFIFTH)") }
     func logicExportTempo(_ bpm: Double, _ swing: Double) -> String {
         e(String(format: "Tempo %.2f BPM · swing %.0f %% (already in the notes)", bpm, swing),
           String(format: "Tempo %.2f BPM · Swing %.0f %% (schon in den Noten)", bpm, swing))
     }
+    /// Tempowechsel im Export (Etappe 8a): „Takt 5: 124 BPM“ je Wechsel.
+    func logicExportTempoChanges(_ changes: [(bar: Int, bpm: Double)]) -> String {
+        let list = changes.map { String(format: "%d: %.2f BPM", $0.bar, $0.bpm) }
+        return e("Tempo changes (in the MIDI file) at bar " + list.joined(separator: " · "),
+                 "Tempowechsel (in der MIDI-Datei) ab Takt " + list.joined(separator: " · "))
+    }
     var logicExportInstrument: String { e("Instrument", "Instrument") }
     func logicExportEffect(_ i: Int) -> String { e("Effect \(i)", "Effekt \(i)") }
     var logicExportBypassed: String { e("bypassed", "überbrückt") }
+    var logicExportBus: String { e("Bus: in Logic an Aux channel with a bus as input; route the sends below to that bus",
+                                   "Bus: in Logic ein Aux-Kanal mit einem Bus als Eingang; die Sends unten auf diesen Bus legen") }
+    func logicExportSend(_ bus: String, _ db: Double, pre: Bool = false) -> String {
+        let tap = pre ? " (Pre Fader)" : ""
+        return e("Send → \(bus): \(String(format: "%.1f", db)) dB\(tap)", "Send → \(bus): \(String(format: "%.1f", db)) dB\(tap)")
+    }
     var logicExportMuted:    String { e("muted", "stumm") }
     func logicExportMix(_ db: Double, _ pan: Double) -> String {
         e(String(format: "Fader %.1f dB · pan %+.0f", db, pan * 64), String(format: "Fader %.1f dB · Panorama %+.0f", db, pan * 64))
@@ -935,8 +1573,9 @@ struct Str {
         return e("CC lane: \(t) → CC \(cc), in FoF controls \(target) — in Logic assign CC \(cc) to this control (MIDI Learn)",
                  "CC-Spur: \(t) → CC \(cc), steuert in FoF \(target) — in Logic CC \(cc) diesem Regler zuweisen (MIDI-Learn)")
     }
-    func logicExportLoop(_ ch: String, _ bars: Int, _ bpm: Double) -> String {
-        e(String(format: "Loop %@: Loops/%@.caf (%d bars, recorded at %.1f BPM)", ch, LogicExport.safe(ch), bars, bpm),
+    func logicExportLoop(_ ch: String, _ bars: Int, _ bpm: Double, meter: LoopMeter? = nil) -> String {
+        if let m = meter { return "\(ch) · \(m.label) · \(bpm) BPM" }
+        return e(String(format: "Loop %@: Loops/%@.caf (%d bars, recorded at %.1f BPM)", ch, LogicExport.safe(ch), bars, bpm),
           String(format: "Loop %@: Loops/%@.caf (%d Takte, aufgenommen mit %.1f BPM)", ch, LogicExport.safe(ch), bars, bpm))
     }
     var logicExportHowTo:    String { e("""
@@ -960,6 +1599,80 @@ struct Str {
     var ccLearnWaitingHelp:  String { e("Waiting for a control in the plug-in — click or Esc to cancel", "Wartet auf einen Regler im Plug-in — Klick oder Esc bricht ab") }
     var ccLearnStart:        String { e("Learn: move the control you want in the plug-in (Esc cancels)", "Learn: den gewünschten Regler im Plug-in bewegen (Esc bricht ab)") }
     var ccLearnCancelled:    String { e("Learn cancelled", "Learn abgebrochen") }
+    // Controller-Zuweisung (v1.20.453)
+    var controllerWindowTitle: String { e("Controller Assignments", "Controller-Zuweisungen") }
+    var controllerMenuItem: String { e("Controller Assignments…", "Controller-Zuweisungen …") }
+    var controllerLearn: String { e("Learn", "Lernen") }
+    var controllerAssignMenu: String { e("Assign Controller (Learn)", "Regler zuweisen (Lernen)") }
+    var controllerLearnStop: String { e("Stop Learning", "Lernen beenden") }
+    var controllerLearnHelp: String { e("Open the plug-in window, click Learn, move the control in the plug-in, then press the pedal or turn the knob.",
+                                        "Plug-in-Fenster öffnen, „Lernen“ klicken, den Regler im Plug-in bewegen, dann das Pedal treten oder den Knopf drehen.") }
+    var controllerLearnOpenPlugin: String { e("Open the plug-in window first, then learn", "Zuerst das Plug-in-Fenster öffnen, dann lernen") }
+    var controllerLearnMoveParameter: String { e("Learn: move the control in the plug-in (Esc cancels)", "Lernen: den Regler im Plug-in bewegen (Esc bricht ab)") }
+    func controllerLearnPress(_ p: String) -> String { e("Now press the pedal or move the controller for “\(p)” (Esc cancels)", "Jetzt das Pedal treten oder den Regler für „\(p)“ bewegen (Esc bricht ab)") }
+    func controllerAssigned(_ cc: Int, _ p: String) -> String { e("CC \(cc) controls “\(p)”", "CC \(cc) steuert „\(p)“") }
+    var controllerFull: String { e("This channel has the maximum number of assignments", "Dieser Kanal hat schon die Höchstzahl an Zuweisungen") }
+    var controllerEmpty: String { e("No assignments yet.", "Noch keine Zuweisungen.") }
+    var controllerNoTarget: String { e("no target", "ohne Ziel") }
+    var controllerColController: String { e("Controller", "Regler") }
+    var controllerColTarget: String { e("Target", "Ziel") }
+    var controllerColMode: String { e("Behaviour", "Verhalten") }
+    var controllerColValues: String { e("Values", "Werte") }
+    var controllerColPass: String { e("Also to instrument", "Auch ans Instrument") }
+    var controllerPassHelp: String { e("Also send the controller to the played instrument. Off: it only controls (a sustain pedal then holds no notes).",
+                                       "Den Regler zusätzlich an das gespielte Instrument geben. Aus: er steuert nur (ein Haltepedal hält dann keine Noten).") }
+    var controllerAllChannels: String { e("all ch.", "alle Kan.") }
+    var controllerAllSources: String { e("all inputs", "alle Eingänge") }
+    var controllerChannel: String { e("MIDI Channel", "MIDI-Kanal") }
+    var controllerSource: String { e("Input", "Eingang") }
+    var controllerDelete: String { e("Delete", "Löschen") }
+    var controllerLiveBadge: String { e("Controlled live by a controller", "Wird live von einem Regler gesteuert") }
+    func controllerModeName(_ m: ControllerMode) -> String {
+        switch m {
+        case .button: return e("Button", "Taster")
+        case .toggle: return e("Toggle", "Umschalter")
+        case .hold: return e("Hold", "Halten")
+        case .continuous: return e("Continuous", "Stetig")
+        }
+    }
+    var undoControllerAssign: String { e("Assign Controller", "Regler zuweisen") }
+    // Looper-Pedal (v1.20.458)
+    var pedalMigration: String { e("Multiple loop pedals found. The first pedal in mixer order now controls the selected loop track.",
+                                     "Mehrere Loop-Pedale gefunden. Das erste Pedal im Mixer steuert jetzt die gewählte Loop-Spur.") }
+    var looperFreeKey: String { e("Recording freely – press record again to close the loop", "Freie Aufnahme – Aufnahmetaste nochmal drücken schließt die Schleife") }
+    var looperFreeRecordingBadge: String { e("REC FREE", "AUFNAHME FREI") }
+    var pedalTarget: String { e("Select this loop track for the project pedal", "Diese Loop-Spur für das Projektpedal wählen") }
+    var pedalFree: String { e("FREE", "FREI") }
+    var pedalClose: String { e("CLOSE", "ENDE") }
+    var pedalPlay: String { e("PLAY", "PLAY") }
+    var pedalUnavailable: String { e("Pedal unavailable", "Pedal nicht verfügbar") }
+    func pedalTempo(_ bpm: Int, _ bars: Int) -> String { e("\(bpm) · \(bars)B", "\(bpm) · \(bars)T") }
+    var pedalOverflow: String { e("Pedal events lost. Release the pedal and try again.", "Pedalereignisse verloren. Pedal loslassen und erneut treten.") }
+    var loopRecoveryFull: String { e("No room to restore the missing loop track.", "Kein Platz für die fehlende Loop-Spur.") }
+    var loopLengthMenu: String { e("Length…", "Länge …") }
+    var loopPassMenu: String { e("Undo / Redo Last Pass", "Letzten Durchlauf zurücknehmen / wiederholen") }
+    var pedalWaiting: String { e("Press the pedal now.", "Jetzt das Pedal treten.") }
+    func pedalDetected(_ cc: Int, _ channel: Int) -> String {
+        e("Detected CC \(cc) on channel \(channel)", "CC \(cc) auf Kanal \(channel) erkannt")
+    }
+    var looperPedalName: String { e("Looper pedal", "Looper-Pedal") }
+    var looperPedalLearnMenu: String { e("Learn Looper Pedal", "Looper-Pedal lernen") }
+    var looperPedalRemoveMenu: String { e("Remove Project Pedal", "Projektpedal entfernen") }
+    func looperPedalAssigned(_ cc: Int) -> String { e("Looper pedal: CC \(cc) – tap: record/play/overdub, double tap: stop, hold: clear",
+                                                    "Looper-Pedal: CC \(cc) – Tippen: Aufnahme/Spielen/Overdub, doppelt: Stopp, halten: löschen") }
+    var looperNoTrack: String { e("The loop channel has no track in the playing pattern", "Der Loop-Kanal hat keine Spur im laufenden Pattern") }
+    var looperFreeRecording: String { e("Recording freely – tap again to close the loop", "Freie Aufnahme – nochmal tippen schließt die Schleife") }
+    var looperFreeTooShort: String { e("Phrase too short for a tempo up to 300 BPM", "Phrase zu kurz für ein Tempo bis 300 BPM") }
+    var looperFreeCancelled: String { e("Free recording discarded", "Freie Aufnahme verworfen") }
+    var looperFreeFailed: String { e("The loop could not be taken over (input interrupted or too long)",
+                                     "Schleife konnte nicht übernommen werden (Eingang unterbrochen oder zu lang)") }
+    func looperFreeDone(_ bars: Int, _ bpm: Double) -> String {
+        e("Loop: \(bars) bars, tempo \(String(format: "%.1f", bpm)) BPM", "Schleife: \(bars) Takte, Tempo \(String(format: "%.1f", bpm)) BPM")
+    }
+    var looperCleared: String { e("Clear Loop", "Schleife gelöscht") }
+    var undoLooperPedal: String { e("Looper Pedal", "Looper-Pedal") }
+    var undoControllerEdit: String { e("Change Controller Assignment", "Zuweisung ändern") }
+    var undoControllerRemove: String { e("Delete Controller Assignment", "Zuweisung löschen") }
     var ccLearnNoPlugins:    String { e("Learn: no loaded instrument or effect on this channel", "Learn: kein geladenes Instrument und kein Effekt in diesem Kanal") }
     func ccLearned(_ p: String) -> String { e("Learned: “\(p)”", "Gelernt: „\(p)“") }
     var ccTargetNoParameters: String { e("No parameters (instrument not loaded)", "Keine Parameter (Instrument nicht geladen)") }
@@ -973,8 +1686,6 @@ struct Str {
     func trackOutputHelp(_ name: String) -> String { e("Plays instrument channel “\(name)”", "Spielt Instrumentenkanal „\(name)“") }
 
     // Drum groups
-    var kickSnare:           String { e("KICK / SNARE", "KICK / SNARE") }
-    var hiHat:               String { e("HI-HAT",       "HI-HAT") }
     var toms:                String { e("TOMS",          "TOMS") }
     var cymbal:              String { e("CYMBAL",        "CYMBAL") }
 
@@ -987,7 +1698,6 @@ struct Str {
     var stepCountHelp:       String { e("Step count: ↑↓ drag · click for input",
                                         "Step-Anzahl: ↑↓ ziehen · klicken für Eingabe") }
     var ratioHeader:         String { e("STEP LENGTH", "STEP-LÄNGE") }
-    var ratioQuickSelect:    String { e("QUICK SELECT",         "SCHNELLWAHL") }
     var ratioReset:          String { e("RESET 1/16",           "ZURÜCK 1/16") }
 
     // MARK: - Main View / Add Track
@@ -1004,8 +1714,38 @@ struct Str {
     var settingsMIDIOutput:  String { e("MIDI OUTPUT", "MIDI-AUSGANG") }
     var settingsDevice:      String { e("Device", "Gerät") }
     var settingsNone:        String { e("None", "Keins") }
+    var settingsVirtualClockInput: String { e("FIRSTofFIFTH (virtual input)", "FIRSTofFIFTH (virtueller Eingang)") }
     var settingsClock:       String { e("CLOCK", "CLOCK") }
     var settingsAudio:       String { e("AUDIO", "AUDIO") }
+    var settingsFolder:      String { e("FOF FOLDER", "FOF-ORDNER") }
+    // Busse und Sends (v1.20.158)
+    func busName(_ n: Int) -> String { "Bus \(n)" }
+    var busAddHelp:          String { e("Add a bus channel (send/return, e.g. one reverb for many channels)",
+                                        "Bus-Kanal hinzufügen (Send/Return, z. B. ein Hall für viele Kanäle)") }
+    var sendNone:            String { e("No Send", "Kein Send") }
+    var sendNewBus:          String { e("New Bus", "Neuer Bus") }
+    var sendChooseHelp:      String { e("Send: choose the bus", "Send: Bus wählen") }
+    var sendLevelHelp:       String { e("Send level — drag, double-click 0 dB", "Sendpegel — ziehen, Doppelklick 0 dB") }
+    var sendNoBuses:         String { e("No bus yet", "Noch kein Bus") }
+    var sendPostFader:       String { e("Post Fader (follows the fader)", "Post-Fader (folgt dem Fader)") }
+    var sendPreFader:        String { e("Pre Fader (independent of the fader)", "Pre-Fader (unabhängig vom Fader)") }
+    func busInputTitle(_ n: Int) -> String { n == 1 ? e("1 send", "1 Send") : e("\(n) sends", "\(n) Sends") }
+    /// Busausgleich (v1.20.238): Multi-Out-Instrument oder eingefrorener Kanal sendet auf den Bus.
+    var busCompUnsupported: String { e("not aligned (multi-out, frozen or not connected)", "nicht ausgeglichen (Multi-Out, eingefroren oder nicht angeschlossen)") }
+    var busInputHelp:        String { e("Bus input: sum of all sends to this bus", "Bus-Eingang: Summe aller Sends auf diesen Bus") }
+    var settingsFolderChoose: String { e("Change…", "Ändern…") }
+    var settingsFolderChoosePrompt: String { e("Use Folder", "Ordner verwenden") }
+    var settingsFolderShow:  String { e("Show in Finder", "Im Finder zeigen") }
+    var settingsFolderReset: String { e("Default", "Standard") }
+    var settingsFolderHint:  String { e("Save, open, loop import/export and the Logic export start here, in the subfolders Projects, Loops and Logic Export. Existing files are not moved.",
+                                        "Speichern, Öffnen, Loop-Import/-Export und der Logic-Export beginnen hier, in den Unterordnern Projekte, Loops und Logic-Export. Vorhandene Dateien werden nicht verschoben.") }
+    var settingsSampleRate:  String { e("Sample rate", "Abtastrate") }
+    var settingsSampleRateHint: String { e("Applies to the audio device (as in Logic). Audio files at another rate stay silent.",
+                                           "Gilt für das Audiogerät (wie in Logic). Audiodateien mit anderer Rate bleiben still.") }
+    func sampleRateLabel(_ r: Double) -> String {
+        let k = r / 1000
+        return k == k.rounded() ? "\(Int(k)) kHz" : String(format: "%.1f kHz", k)
+    }
     var settingsIOBuffer:    String { e("I/O buffer", "Puffergröße") }
     var settingsIOBufferAuto: String { e("Device", "Gerät") }
     var settingsIOBufferStopped: String { e("Change only while stopped.", "Änderbar nur bei gestopptem Transport.") }
@@ -1054,61 +1794,46 @@ struct Str {
 
     // MARK: - Step length quick select (label, tooltip)
 
-    func ratioOption(num: Int, den: Int) -> (label: String, tooltip: String) {
-        switch (num, den) {
-        case (1, 2): return (e("32nd", "32tel"),
-                             e("Thirty-second — half as long as a sixteenth  (1:2)",
-                               "Zweiunddreißigstel — halb so lang wie eine Sechzehntel  (1:2)"))
-        case (4, 7): return (e("Septuplet÷", "Septole÷"),
-                             e("Sixteenth septuplet — 7 notes in the space of 4 sixteenths, shorter step  (4:7)",
-                               "Sechzehntelseptole — 7 Noten auf 4 Sechzehntel, Step kürzer  (4:7)"))
-        case (2, 3): return (e("16th·Triplet", "16t·Triole"),
-                             e("Sixteenth triplet — 3 notes in the space of 2 sixteenths  (2:3)",
-                               "Sechzehnteltriole — 3 Noten auf den Raum von 2 Sechzehnteln  (2:3)"))
-        case (3, 4): return (e("Quadruplet÷", "Quartole÷"),
-                             e("Sixteenth quadruplet — 4 notes in the space of 3 sixteenths  (3:4)",
-                               "Sechzehntelquartole — 4 Noten auf den Raum von 3 Sechzehnteln  (3:4)"))
-        case (4, 5): return (e("Quintuplet÷", "Quintole÷"),
-                             e("Sixteenth quintuplet — 5 notes in the space of 4 sixteenths  (4:5)",
-                               "Sechzehntelquintole — 5 Noten auf den Raum von 4 Sechzehnteln  (4:5)"))
-        case (8, 9): return (e("Nonuplet÷", "Nonole÷"),
-                             e("Sixteenth nonuplet — 9 notes in the space of 8 sixteenths  (8:9)",
-                               "Sechzehntelnonole — 9 Noten auf den Raum von 8 Sechzehnteln  (8:9)"))
-        case (1, 1): return (e("16th", "16tel"),
-                             e("Sixteenth — reference value, normal step  (1:1)",
-                               "Sechzehntel — Referenzwert, normaler Step  (1:1)"))
-        case (9, 8): return (e("Nonuplet×", "Nonole×"),
-                             e("Stretched nonuplet — 8 notes in the space of 9 sixteenths  (9:8)",
-                               "Nonole gedehnt — 8 Noten auf den Raum von 9 Sechzehnteln  (9:8)"))
-        case (5, 4): return (e("Quintuplet×", "Quintole×"),
-                             e("Stretched quintuplet — 4 notes in the space of 5 sixteenths  (5:4)",
-                               "Quintole gedehnt — 4 Noten auf den Raum von 5 Sechzehnteln  (5:4)"))
-        case (4, 3): return (e("8th·Triplet", "8t·Triole"),
-                             e("Eighth triplet — 3 notes in the space of 2 eighths (= 4 sixteenths)  (4:3)",
-                               "Achteltriole — 3 Noten auf den Raum von 2 Achteln (= 4 Sechzehntel)  (4:3)"))
-        case (3, 2): return (e("dot.16th", "pkt.16tel"),
-                             e("Dotted sixteenth — sixteenth plus thirty-second  (3:2)",
-                               "Punktierte Sechzehntel — Sechzehntel + Zweiunddreißigstel  (3:2)"))
-        case (7, 4): return (e("Septuplet×", "Septole×"),
-                             e("Stretched septuplet — 4 notes in the space of 7 sixteenths  (7:4)",
-                               "Septole gedehnt — 4 Noten auf den Raum von 7 Sechzehnteln  (7:4)"))
-        case (2, 1): return (e("8th", "8tel"),
-                             e("Eighth note — twice as long as a sixteenth  (2:1)",
-                               "Achtelnote — doppelt so lang wie eine Sechzehntel  (2:1)"))
-        default:     return ("\(num):\(den)", "\(num):\(den)")
-        }
-    }
-
     // MARK: - Fehlermeldungen (Preset-I/O, MIDI)
 
     var errorTitle:          String { e("Error", "Fehler") }
     var ok:                  String { e("OK", "OK") }
     func errPresetLoad(_ reason: String) -> String { e("Preset could not be loaded: \(reason)",
                                                        "Preset konnte nicht geladen werden: \(reason)") }
+    func errSongRegions(_ scene: Int) -> String { e("section \(scene) of the song has invalid clips", "Abschnitt \(scene) des Songs enthält ungültige Clips") }
     var errPresetNoPatterns: String { e("no patterns", "keine Patterns enthalten") }
     func errPresetTooManyChannels(_ n: Int, max: Int) -> String {
         e("\(n) channels, at most \(max) possible", "\(n) Kanäle, höchstens \(max) möglich")
     }
+    func errPresetTrackOnLinear(_ track: String) -> String {
+        e("track \"\(track)\" plays on a linear audio track", "Spur „\(track)“ spielt auf eine lineare Audiospur")
+    }
+    var linearRegionLimitTake: String { e("Linear track: region limit reached, the recording stays in the Audio Files folder",
+                                          "Lineare Spur: Höchstzahl an Regionen erreicht, die Aufnahme bleibt im Ordner Audiodateien") }
+    var versionChangedMeanwhile: String { e("The project changed while the version was being saved — nothing was restored",
+                                            "Das Projekt hat sich beim Sichern der Version geändert — nichts wiederhergestellt") }
+    var linearBusyReplace: String { e("A linear audio track is recording — stop the recording first",
+                                      "Eine lineare Audiospur nimmt auf — erst die Aufnahme beenden") }
+    var undoWhileLinearTake: String { e("Undo waits: an audio take is still being recorded or written",
+                                        "Rückgängig wartet: eine Audioaufnahme läuft oder wird noch geschrieben") }
+    var linearUnsettledTitle: String { e("Recording not completed", "Aufnahme nicht abgeschlossen") }
+    var linearUnsettledMessage: String { e("A take of a linear audio track could not be completed in time. Its file stays in the Audio Files folder but may be incomplete and does not appear as a region.",
+                                           "Ein Take einer linearen Audiospur ließ sich nicht rechtzeitig abschließen. Seine Datei bleibt im Ordner Audiodateien, kann aber unvollständig sein und erscheint nicht als Region.") }
+    var linearUnsettledContinue: String { e("Continue anyway", "Trotzdem fortfahren") }
+    // Beenden abgelehnt (v1.20.316): immer mit Grund.
+    var quitRefusedTitle: String { e("FIRSTofFIFTH was not quit", "FIRSTofFIFTH wurde nicht beendet") }
+    var quitRefusedPerformance: String { e("The performance recording could not be stopped within 5 seconds. Stop the transport and quit again.",
+                                           "Die Performance-Aufnahme ließ sich nicht innerhalb von 5 Sekunden anhalten. Bitte den Transport anhalten und noch einmal beenden.") }
+    var quitRefusedRecording: String { e("A recording on a linear track is still running. Disarm the track (REC) and quit again.",
+                                         "Auf einer linearen Spur läuft noch eine Aufnahme. Bitte die Spur entschärfen (REC) und noch einmal beenden.") }
+    var quitRefusedChangedWhileSaving: String { e("The project changed while saving (for example a new recording). Quit again to save the new state.",
+                                                  "Das Projekt hat sich beim Speichern geändert (zum Beispiel durch eine neue Aufnahme). Bitte noch einmal beenden, damit der neue Stand gesichert wird.") }
+    var quitRefusedNewPerformance: String { e("A performance was recorded while the dialog was open. Quit again to decide about it.",
+                                              "Während der Abfrage kam eine Performance-Aufnahme dazu. Bitte noch einmal beenden, um darüber zu entscheiden.") }
+    var quitWaitingPerformance: String { e("Quitting: finishing the performance recording …", "Beenden: Performance-Aufnahme wird abgeschlossen …") }
+    var quitWaitingRecording: String { e("Quitting: finishing the recordings of the linear tracks …", "Beenden: Aufnahmen der linearen Spuren werden abgeschlossen …") }
+    var linearCycleTooShort: String { e("Cycle shorter than 0.25 s: linear tracks may drop out and recordings miss passes",
+                                        "Cycle kürzer als 0,25 s: lineare Spuren können aussetzen, Aufnahmen Durchgänge verlieren") }
     func errPresetTrackOnAux(_ track: String) -> String {
         e("track \"\(track)\" plays on an aux channel", "Spur „\(track)“ spielt auf einen Aux-Kanal")
     }
@@ -1125,7 +1850,6 @@ struct Str {
 
     // MARK: - KI-Assistent (v1.20.54)
 
-    var assistantMenuItem:   String { e("AI Assistant", "KI-Assistent") }
     var assistantSettings:   String { e("Way and server", "Weg und Server") }
     var assistantCheckServer: String { e("Check connection", "Verbindung prüfen") }
     var assistantPickModel:  String { e("Choose a model of the server", "Modell des Servers wählen") }
@@ -1279,18 +2003,33 @@ struct Str {
         var t = e("\(i.channel)\(i.isNew ? " (new)" : ""): \(i.plugin)", "\(i.channel)\(i.isNew ? " (neu)" : ""): \(i.plugin)")
         if let p = i.preset { t += " · Preset „\(p)“" }
         if let k = i.sound { t += e(" · sound „\(k)“", " · Klang „\(k)“") }
+        if let c = i.cardinal {
+            t += e(" · Cardinal patch: \(c.modules) modules, \(c.cables) cables, \(c.voices) voice(s)",
+                   " · Cardinal-Patch: \(c.modules) Module, \(c.cables) Kabel, \(c.voices) Stimme(n)")
+            if !c.about.isEmpty { t += "\n" + c.about }
+        }
         if i.parameters > 0 { t += e(" · \(i.parameters) controls", " · \(i.parameters) Regler") }
         if !i.effects.isEmpty { t += " · FX: " + i.effects.joined(separator: ", ") }
         return t
+    }
+    func assistantBusLine(_ b: AssistantPreview.Bus) -> String {
+        var t = "Bus " + b.name + (b.isNew ? e(" (new)", " (neu)") : "")
+        if let fx = b.effects { t += " · FX: " + (fx.isEmpty ? "–" : fx.joined(separator: ", ")) }
+        return t
+    }
+    func assistantSendLine(_ snd: AssistantPreview.Send) -> String {
+        "Send \(snd.from) → \(snd.to) · \(Int(snd.decibels.rounded())) dB · " + (snd.pre ? "Pre-Fader" : "Post-Fader")
     }
     func assistantSoundSet(_ r: AssistantSoundReport) -> String {
         var parts: [String] = []
         if let p = r.preset { parts.append("Preset „\(p)“") }
         if let k = r.catalogSound { parts.append(e("sound „\(k)“", "Klang „\(k)“")) }
+        if r.cardinalPatch == true { parts.append(e("Cardinal patch", "Cardinal-Patch")) }
         if r.applied > 0 { parts.append(e("\(r.applied) controls", "\(r.applied) Regler")) }
         var t = e("Sound of \(r.channel): ", "Klang von \(r.channel): ") + (parts.isEmpty ? e("unchanged", "unverändert") : parts.joined(separator: ", "))
         if let m = r.missingPreset { t += e(" · preset „\(m)“ not found", " · Preset „\(m)“ nicht gefunden") }
         if let k = r.failedCatalogSound { t += e(" · sound „\(k)“ did not reach the instrument", " · Klang „\(k)“ kam nicht beim Instrument an") }
+        if r.cardinalPatch == false { t += e(" · the Cardinal patch did not reach the instrument", " · der Cardinal-Patch kam nicht beim Instrument an") }
         if r.instrumentUnavailable { t += e(" · the instrument could not be loaded, the sound was not set", " · das Instrument ließ sich nicht laden, der Klang wurde nicht eingestellt") }
         if !r.missingParameters.isEmpty {
             t += e(" · not found: ", " · nicht gefunden: ") + r.missingParameters.prefix(8).joined(separator: ", ")
@@ -1300,7 +2039,6 @@ struct Str {
     var assistantTitle:      String { e("AI Assistant", "KI-Assistent") }
     var assistantIntro:      String { e("Describe the project or pattern you want. The AI writes a recipe, FIRSTofFIFTH checks it and shows a preview. Nothing is loaded before you click Adopt.",
                                         "Beschreibe das Projekt oder Pattern, das du willst. Die KI schreibt ein Rezept, FIRSTofFIFTH prüft es und zeigt eine Vorschau. Geladen wird erst, wenn du auf Übernehmen klickst.") }
-    var assistantTarget:     String { e("Destination", "Ziel") }
     var assistantNewProject: String { e("New project", "Neues Projekt") }
     func assistantSlot(_ name: String, used: Bool) -> String {
         used ? e("Pattern \(name) (in use)", "Pattern \(name) (belegt)") : "Pattern \(name)"
@@ -1453,14 +2191,11 @@ struct Str {
     var assistantEffortXHigh: String { e("very long", "sehr lang") }
     var assistantServerHint: String { e("An OpenAI-compatible server, e.g. Ollama: https://server:8443/v1. Plain http only on this Mac. Local models are slow; FIRSTofFIFTH waits up to 5 minutes. Choose a model with at least 32k context (with Ollama e.g. a variant with num_ctx 32768); a smaller context cuts the request off.",
                                         "Ein OpenAI-kompatibler Server, zum Beispiel Ollama: https://server:8443/v1. Unverschlüsseltes http nur auf diesem Mac. Lokale Modelle sind langsam; FIRSTofFIFTH wartet bis zu 5 Minuten. Wähle ein Modell mit mindestens 32k Kontext (bei Ollama z. B. eine Variante mit num_ctx 32768); ein kleinerer Kontext schneidet die Anfrage ab.") }
-    var assistantWish:       String { e("Your wish", "Dein Wunsch") }
     var assistantWishExample: String { e("For example: Techno at 128 BPM in A minor, bass line in eighths, hi-hat with swing, two patterns and a song.",
                                          "Zum Beispiel: Techno mit 128 BPM in A-Moll, Bassline in Achteln, Hi-Hat mit Swing, zwei Patterns und ein Song.") }
     var assistantSend:       String { e("Send", "Senden") }
     var assistantCancel:     String { e("Stop", "Anhalten") }
     var assistantCopyRequest: String { e("Copy request", "Anfrage kopieren") }
-    var assistantAnswer:     String { e("Answer of the AI", "Antwort der KI") }
-    var assistantCheck:      String { e("Check answer", "Antwort prüfen") }
     var meterStopFirst: String { e("The time signature can only change while stopped. Stop playback first.",
                                    "Die Taktart lässt sich nur im Stillstand ändern. Bitte zuerst die Wiedergabe anhalten.") }
     var patternSwitchBusy: String { e("Playback is starting or stopping. Please choose the pattern again.",
@@ -1491,9 +2226,6 @@ struct Str {
           "Fehlerliste kopiert (\(used) von \(ProjectAssistant.maximumRequests)). Füge die neue Antwort unten ein.")
     }
     var assistantRepairTitle: String { e("The recipe has errors:", "Das Rezept hat Fehler:") }
-    func assistantSendRepair(_ used: Int) -> String {
-        e("Send errors back (\(used + 1) of \(ProjectAssistant.maximumRequests))", "Fehler zurückschicken (\(used + 1) von \(ProjectAssistant.maximumRequests))")
-    }
     var assistantCopyRepair: String { e("Copy errors", "Fehler kopieren") }
     var assistantWishInvalid: String { e("Describe your wish in 1 to 4000 characters.", "Beschreibe deinen Wunsch mit 1 bis 4000 Zeichen.") }
     var assistantNeedRequest: String { e("Copy the request first.", "Kopiere zuerst die Anfrage.") }
@@ -1557,4 +2289,226 @@ struct Str {
         case .notAnObject:   return e("The recipe must be one JSON object.", "Das Rezept muss ein JSON-Objekt sein.")
         }
     }
+}
+
+// MARK: - Plug-in-Regler und Effektmenü
+extension Str {
+    var effectCategoryAssign: String { e("Assign Category", "Kategorie zuordnen") }
+    var effectCategoryAutomatic: String { e("Automatic", "Automatisch") }
+    func effectCategory(_ category: EffectCategory) -> String {
+        switch category {
+        case .delay: return "Delay"
+        case .reverb: return e("Reverb", "Hall")
+        case .dynamics: return e("Dynamics", "Dynamik")
+        case .eq: return "EQ"
+        case .filter: return "Filter"
+        case .distortion: return e("Distortion", "Verzerrung")
+        case .modulation: return "Modulation"
+        case .pitch: return e("Pitch", "Tonhöhe")
+        case .utility: return e("Stereo / Utilities", "Stereo / Werkzeuge")
+        case .other: return e("Other", "Sonstige")
+        }
+    }
+
+    var auEmpty: String { e("No adjustable parameters", "Keine einstellbaren Parameter") }
+    var auGeneral: String { e("General", "Allgemein") }
+    func auSwitch(_ on: Bool) -> String { on ? e("On", "Ein") : e("Off", "Aus") }
+    var auFine: String { e("⌥ drag for fine adjustment", "⌥-Ziehen für Feineinstellung") }
+    var auReset: String { e("Double-click to reset", "Doppelklick für Grundwert") }
+
+    // MARK: - Kanalausgang
+    var channelOutput: String { e("Channel output", "Kanalausgang") }
+    var channelSum: String { e("Master", "Summe") }
+    var channelOutputFailed: String { e("Cannot connect channel output.", "Kanalausgang kann nicht verbunden werden.") }
+    var channelOutputStop: String {
+        e("Stop playback to change the output or remove a bus.",
+          "Zum Ändern des Ausgangs oder Löschen eines Busses die Wiedergabe stoppen.")
+    }
+    func outputReset(_ names: String) -> String {
+        e("Invalid output bus. Routed to master: " + names, "Ungültiger Ausgangsbus. Auf Summe gesetzt: " + names)
+    }
+    func busSourceCount(_ n: Int) -> String {
+        n == 1 ? e("1 source", "1 Quelle") : e("\(n) sources", "\(n) Quellen")
+    }
+    var busSourcesHelp: String { e("Bus input from channel outputs and sends", "Bus-Eingang aus Kanalausgängen und Sends") }
+
+    // MARK: - Bounce
+    var bounceMenu: String { e("Bounce…", "Bounce …") }
+    var bounceFormat: String { e("Format", "Format") }
+    var bounceDepth: String { e("Bit depth", "Bittiefe") }
+    func bounceCycleBars(_ a: Int, _ b: Int) -> String {
+        a == b ? e("Cycle · bar \(a)", "Cycle · Takt \(a)") : e("Cycle · bars \(a)–\(b)", "Cycle · Takte \(a)–\(b)")
+    }
+    var bounceOffline: String { e("Rendering offline (faster than real time) …", "Offline-Berechnung (schneller als Echtzeit) …") }
+    var bounceRange: String { e("Range", "Bereich") }
+    var bounceAll: String { e("Entire arrangement", "Ganzes Arrangement") }
+    var bounceStems: String { e("Include stems (channels, buses and aux)", "Stems einschließen (Kanäle, Busse und Aux)") }
+    var bouncePeak: String { e("Normalize to master peak", "Auf Summenspitze normalisieren") }
+    var bounceTail: String { e("Recording tail…", "Ausklang aufnehmen …") }
+    var bounceWrite: String { e("Writing files…", "Dateien schreiben …") }
+    var bounceWhyPlaying: String { e("Stop playback first.", "Erst die Wiedergabe stoppen.") }
+    var bounceWhyClock: String { e("Set the clock to INT – bounce runs on the internal clock.", "Clock auf INT stellen – Bounce läuft mit der eigenen Clock.") }
+    var bounceWhyArmed: String { e("A track is armed for recording – disarm it first.", "Eine Spur ist zur Aufnahme scharf – erst ausschalten.") }
+    var bounceWhyFreeze: String { e("A freeze is still running.", "Ein Einfrieren läuft noch.") }
+    var bounceWhyRunning: String { e("A bounce is already running.", "Ein Bounce läuft bereits.") }
+    var bounceWhyEmpty: String { e("Nothing to bounce yet – the arrangement is empty.", "Noch nichts auszugeben – das Arrangement ist leer.") }
+    var bounceWhyWrite: String { e("An automation lane is in Write mode – switch it to Read.", "Eine Automation steht auf Write – auf Read stellen.") }
+    var bounceWhyDevice: String { e("No audio output is running.", "Kein Audioausgang aktiv.") }
+    var bounceReady: String {
+        e("Select the arrangement and stop playback. Use internal clock and an active audio output. Disarm recording and turn off Write automation.",
+          "Arrangement auswählen und Wiedergabe stoppen. Interne Clock und aktiven Audioausgang verwenden. Aufnahmebereitschaft und Write-Automation ausschalten.")
+    }
+    func bounceDropReason(_ r: BounceDrop, sub: Int = 0) -> String {
+        let text: String
+        switch r {
+        case .overload: text = e("The computer could not keep up (audio overload). Close other programs or raise the buffer size.",
+                                 "Der Rechner kam nicht hinterher (Audio-Überlast). Andere Programme schließen oder Puffergröße erhöhen.")
+        case .linearStream: text = e("An audio track could not be read from disk in time.",
+                                     "Eine Audiospur kam nicht rechtzeitig von der Festplatte.")
+        case .configuration, .device: text = e("The audio device or its settings changed.", "Audiogerät oder Einstellung hat sich geändert.")
+        case .recovery: text = e("The audio engine had to restart.", "Die Audio-Engine musste neu starten.")
+        case .tempoMap: text = e("The tempo map could not be resolved.", "Die Tempokarte ließ sich nicht auflösen.")
+        case .transport: text = e("Playback was started or stopped from elsewhere.", "Die Wiedergabe wurde von anderer Stelle gestartet oder gestoppt.")
+        case .stall, .naturalEnd: text = e("The audio output stalled.", "Der Audioausgang ist stehen geblieben.")
+        default: text = e("The recorded audio was not continuous.", "Die Aufnahme war nicht lückenlos.")
+        }
+        return text + " (" + e("code", "Kennung") + " \(r.rawValue)" + (sub != 0 ? ".\(sub)" : "") + ")"
+    }
+    var bounceDrop: String { e("Bounce stopped. Check audio output, device and dropouts.",
+                                "Bounce abgebrochen. Audioausgang, Gerät und Aussetzer prüfen.") }
+    var bounceFile: String { e("Could not write bounce. Check free space, file size and folder permissions.",
+                                "Bounce konnte nicht geschrieben werden. Freien Speicher, Dateigröße und Ordnerrechte prüfen.") }
+
+    // MARK: - Punch and takes
+
+    var punch: String { e("Punch", "Punch") }
+    var punchTip: String {
+        e("Record armed linear tracks only between the cycle markers. Turn Cycle on for repeated takes.",
+          "Scharfe lineare Spuren nur zwischen den Cycle-Marken aufnehmen. Für mehrere Takes Cycle einschalten.")
+    }
+    var punchMissing: String { e("Set a cycle range first.", "Zuerst einen Cycle-Bereich setzen.") }
+    var takeEditHint: String {
+        e("To split or join, choose a take and delete the other takes first.",
+          "Zum Teilen oder Verbinden zuerst einen Take wählen und die anderen Takes löschen.")
+    }
+    var chooseTake: String { e("Choose Take", "Take wählen") }
+    var deleteOtherTakes: String { e("Delete Other Takes", "Andere Takes löschen") }
+    func takeNumber(_ n: Int) -> String { e("Take \(n)", "Take \(n)") }
+    func takeCounter<R>(_ t: RegionTakes<R>) -> String { "\(takeNumber(t.selected + 1))/\(t.count)" }
+    func takeTitle<R>(_ name: String, _ takes: RegionTakes<R>?) -> String {
+        guard let t = takes else { return name }
+        return "\(takeCounter(t))  \(name)"
+    }
+
+    // MARK: Werkzeuge (v1.20.466)
+    var newInstrument: String { e("New Instrument", "Neues Instrument") }
+    var otherMaker: String { e("Other", "Sonstige") }
+    var missingOutput: String { e("Output unavailable or mixer full. Choose a different output.", "Ausgang fehlt oder Mixer voll. Bitte anderen Ausgang wählen.") }
+    var toolTempoFirst: String { e("Set the tempo and first downbeat before importing notes. Later tempo changes shift the notes against the recording.",
+                                  "Erst Tempo und erste Eins festlegen, dann Noten übernehmen. Spätere Tempoänderungen verschieben die Noten gegenüber der Aufnahme.") }
+    var toolsSelectOne: String { e("Select one audio region", "Eine Audioregion auswählen") }
+    var toolsSetup: String { e("Set Up Tools…", "Werkzeuge einrichten …") }
+    var toolSetupHelp: String {
+        e("Copy a trusted tool folder including tool.json into Tools. Review the scripts before running the command in Terminal. FoF downloads nothing. Detection checks the description and executable only.",
+          "Kopiere den vertrauenswürdigen Werkzeugordner samt tool.json nach Tools. Prüfe die Skripte vor dem Ausführen im Terminal. FoF lädt nichts herunter. Die Erkennung prüft nur Beschreibung und ausführbares Programm.")
+    }
+    var toolCopyCommand: String { e("Copy command", "Befehl kopieren") }
+    var toolCopied: String { e("Copied", "Kopiert") }
+    var toolRefresh: String { e("Scan again", "Erneut suchen") }
+    var toolDetected: String { e("Detected", "Erkannt") }
+    var toolMissing: String { e("Missing", "Fehlt") }
+    func toolNeeds(_ name: String) -> String {
+        switch name {
+        case "liveBPM": return e("Use a liveBPM build with fof-tool support and its tool.json. Copy both into a subfolder. No bundled installer.",
+                                 "Eine liveBPM-Version mit fof-tool und zugehöriger tool.json gemeinsam in einen Unterordner kopieren. Kein mitgelieferter Installer.")
+        case "demucs": return e("Stem separation · Python 3.11–3.13 (Apple Silicon) or 3.9–3.12 (Intel), FFmpeg for the test. Internet required for setup and first use.",
+                                "Stem-Trennung · Python 3.11–3.13 (Apple Silicon) oder 3.9–3.12 (Intel), FFmpeg für den Test. Internet für Einrichtung und ersten Start.")
+        default: return (name == "drumsep" ? e("Separate drums", "Schlagzeug zerlegen") : e("Drums to MIDI", "Schlagzeug zu MIDI"))
+            + e(" · Native Python 3.10–3.12 and internet for setup.", " · Natives Python 3.10–3.12 und Internet für die Einrichtung.")
+        }
+    }
+    var loopDeleteAll: String { e("Delete Track in All Patterns", "Spur in allen Patterns löschen") }
+    var loopNewTrack: String { e("New Track", "Neue Spur") }
+    var loopReplace: String { e("Replace Recording", "Aufnahme ersetzen") }
+    func loopAffected(_ names: String) -> String {
+        e("Replacing the recording changes these patterns: \(names).", "Ersetzen ändert die Aufnahme in diesen Patterns: \(names).")
+    }
+    func loopPatternMute(_ p: String, muted: Bool, count: Int) -> String {
+        let verb = muted ? e("Unmute in pattern \(p)", "In Pattern \(p) wiedergeben") : e("Mute in pattern \(p)", "In Pattern \(p) stummschalten")
+        return verb + " · " + (count == 1 ? "1 Clip" : "\(count) Clips")
+    }
+    var loopAliasHelp: String { e("Click for pattern mute and affected clips. Double-click to edit the pattern.",
+                                   "Klick zeigt die Stummschaltung und betroffene Clips. Doppelklick öffnet das Pattern.") }
+    var toolsMenu: String { e("Tools", "Werkzeuge") }
+    var toolsNone: String { e("No tools detected", "Keine Werkzeuge erkannt") }
+    var toolsOpenFolder: String { e("Open Tools Folder", "Werkzeugordner öffnen") }
+    var toolBusy: String { e("A tool is already running", "Ein Werkzeug läuft bereits") }
+    var toolPreparing: String { e("Preparing input …", "Eingabe wird vorbereitet …") }
+    var toolRunning: String { e("Running …", "Läuft …") }
+    var toolCancel: String { e("Cancel", "Abbrechen") }
+    var toolClose: String { e("Close", "Schließen") }
+    var toolCancelled: String { e("Cancelled", "Abgebrochen") }
+    func toolFailed(_ why: String) -> String { e("Tool failed: \(why)", "Werkzeug fehlgeschlagen: \(why)") }
+    func toolApplied(_ name: String) -> String { e("Apply \(name)", "\(name) übernehmen") }
+    func toolDone(_ name: String) -> String { e("\(name): applied", "\(name): übernommen") }
+    func toolDoneSkipped(_ name: String, _ n: Int) -> String {
+        e("\(name): applied, \(n) markers skipped", "\(name): übernommen, \(n) Marker übergangen")
+    }
+    var toolSourceChanged: String { e("the region was changed meanwhile", "die Region wurde inzwischen geändert") }
+    func toolSummary(stems: Int, midi: Int, markers: Int) -> [String] {
+        var out: [String] = []
+        if stems > 0 { out.append(e("\(stems) new audio tracks", "\(stems) neue Audiospuren")) }
+        if midi > 0 { out.append(e("\(midi) new MIDI tracks", "\(midi) neue MIDI-Spuren")) }
+        if markers > 0 { out.append(e("\(markers) markers", "\(markers) Marker")) }
+        return out
+    }
+    var toolBeat: String { e("Beat", "Schlag") }
+    var toolAlignRegion: String { e("Move region so the first downbeat is on a bar", "Region so legen, dass der erste Taktanfang auf einem Takt liegt") }
+    var toolApply: String { e("Apply", "Übernehmen") }
+    var toolDiscard: String { e("Discard", "Verwerfen") }
+    func toolTempoFound(_ bpm: Double, varies: Bool) -> String {
+        let v = String(format: "%.1f", bpm)
+        return varies ? e("Tempo: \(v) BPM (median, varies)", "Tempo: \(v) BPM (Mittel, schwankt)") : e("Tempo: \(v) BPM", "Tempo: \(v) BPM")
+    }
+    func toolDownbeatAt(_ sec: Double) -> String {
+        let v = String(format: "%.2f", sec)
+        return e("First downbeat at \(v) s", "Erster Taktanfang bei \(v) s")
+    }
+}
+
+extension Str {
+    var deleteLoopTitle: String { e("Delete loop channel and tracks?", "Loop-Kanal und Spuren löschen?") }
+    var deleteLoopMessage: String {
+        e("This removes all loop tracks using this channel across all patterns. You can undo this action.",
+          "Alle Loop-Spuren dieses Kanals werden in allen Patterns gelöscht. Du kannst das rückgängig machen.")
+    }
+    var deleteLoopAction: String { e("Delete Loop Channel and Tracks", "Loop-Kanal und Spuren löschen") }
+    var deleteAudioAction: String { e("Delete Audio Track and Channel", "Audiospur und Kanal löschen") }
+    var quickNoteButton: String { e("New Quick Note", "Neue Kurznotiz") }
+    var notesButton: String { e("All Notes", "Alle Notizen") }
+    var patternArea: String { e("Pattern Editor", "Pattern-Editor") }
+    var headerDivider: String { e("Track header width", "Breite der Spurköpfe") }
+    var dockDivider: String { e("Mixer height", "Mixerhöhe") }
+    func areaAction(_ name: String, visible: Bool) -> String {
+        visible ? e("Hide \(name)", "\(name) ausblenden") : e("Show \(name)", "\(name) einblenden")
+    }
+}
+
+extension Str {
+    var stripSave: String { e("Save Channel Strip Setting…", "Kanalzug-Einstellung sichern…") }
+    var stripLoad: String { e("Load Channel Strip Setting", "Kanalzug-Einstellung laden") }
+    var auPresetSave: String { e("Save Preset…", "Preset sichern…") }
+    var auPresetLoad: String { e("Load Preset", "Preset laden") }
+    var presetFile: String { e("From File…", "Aus Datei…") }
+    var presetFolder: String { e("Show Folder", "Ordner zeigen") }
+    var presetFactory: String { e("Factory Presets", "Werkspresets") }
+    var presetUser: String { e("User Presets", "Nutzer-Presets") }
+    var presetInvalid: String { e("Invalid or unsupported setting.", "Ungültige oder nicht unterstützte Einstellung.") }
+    var presetMismatch: String { e("This preset belongs to a different plug-in.", "Das Preset gehört zu einem anderen Plug-in.") }
+    var presetUnavailable: String { e("Check that the channel is unfrozen and the plug-in is ready.",
+                                      "Bitte prüfen, ob der Kanal aufgetaut und das Plug-in bereit ist.") }
+    var stripPartial: String { e("Only compatible effects, EQ and sends were loaded.",
+                                 "Nur passende Effekte, EQ und Sends wurden geladen.") }
+    var stripBusWarning: String { e("Missing or ambiguous buses. Affected sends were skipped and an unresolved output was left unchanged.",
+                                    "Fehlende oder mehrdeutige Busse. Betroffene Sends wurden ausgelassen, ein nicht zuordenbarer Ausgang blieb unverändert.") }
 }

@@ -161,4 +161,27 @@ private final class NoteLog: @unchecked Sendable {
         #expect(ok)
         #expect(p.plan.first?.pulse == 144)
     }
+
+    /// v1.20.155: Song während der Wiedergabe eingeschaltet — Pattern C (2) läuft, Szene 1 ist A (0):
+    /// erster Wechsel am nächsten Taktstrich auf A, danach die Szenen wie gewohnt.
+    @Test func songEnteredDuringPlaybackStartsAtTheNextBar() {
+        var p = SongPlanner()
+        let song = Song(scenes: [SongScene(pattern: 0, bars: 2), SongScene(pattern: 1, bars: 1)], enabled: true, loops: true)
+        p.enterRun(scene: 0, pulse: 480)
+        let ok1 = p.schedule(song: song, playing: 2, patternCount: 16, maxDistinct: 4)
+        #expect(ok1)
+        #expect(p.plan.first == .init(pattern: 0, scene: 0, pulse: 480), "Einstieg auf Szene 1 am Taktstrich")
+        #expect(p.plan.dropFirst().first == .init(pattern: 1, scene: 1, pulse: 480 + 2 * 96), "Szene 1 zählt ab dem Einstieg")
+        // Der Einstieg ist vollzogen: der Lauf beginnt neu, kein zweiter Einstieg.
+        p.beginRun(scene: 0, pulse: 480)
+        let ok2 = p.schedule(song: song, playing: 0, patternCount: 16, maxDistinct: 4)
+        #expect(ok2)
+        #expect(p.plan.first == .init(pattern: 1, scene: 1, pulse: 480 + 2 * 96))
+        // Läuft schon das Pattern von Szene 1: kein Wechsel nötig.
+        var q = SongPlanner()
+        q.enterRun(scene: 0, pulse: 480)
+        let ok3 = q.schedule(song: song, playing: 0, patternCount: 16, maxDistinct: 4)
+        #expect(ok3)
+        #expect(q.plan.first == .init(pattern: 1, scene: 1, pulse: 480 + 2 * 96))
+    }
 }

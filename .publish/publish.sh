@@ -26,6 +26,7 @@ INCLUDE=(
   VintageSequencer/CHANGELOG.en.md
   VintageSequencer/ENGINEERING.md
   VintageSequencer/PROJECT_LOG.md
+  VintageSequencer/Support
   VintageSequencer/Tools
   VintageSequencer/VintageSequencer
   VintageSequencer/VintageSequencerTests
@@ -33,7 +34,7 @@ INCLUDE=(
   VintageSequencer/FIRSTofFIFTH.xcodeproj
 )
 # Removed again after export (user-specific Xcode state).
-EXCLUDE_GLOBS=( '*/xcuserdata' )
+EXCLUDE_GLOBS=( '*/xcuserdata' '*.profraw' )
 
 git -C "$PRIVATE" diff --quiet HEAD -- "${INCLUDE[@]}" ':!*/xcuserdata/*' || \
   print -u2 "Hinweis: uncommittete Änderungen in veröffentlichten Pfaden werden NICHT übernommen."

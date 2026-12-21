@@ -155,8 +155,7 @@ struct DrumMapTests {
             rack.loadSamplerInstrument(URL(fileURLWithPath: Self.jazz), for: id) { c.resume(returning: $0) }
         }
         #expect(failure == nil)
-        let deadline = Date().addingTimeInterval(30)
-        while rack.instrumentStatus[id] == .loading, Date() < deadline { try await Task.sleep(nanoseconds: 50_000_000) }
+        try await waitUntil(30, step: 50_000_000) { rack.instrumentStatus[id] != .loading }
         #expect(rack.instrumentStatus[id] == .ready)
         #expect(rack.channels.first { $0.id == id }?.instrument?.drumMap?.group(46) == 1)
 

@@ -16,6 +16,7 @@ import SwiftUI
 @Suite(.serialized) struct ObservationHygieneTests {
 
     private func host(_ engine: SequencerEngine) -> NSWindow {
+        engine.workspaceState.showsArrangement = false   // Pattern-Ansicht: ein neues Projekt startet seit v1.20.163 im Arrangement.
         let view = MainView()
             .environmentObject(NotesStore())
             .environmentObject(engine)
@@ -48,6 +49,31 @@ import SwiftUI
         let before = Dictionary(uniqueKeysWithValues: names.map { ($0, BodyRunCounter.shared.total($0)) })
         body()
         return Dictionary(uniqueKeysWithValues: names.map { ($0, BodyRunCounter.shared.total($0) - before[$0]!) })
+    }
+
+    @Test func zoomPreviewKeepsPlayheadIndependentWithinStepWindow() {
+        let engine = SequencerEngine()
+        let win = host(engine)
+        defer { win.contentView = nil }
+        let preview = engine.stepWidthState.preview
+        let id = UUID()
+        preview.begin(id)
+        let first = engine.currentPattern.tracks[0]
+        let before = engine.stepWidthState.size
+        let d = delta(["StepGrid", "StepRow", "StepPlayhead"]) {
+            for i in 0..<8 {
+                let w = before + Double(i)
+                let pad = VintageTheme.stepSpacing
+                preview.update(id, value: w, factor: (w + pad) / (before + pad))
+                engine.playbackDisplay.set(first.id, step: i)
+                spin(0.03)
+            }
+        }
+        #expect(d["StepGrid"] == 0)
+        #expect(d["StepRow"] == 0)
+        #expect(d["StepPlayhead"]! > 0)
+        #expect(engine.stepWidthState.size == before)
+        #expect(preview.end(id) == before + 7)
     }
 
     @Test func playheadUpdatesDoNotRerunLaneBodies() {
@@ -121,6 +147,9 @@ import SwiftUI
     @Test func scrollUpdatesDoNotRerunLaneBodies() {
         let engine = SequencerEngine()
         for t in engine.currentPattern.tracks { t.lane.stepCount = 64 }   // scrollbarer Inhalt
+        // Feste Breite: 20 × 12 pt bleiben so in einem Ausschnitt (Achtergruppen, `StepWindow.chunk`);
+        // ein Gruppenwechsel baut bewusst neu auf. Seit v1.20.150 startet die Breite bei 68.
+        engine.stepWidthState.size = 75
         let win = host(engine)
         defer { win.contentView = nil }
         let d = delta(["StepGrid", "TrackRow", "StepPlayhead"]) {
@@ -170,7 +199,7 @@ import SwiftUI
         state.size = 170
         #expect(state.size == 120)
         state.size = 5
-        #expect(state.size == 30)
+        #expect(state.size == 16)          // v1.20.150: untere Grenze 16
     }
 
     /// v1.16.2: Jeder Start beginnt in der Mitte des Schiebers; ein alter gespeicherter Wert
@@ -184,7 +213,7 @@ import SwiftUI
         }
         UserDefaults.standard.set(120.0, forKey: key)
         let state = StepWidthState()
-        #expect(state.size == 75)
+        #expect(state.size == 68)          // Mitte von 16…120 (v1.20.150)
         #expect(MaterialFaderMath.fraction(state.size, range: StepWidthState.range) == 0.5)
         state.size = 100
         #expect(UserDefaults.standard.double(forKey: key) == 120, "Verstellen schreibt nichts mehr")

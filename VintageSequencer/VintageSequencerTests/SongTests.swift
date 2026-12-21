@@ -71,15 +71,16 @@ private let gap: UInt64 = 20_000_000
         let data = try #require(engine.saveData())
         #expect(String(decoding: data, as: UTF8.self).contains("\"song\""))
 
+        // Altcodec gezielt (die Umwandlung prüft ArrangementFileTests).
         let other = SequencerEngine()
-        #expect(other.loadData(data))
+        #expect(other.loadData(data, arrangementMode: false))
         #expect(other.song == song)
         #expect(other.patterns.count == 16)
 
         // Datei aus v1.13.x: vier Patterns, kein Song.
         let old = try JSONEncoder().encode(PresetManager.PresetFile(
             bpm: 100, swing: 50, patterns: ["A", "B", "C", "D"].map { Pattern(name: $0) }))
-        #expect(other.loadData(old))
+        #expect(other.loadData(old, arrangementMode: false))
         #expect(other.song == Song() && other.patterns.count == 16)
         #expect(other.patterns.map(\.name) == Pattern.slotNames)
 

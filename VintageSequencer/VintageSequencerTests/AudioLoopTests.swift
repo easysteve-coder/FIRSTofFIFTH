@@ -534,6 +534,19 @@ private final class TakeHost: AudioLoopHost {
         f.feed(seconds: 2.0, value: value)
     }
 
+    @Test func spontaneousTakeCompactsAndRetainsPassUndo() throws {
+        let (c, h, core, f) = try make()
+        core.setPunch(in: f.h0 + barTicks / 8, out: f.h0 + barTicks * 11 / 8)
+        c.setRecording(true, for: h.id, bpm: 120, pedalUnit: 4)
+        f.feed(seconds: 3.2, value: 0.5)
+        #expect(c.settleTake(h.id))
+        let st = try #require(h.takes.first?.after)
+        #expect(st.meter == LoopMeter(beats: 5, unit: 4, origin: 24))
+        #expect(st.left.count == 2500 && core.storage === st)
+        let undo = try #require(core.undoSwapped())
+        #expect(undo.left[500] == 0)
+    }
+
     @Test func takeThenImmediateRearmYieldsTwoSteps() throws {
         let (c, h, core, f) = try make()
         take(c, h, f, value: 0.5)
@@ -578,5 +591,139 @@ private final class TakeHost: AudioLoopHost {
         #expect(c.assets[h.id] === a, "altes Material zurück")
         #expect(core.canUndo, "UNDO-Taste wie vorher")
         #expect(h.takes.count == 1)
+    }
+}
+
+@Suite(.serialized) struct LoopMeterTests {
+    private let h: UInt64 = 5_000_000_000
+    private func time(_ i: Int) -> UInt64 { h + UInt64(Double(i) * tpf) }
+
+    @Test func pedalBoundariesAndOverdub() throws {
+        let a = BarClock.Anchor(bar: 0, host: h)
+        let ticks = tps / 48
+        for (frame, pulse) in [(499, 24), (500, 24), (501, 48)] {
+            #expect(AudioLoopCore.boundary(time(frame), anchor: a, ticks: ticks, grid: 24) == pulse)
+        }
+        let clock = BarClock(); clock.beginSession()
+        let core = AudioLoopCore(barClock: clock)
+        let st = try #require(AudioLoopStorage(bars: 1, sampleRate: sr, bpm: 120, barFrames: 10000, captureUnit: 4))
+        core.bind(st)
+        core.configure(.init(), latencyFrames: 20, sampleRate: sr)
+        let f = Feeder(core: core, clock: clock, h0: h)
+        core.setPunch(in: time(499))
+        core.setRecording(true)
+        f.feed(seconds: 0.5, value: 1)
+        #expect(core.state == .armed)
+        f.feed(seconds: 2.4, value: 0.25)
+        core.punchOut(at: time(2999))
+        f.feed(seconds: 0.2, value: 0.25)
+        #expect(st.meter == LoopMeter(beats: 5, unit: 4, origin: 24))
+        #expect(st.frames == 2500 && core.isQuiescent && core.takeSerial == 1)
+        #expect(st.left[500] == 0.25)
+        let dub = try #require(st.copy())
+        core.bind(dub)
+        core.setPunch(in: time(3200), out: time(3800))
+        core.setRecording(true)
+        f.feed(seconds: 1, value: 0.5)
+        #expect(dub.left[500] == 0.75 && dub.left[900] == 0.25)
+        let undo = try #require(core.undoSwapped())
+        #expect(undo.left[500] == 0.25 && undo.meter == st.meter)
+    }
+
+    @Test func announcedStartsAtOneAndClosesItself() throws {
+        let clock = BarClock(); clock.beginSession()
+        let core = AudioLoopCore(barClock: clock)
+        let plan = LoopMeter(beats: 5, unit: 4, repeats: 2)
+        let st = try #require(AudioLoopStorage(bars: 1, sampleRate: sr, bpm: 120, barFrames: 5000,
+                                               captureUnit: 4, planned: plan))
+        core.bind(st); core.setPunch(in: time(501)); core.setRecording(true)
+        let f = Feeder(core: core, clock: clock, h0: h)
+        f.feed(seconds: 2, value: 1)
+        #expect(core.state == .armed)
+        f.feed(seconds: 5, value: 0.5)
+        #expect(core.state == .recording)
+        f.feed(seconds: 0.1, value: 1)
+        #expect(core.isQuiescent && st.frames == 5000 && st.meter?.origin == 96)
+        #expect(st.left[300] == 0.5 && st.left[4700] == 0.5)
+    }
+
+    @Test func eightyBeatsLocateCycleAndReset() throws {
+        let clock = BarClock(); clock.beginSession()
+        let core = AudioLoopCore(barClock: clock)
+        let st = try #require(AudioLoopStorage(bars: 1, sampleRate: sr, bpm: 120, barFrames: 2500,
+                                              meter: LoopMeter(beats: 5, unit: 4)))
+        for i in 0..<st.frames { st.left[i] = Float(i + 1) }
+        core.bind(st)
+        let reference = AudioLoopCore(barClock: clock)
+        let fourBars = try #require(AudioLoopStorage(bars: 4, sampleRate: sr, bpm: 120))
+        fourBars.left[0] = 1
+        reference.bind(fourBars)
+        reference.markActive(tickTime: h, spanTicks: 30 * barTicks, epoch: reference.occupancyEpoch)
+        core.markActive(tickTime: h, spanTicks: 30 * barTicks, epoch: core.occupancyEpoch)
+        var l = [Float](repeating: 0, count: 100), r = l
+        for i in stride(from: 0, through: 40000, by: 100) {
+            if i % 2000 == 0 { clock.publish(bar: i / 2000, host: time(i), pulse: i / 2000 * 96) }
+            core.renderOutput(host: time(i), frames: 100, sampleRate: sr, l: &l, r: &r)
+            if let bad = l.indices.first(where: { abs(l[$0] - Float((i + $0) % 2500 + 1)) >= 0.01 }) {
+                Issue.record("Frame \(i + bad) liefert \(l[bad])")
+                return
+            }
+            let fiveStarts = l[0] == 1
+            reference.renderOutput(host: time(i), frames: 100, sampleRate: sr, l: &l, r: &r)
+            #expect((l[0] == 1) == (i % 8000 == 0))
+            #expect((fiveStarts && l[0] == 1) == (i % 40000 == 0))
+        }
+        clock.stop(at: time(41000))
+        core.renderOutput(host: time(41000), frames: 100, sampleRate: sr, l: &l, r: &r)
+        #expect(l.allSatisfy { $0 == 0 })
+        clock.beginSession()
+        clock.publish(bar: 0, host: time(42000), pulse: 0, songPulse: 288)
+        core.renderOutput(host: time(42000), frames: 100, sampleRate: sr, l: &l, r: &r)
+        #expect(l[0] == 1001)
+        clock.publish(bar: 1, host: time(44000), pulse: 96, songPulse: 0)
+        core.renderOutput(host: time(44000), frames: 100, sampleRate: sr, l: &l, r: &r)
+        #expect(l[0] == 1)
+        var s = AudioLoopSettings(); s.resetAtBar = true
+        core.configure(s, latencyFrames: 0, sampleRate: sr)
+        clock.publish(bar: 2, host: time(46000), pulse: 192, barPulses: 144)
+        core.renderOutput(host: time(46000), frames: 100, sampleRate: sr, l: &l, r: &r)
+        #expect(l[0] == 1)
+        core.renderOutput(host: time(48500), frames: 100, sampleRate: sr, l: &l, r: &r)
+        #expect(l.allSatisfy { $0 == 0 })
+    }
+
+    @Test func changeMeterAndTempoAtAnchorInsideBlock() throws {
+        let clock = BarClock(); clock.beginSession()
+        let core = AudioLoopCore(barClock: clock)
+        let m = LoopMeter(beats: 5, unit: 4)
+        let st = try #require(AudioLoopStorage(bars: 1, sampleRate: sr, bpm: 120, barFrames: 2500, meter: m))
+        #expect(AudioLoopCore.prerenderBarFrames(st, bpm: 120, quartersPerBar: 3) == nil)
+        #expect(AudioLoopCore.prerenderBarFrames(st, bpm: 100, quartersPerBar: 3) == 3000)
+        for i in 0..<st.frames { st.left[i] = Float(i + 1) }
+        core.bind(st)
+        core.markActive(tickTime: h, spanTicks: 10 * barTicks, epoch: core.occupancyEpoch)
+        clock.publish(bar: 0, host: h, pulse: 0, barPulses: 72, pulseTicks: Int(tps / 48))
+        clock.publish(bar: 1, host: time(1500), pulse: 72, barPulses: 84, pulseTicks: Int(tps / 48))
+        var l = [Float](repeating: 0, count: 100), r = l
+        core.renderOutput(host: time(1450), frames: 100, sampleRate: sr, l: &l, r: &r)
+        #expect(l[50] == 1501 && l[99] == 1550)
+        var s = AudioLoopSettings(); s.resetAtBar = true
+        core.configure(s, latencyFrames: 0, sampleRate: sr)
+        clock.publish(bar: 2, host: time(3250), pulse: 156)
+        core.renderOutput(host: time(3200), frames: 100, sampleRate: sr, l: &l, r: &r)
+        #expect(l[49] == 1750 && l[50] == 1)
+    }
+
+    @Test func presetAndLegacy() throws {
+        let old = try JSONDecoder().decode(AudioLoopSettings.self, from: Data(#"{"bars":4}"#.utf8))
+        #expect(old.bars == 4 && old.meter == nil && old.resetAtBar == nil)
+        var s = old; s.meter = LoopMeter(beats: 7, unit: 8, origin: 12); s.resetAtBar = true; s.clamp()
+        let data = try JSONEncoder().encode(s)
+        #expect(try JSONDecoder().decode(AudioLoopSettings.self, from: data) == s)
+        let st = try #require(AudioLoopStorage(bars: 1, sampleRate: 48000, bpm: 120, barFrames: 84000, meter: s.meter))
+        st.left[1000] = 0.5
+        let file = try #require(AudioLoopCodec.encode(st, channel: UUID()))
+        let read = try #require(AudioLoopCodec.decode(file, targetSampleRate: 48000))
+        #expect(read.frames == 84000 && read.meter == s.meter && abs(read.left[1000] - 0.5) < 0.00001)
     }
 }

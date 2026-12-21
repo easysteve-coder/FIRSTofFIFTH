@@ -87,3 +87,37 @@ import Testing
         #expect(engine.rack.loopMaterial(id) != nil && engine.rack.channel(id)?.audioLoop?.bars == bars)
     }
 }
+
+extension AudioLoopFileIOTests {
+    @MainActor @Test func newLoopAndPatternMuteKeepOriginal() async throws {
+        let e = SequencerEngine()
+        let um = DocumentUndoManager()
+        um.groupsByEvent = false
+        e.undoManager = um
+        let file = try writeFile(seconds: 2, sr: 48_000, channels: 2)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let original = try #require(e.addAudioLoopTrack().first?.track.instrumentID)
+        let st = try AudioLoopFileIO.load(file, sampleRate: e.rack.loopSampleRate ?? 48_000, bpm: 120, quartersPerBar: 4).get()
+        #expect(e.rack.exchangeLoop(original, expected: nil, with: st, keepUndo: false))
+        um.beginUndoGrouping()
+        let error: AudioLoopFileIO.ImportError? = await withCheckedContinuation { c in
+            e.importAsNewLoop(file, action: "New") { c.resume(returning: $0) }
+        }
+        um.endUndoGrouping()
+        #expect(error == nil)
+        let b = try #require(e.patterns[1].tracks.last)
+        let id = try #require(b.instrumentID)
+        #expect(id != original && e.loopPatterns(id).count == e.patterns.count)
+        um.beginUndoGrouping()
+        e.setPatternLoopMute(row: b.row, pattern: 1, channel: id, muted: true, action: "B")
+        um.endUndoGrouping()
+        #expect(b.isMuted && e.patterns[0].tracks.last?.isMuted == false)
+        #expect(StepRowsModel.content(of: b, meter: .common).loopMuted)
+        um.undo()
+        #expect(!b.isMuted)
+        um.undo()
+        #expect(e.rack.channel(id) == nil && e.rack.loopMaterial(original) === st)
+        um.redo()
+        #expect(e.rack.loopMaterial(id) != nil && e.rack.loopMaterial(original) === st)
+    }
+}

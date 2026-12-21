@@ -53,9 +53,14 @@ enum PianoRollSnap: Int, CaseIterable, Identifiable {
 enum PianoRollEdit {
     static func quantize(_ notes: [MIDINote], ids: Set<UUID>, grid: Int) -> [MIDINote] {
         guard grid > 1 else { return notes }
-        return sorted(notes.map { n in
+        return quantize(notes, ids: ids) { MIDIRegionEdit.snap($0, to: grid) }
+    }
+
+    /// Quantisieren mit eigener Rasterregel (Taktraster je Takt, v1.20.232).
+    static func quantize(_ notes: [MIDINote], ids: Set<UUID>, snap: (Int) -> Int) -> [MIDINote] {
+        sorted(notes.map { n in
             guard ids.isEmpty || ids.contains(n.id) else { return n }
-            var m = n; m.start = max(0, MIDIRegionEdit.snap(n.start, to: grid)); return m
+            var m = n; m.start = max(0, snap(n.start)); return m
         })
     }
 
@@ -105,6 +110,7 @@ final class PianoRollModel: ObservableObject {
     weak var engine: SequencerEngine?
     let regionID: UUID
     private var sub: AnyCancellable?
+    private var meterSubs: [AnyCancellable] = []
     var onChange: (() -> Void)?
 
     init(track: TrackData, regionID: UUID, engine: SequencerEngine) {
@@ -116,13 +122,44 @@ final class PianoRollModel: ObservableObject {
             self.revision &+= 1
             self.onChange?()
         }
+        // Taktraster hängt am Song (Abschnitte) und an den Taktarten der Patterns (Codex R15-09).
+        meterSubs = [engine.songState.$song.dropFirst().sink { [weak self] _ in
+                         DispatchQueue.main.async { self?.revision &+= 1; self?.onChange?() } },
+                     engine.songState.$arrangement.dropFirst().sink { [weak self] _ in
+                         DispatchQueue.main.async { self?.revision &+= 1; self?.onChange?() } },
+                     engine.objectWillChange.sink { [weak self] _ in
+                         DispatchQueue.main.async { self?.onChange?() } }]
     }
 
     var s: Str { Str(UserDefaults.standard.string(forKey: "appLanguage") ?? "en") }
     var region: MIDIRegion? { track?.lane.regions.first { $0.id == regionID } }
-    var barTicks: Int { MIDITime.ticksPerBar(engine?.currentPattern.timeSignature ?? TimeSignature.common) }
-    var beatTicks: Int { MIDITime.ticksPerSixteenth * max(1, (engine?.currentPattern.timeSignature ?? .common).sixteenthsPerBeat) }
-    var gridTicks: Int { snap.ticks(barTicks: barTicks) }
+    /// Taktraster auf der Zeitachse der Spur (v1.20.232): Spur im Pattern in der Taktart ihres
+    /// Patterns (nicht des gerade gewählten), lineare Spur nach den Abschnitten des Songs.
+    var meter: TickMeter {
+        guard let td = track, let engine else { return TickMeter(uniform: .common) }
+        if td.lane.isLinear {
+            // Ohne Abschnitte 4/4 wie das Arrangement (`ArrangementLayout.pulse(ofBar:)`, Codex R15-10).
+            if let a = engine.arrangementModel { return TickMeter(arrangement: a) }
+            return TickMeter(song: engine.song, patterns: engine.patterns, fallback: .common)
+        }
+        let owner = engine.patterns.first { p in p.tracks.contains { $0 === td } } ?? engine.editedPattern
+        return TickMeter(uniform: owner.timeSignature)
+    }
+    private var regionStart: Int { region?.start ?? 0 }
+    /// Taktlänge am Beginn der Region.
+    var barTicks: Int { meter.segment(at: regionStart).barTicks }
+    /// Raster in Ticks an der Stelle `t` der Region („1/1“ = Länge des Takts dort).
+    func gridTicks(at t: Int) -> Int { snap.ticks(barTicks: meter.segment(at: regionStart + t).barTicks) }
+    var gridTicks: Int { gridTicks(at: 0) }
+    /// Rasterfang einer Lage in der Region, an jedem Taktstrich neu begonnen.
+    func snapped(_ t: Int, nearest: Bool = true) -> Int {
+        snapped(t, meter: meter, nearest: nearest)
+    }
+    func snapped(_ t: Int, meter m: TickMeter, nearest: Bool = true) -> Int {
+        let s = regionStart
+        let g = snap.ticks(barTicks: m.segment(at: s + t).barTicks)
+        return m.snap(s + t, grid: g, nearest: nearest) - s
+    }
 
     /// Hinweise höchstens alle 2 s (eine Geste meldet nicht je Mausereignis).
     private var lastHint = Date.distantPast
@@ -164,9 +201,15 @@ final class PianoRollModel: ObservableObject {
     }
 
     func quantize() {
-        let g = gridTicks
-        guard g > 1 else { return }
-        setRegion({ $0.notes = PianoRollEdit.quantize($0.notes, ids: selection, grid: g) }, undo: s.pianoRollQuantize)
+        guard snap != .off else { return }
+        let m = meter
+        // Ein Rasterpunkt am oder hinter dem Regionsende ließe die Note verstummen (Codex R15-08): dann der letzte
+        // Rasterpunkt davor. Noten, die schon hinter dem Ende lagen, bleiben dahinter.
+        let len = region?.length ?? Int.max
+        setRegion({ $0.notes = PianoRollEdit.quantize($0.notes, ids: selection) { x in
+            let q = self.snapped(x, meter: m)
+            return q >= len && x < len ? self.snapped(len - 1, meter: m, nearest: false) : q
+        } }, undo: s.pianoRollQuantize)
     }
 
     func preview(_ pitch: Int, velocity: Int = 90) {
@@ -206,6 +249,12 @@ final class PianoRollWindow: NSObject, NSWindowDelegate {
         w.makeKeyAndOrderFront(nil)
     }
 
+    /// Spur entfernt (lineare Spur, R11a-10): das Fenster schließt, keine Bearbeitung einer abgelösten Spur.
+    func closeIfEditing(_ track: TrackData) {
+        guard model?.track === track else { return }
+        window?.close()
+    }
+
     func windowWillClose(_ notification: Notification) {
         window?.contentView = nil
         model = nil
@@ -213,11 +262,11 @@ final class PianoRollWindow: NSObject, NSWindowDelegate {
 
     #if DEBUG
     var _isOpen: Bool { window?.isVisible == true }
-    func _close() { window?.close() }
     #endif
 }
 
 struct PianoRollRoot: View {
+    @AppStorage("pianoVelocityHeight") private var velocityHeight = 70.0
     @ObservedObject var model: PianoRollModel
     @AppStorage("appLanguage") private var lang: String = "en"
     private var s: Str { Str(lang) }
@@ -243,7 +292,15 @@ struct PianoRollRoot: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
             .background(VintageTheme.panelDark)
-            PianoRollCanvas(model: model)
+            GeometryReader { geo in
+                let limits = 40.0...max(40, min(300, Double(geo.size.height) - 120))
+                let h = SplitGrip.clamp(velocityHeight, limits)
+                PianoRollCanvas(model: model, velocityHeight: h)
+                    .overlay(alignment: .bottom) {
+                        SplitGrip(value: $velocityHeight, limits: limits, standard: 70, label: s.pianoRollVelocity)
+                            .padding(.bottom, h)
+                    }
+            }
             Text(s.pianoRollHint)
                 .font(.system(size: 9))
                 .foregroundColor(VintageTheme.textSecondary)
@@ -262,14 +319,27 @@ struct PianoRollRoot: View {
     }
 
     private var lengthMenu: some View {
-        let bar = model.barTicks
-        let bars = model.region.map { max(1, Int((Double($0.length) / Double(bar)).rounded())) } ?? 1
+        // Takte nach dem Taktraster der Spur (wechselnde Taktarten im Song, v1.20.232).
+        let m = model.meter
+        let bars = model.region.map { r in
+            let first = m.bar(at: r.start)
+            let end = r.start + r.length
+            let full = m.bar(at: max(r.start, end - 1)) - first + 1
+            // Gerundet wie bisher: ein angebrochener letzter Takt zählt ab der Hälfte.
+            let lastStart = m.tick(ofBar: first + full - 1)
+            let lastLen = m.segment(at: lastStart).barTicks
+            return max(1, (end - lastStart) * 2 >= lastLen ? full : full - 1)
+        } ?? 1
         return Menu {
             ForEach([1, 2, 4, 8, 16], id: \.self) { n in
                 Button(s.midiBars(n)) {
                     guard let td = model.track else { return }
                     let loop = td.lane.midiLoopTicks
-                    model.setRegion({ $0.length = max(MIDITime.ticksPerSixteenth, min(n * bar, loop - $0.start)) }, undo: s.undoRegionEdit)
+                    let m = model.meter                         // beim Ausführen frisch (Codex R15-09)
+                    model.setRegion({ r in
+                        let len = m.tick(ofBar: m.bar(at: r.start) + n) - r.start
+                        r.length = max(MIDITime.ticksPerSixteenth, min(len, loop - r.start))
+                    }, undo: s.undoRegionEdit)
                 }
             }
         } label: {
@@ -281,8 +351,9 @@ struct PianoRollRoot: View {
 
 struct PianoRollCanvas: NSViewRepresentable {
     let model: PianoRollModel
+    var velocityHeight: CGFloat = 70
     func makeNSView(context: Context) -> PianoRollNSView { PianoRollNSView(model: model) }
-    func updateNSView(_ v: PianoRollNSView, context: Context) { v.needsDisplay = true }
+    func updateNSView(_ v: PianoRollNSView, context: Context) { v.velH = velocityHeight; v.needsDisplay = true }
 }
 
 /// Zeichnung und Maus der Piano Roll in einer AppKit-Fläche (eigener Bildlauf und Zoom).
@@ -295,7 +366,7 @@ final class PianoRollNSView: NSView {
     private var scrollY: CGFloat = 0
     private let keysW: CGFloat = 54
     private let rulerH: CGFloat = 20
-    private let velH: CGFloat = 70
+    var velH: CGFloat = 70 { didSet { if velH != oldValue { clampScroll() } } }
     // Geste
     private enum Drag {
         case move(startTick: Int, startPitch: Int, copy: Bool, copied: Bool)
@@ -341,7 +412,7 @@ final class PianoRollNSView: NSView {
     // MARK: Geometrie
 
     private var gridRect: CGRect {
-        CGRect(x: keysW, y: rulerH, width: max(0, bounds.width - keysW), height: max(0, bounds.height - rulerH - velH))
+        CGRect(x: keysW, y: rulerH, width: max(0, bounds.width - keysW), height: max(0, bounds.height - rulerH - velH - SplitGrip.thickness))
     }
     private var velRect: CGRect { CGRect(x: keysW, y: bounds.height - velH, width: max(0, bounds.width - keysW), height: velH) }
     private func x(_ tick: Int) -> CGFloat { keysW + CGFloat(tick) * pxPerTick - scrollX }
@@ -354,8 +425,6 @@ final class PianoRollNSView: NSView {
         scrollX = max(0, min(max(0, len + 200 - gridRect.width), scrollX))
         scrollY = max(0, min(maxScrollY, scrollY))
     }
-    private func snapTick(_ t: Int) -> Int { MIDIRegionEdit.snap(t, to: model.gridTicks) }
-    private var newLength: Int { max(MIDITime.ticksPerSixteenth / 2, model.gridTicks > 0 ? model.gridTicks : MIDITime.ticksPerSixteenth) }
 
     override func layout() {
         super.layout()
@@ -401,7 +470,8 @@ final class PianoRollNSView: NSView {
             CGRect(x: max(g.minX, endX), y: g.minY, width: g.maxX - max(g.minX, endX), height: g.height).fill()
         }
         // Senkrechtes Raster: Takte, Schläge, Raster.
-        drawVerticalGrid(in: g, region: region)
+        let meter = model.meter
+        drawVerticalGrid(in: g, region: region, meter: meter)
         // Noten.
         for n in region.notes {
             let r = CGRect(x: x(n.start), y: y(n.pitch) + 1, width: max(3, CGFloat(n.length) * pxPerTick - 1), height: rowH - 2)
@@ -426,42 +496,51 @@ final class PianoRollNSView: NSView {
         drawPlayhead(in: g, region: region)
         ctx.restoreGState()
 
-        drawRuler(region: region)
+        drawRuler(region: region, meter: meter)
         drawKeys(in: g)
         drawVelocity(region: region, accent: accent)
     }
 
-    private func drawVerticalGrid(in g: CGRect, region: MIDIRegion) {
-        let bar = model.barTicks, beat = model.beatTicks
-        let grid = model.gridTicks
-        let step = grid > 0 && CGFloat(grid) * pxPerTick >= 6 ? grid : beat
-        var t = max(0, tick(g.minX) / step * step)
-        let last = tick(g.maxX)
-        while t <= last {
-            let xx = x(t)
-            let a: CGFloat = t % bar == 0 ? 0.30 : t % beat == 0 ? 0.13 : 0.06
-            NSColor(calibratedWhite: 1, alpha: a).setFill()
-            CGRect(x: xx, y: g.minY, width: 1, height: g.height).fill()
-            t += step
+    /// Taktstriche, Schläge und Raster je Takt in der Taktart dort (v1.20.232).
+    private func drawVerticalGrid(in g: CGRect, region: MIDIRegion, meter m: TickMeter) {
+        let from = region.start + tick(g.minX), to = region.start + tick(g.maxX)
+        var lines = m.barLines(from: m.barStart(at: max(0, from)), to: to)
+        if lines.isEmpty { lines = [(m.barStart(at: max(0, from)), m.bar(at: max(0, from)))] }
+        for (bs, b) in lines {
+            let seg = m.segment(at: bs)
+            let end = m.tick(ofBar: b + 1)
+            let grid = model.snap.ticks(barTicks: seg.barTicks)
+            let beat = seg.beatTicks
+            var step = grid > 0 && CGFloat(grid) * pxPerTick >= 6 ? grid : beat
+            if CGFloat(step) * pxPerTick < 4 { step = max(1, end - bs) }   // weit weg: nur Taktstriche
+            var t = bs
+            while t < end, t <= to {
+                if t >= from - step {
+                    let a: CGFloat = t == bs ? 0.30 : (t - bs) % beat == 0 ? 0.13 : 0.06
+                    NSColor(calibratedWhite: 1, alpha: a).setFill()
+                    CGRect(x: x(t - region.start), y: g.minY, width: 1, height: g.height).fill()
+                }
+                t += step
+            }
         }
     }
 
-    private func drawRuler(region: MIDIRegion) {
+    private func drawRuler(region: MIDIRegion, meter m: TickMeter) {
         let r = CGRect(x: keysW, y: 0, width: bounds.width - keysW, height: rulerH)
         NSColor(calibratedWhite: 0.2, alpha: 1).setFill(); r.fill()
-        let bar = model.barTicks
         let a: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedSystemFont(ofSize: 9, weight: .regular),
                                                 .foregroundColor: NSColor(calibratedWhite: 0.75, alpha: 1)]
-        var t = max(0, tick(keysW) / bar * bar)
-        while x(t) <= bounds.width {
-            let xx = x(t)
-            if xx >= keysW {
-                NSColor(calibratedWhite: 0.6, alpha: 1).setFill()
-                CGRect(x: xx, y: rulerH - 7, width: 1, height: 7).fill()
-                // Taktnummer in der Schleife der Spur (Region beginnt nicht immer bei Takt 1).
-                ("\((region.start + t) / bar + 1)" as NSString).draw(at: CGPoint(x: xx + 3, y: 3), withAttributes: a)
+        // Taktnummer auf der Zeitachse der Spur (Schleife bzw. Song), Taktlänge je Abschnitt.
+        var lastLabel = -CGFloat.infinity
+        for (t, b) in m.barLines(from: max(0, region.start + tick(keysW)), to: region.start + tick(bounds.width)) {
+            let xx = x(t - region.start)
+            guard xx >= keysW else { continue }
+            NSColor(calibratedWhite: 0.6, alpha: 1).setFill()
+            CGRect(x: xx, y: rulerH - 7, width: 1, height: 7).fill()
+            if xx - lastLabel >= 24 {
+                ("\(b + 1)" as NSString).draw(at: CGPoint(x: xx + 3, y: 3), withAttributes: a)
+                lastLabel = xx
             }
-            t += bar
         }
     }
 
@@ -513,8 +592,26 @@ final class PianoRollNSView: NSView {
     private var playheadTick: Int?
     private func tickPlayhead() {
         guard let engine = model.engine, let td = model.track, let region = model.region else { return }
-        let hit = engine.playbackDisplay.playhead(for: td.id).hit
         var new: Int?
+        // Lineare Spur (R11a-13): Lage im Stück wie die Arrangement-Anzeige.
+        if td.lane.isLinear {
+            // Lage aus dem jüngsten Taktanker des Ticks (dieselbe Song-Lage wie die Ausgabe, R11b-05).
+            // Jüngster gültiger Anker (Sitzungsende beachtet; „kein Song-Lauf“ zeigt nichts, R11c-07), Fortschritt im Takt
+            // aus HostSync (Tempo im Takt).
+            if engine.isPlaying, engine.songRunAnchor != nil, engine.playSong.isActive {   // Song aus: sofort weg (R11d-04)
+                let now = mach_absolute_time()
+                let a = engine.rack.barClock.window().anchor(at: now)
+                let st = engine.rack.hostSync.state(at: now)
+                if a.isValid, a.songPulse >= 0, a.pulse >= 0, st.moving, st.pulse >= Double(a.pulse) {
+                    let pos = Double(a.songPulse) + st.pulse - Double(a.pulse)
+                    let t = Int(pos * Double(MIDITime.ticksPerPulse)) - region.start
+                    if t >= 0, t <= region.length { new = t }
+                }
+            }
+            if new != playheadTick { playheadTick = new; needsDisplay = true }
+            return
+        }
+        let hit = engine.playbackDisplay.playhead(for: td.id).hit
         if engine.isPlaying, hit.step >= 0 {
             let loopTick = MIDIPlayheadLine.tick(hit: hit, bpm: engine.bpm, loopTicks: td.lane.midiLoopTicks)
             let t = loopTick - region.start
@@ -565,8 +662,10 @@ final class PianoRollNSView: NSView {
             drag = edge ? .resize(startTick: tick(p.x))
                         : .move(startTick: tick(p.x), startPitch: pitch(p.y), copy: e.modifierFlags.contains(.option), copied: false)
         } else if e.clickCount >= 2 || e.modifierFlags.contains(.command) {
-            let start = max(0, model.gridTicks > 0 ? tick(p.x) / model.gridTicks * model.gridTicks : tick(p.x))
-            let n = MIDINote(start: start, length: newLength, pitch: pitch(p.y), velocity: 100)
+            let start = max(0, model.snapped(tick(p.x), nearest: false))
+            let g = model.gridTicks(at: start)
+            let n = MIDINote(start: start, length: max(MIDITime.ticksPerSixteenth / 2, g > 0 ? g : MIDITime.ticksPerSixteenth),
+                             pitch: pitch(p.y), velocity: 100)
             guard model.setRegion({ $0.notes.append(n) }) else { drag = nil; needsDisplay = true; return }
             model.selection = [n.id]
             base = model.region?.notes ?? []
@@ -723,6 +822,5 @@ final class PianoRollNSView: NSView {
 
     #if DEBUG
     var _pxPerTick: CGFloat { pxPerTick }
-    func _point(tick t: Int, pitch p: Int) -> CGPoint { CGPoint(x: x(t) + 1, y: y(p) + rowH / 2) }
     #endif
 }

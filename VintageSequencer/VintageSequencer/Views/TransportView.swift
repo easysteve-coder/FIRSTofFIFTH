@@ -7,9 +7,6 @@ struct TransportView: View {
     @EnvironmentObject private var mls: MIDILearnState
     @EnvironmentObject private var stepWidthState: StepWidthState
     @EnvironmentObject private var notesStore: NotesStore
-    @State private var showSettings     = false
-    @AppStorage("showMixer") private var showMixer: Bool = false
-    @AppStorage("showAssistant") private var showAssistant: Bool = false
     @State private var showQuickCapture = false
     @State private var showNotesReader  = false
 
@@ -29,9 +26,36 @@ struct TransportView: View {
         )
     }
 
-    var body: some View {
-        HStack(spacing: 0) {
+    @State private var compact = false
 
+    var body: some View {
+        let _ = LayoutDiag.mark() ? Self._printChanges() : ()
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                transport
+                if compact { Spacer(minLength: 0) } else { tools }
+            }
+            if compact {
+                HStack(spacing: 0) { tools }
+                    .padding(.horizontal, 6)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: compact ? 148 : 100)
+        .background(GeometryReader { geo in
+            Color.clear.onValueChange(of: geo.size.width < 1440, initial: true) { compact = $0 }
+        })
+        .background(MetalSurface(tone: .darkMetal))
+        .overlay(
+            Rectangle()
+                .fill(Color.black.opacity(0.7))
+                .frame(height: 1),
+            alignment: .bottom
+        )
+    }
+
+    @ViewBuilder private var transport: some View {
+        Group {
             // ── Logo ─────────────────────────────────────────────────────
             VStack(alignment: .leading, spacing: 1) {
                 // GUI-01-R1: Produktname hat Vorrang vor Untertitel/Dateiname und wird nie gekürzt.
@@ -105,6 +129,13 @@ struct TransportView: View {
                     .shadow(color: VintageTheme.amber.opacity(ts.isPlaying ? 0.9 : 0),
                             radius: 7)
                     .animation(.easeInOut(duration: 0.12), value: ts.isPlaying)
+
+                // Im Arrangement gibt es die Performance-Aufnahme noch nicht: ausblenden statt dauerhaft grau (v1.20.480).
+                if engine.arrangementModel == nil {
+                    PerformanceRecordButton(recorder: engine.performance, engine: engine, tip: tip(s.performanceTip))
+                }
+                PunchButton(state: engine.songState, engine: engine, s: s, tip: tip(s.punchTip))
+                MetronomeButtons(state: engine.metronomeState, s: s, tip: tip)
             }
             .padding(.horizontal, 8)
 
@@ -125,7 +156,11 @@ struct TransportView: View {
                 .padding(.horizontal, 6)
 
             sep
+        }
+    }
 
+    @ViewBuilder private var tools: some View {
+        Group {
             // ── Patterns ──────────────────────────────────────────────────
             VStack(spacing: 3) {
                 // Wechsel ohne Song: nächster Taktstrich oder Ende Spur 1 (v1.18.24, E3).
@@ -153,7 +188,7 @@ struct TransportView: View {
                                 let name = Pattern.slotNames[i]
                                 Button(name) { engine.switchPattern(i) }
                                     .buttonStyle(VintagePatternButtonStyle(
-                                        isActive: ts.currentPatternIndex == i,
+                                        isActive: ts.editedPatternIndex == i,   // gezeigtes Pattern (Plan A1)
                                         isQueued: ts.queuedPatternIndex == i,
                                         compact: true))
                                     .help(tip(ts.queuedPatternIndex == i
@@ -191,13 +226,18 @@ struct TransportView: View {
 
             Spacer()
 
+            PlayModeLabel(songState: engine.songState, engine: engine)
+            AreaControls(state: engine.workspaceState, menu: false)
+            sep
+
             // ── Step-Breite: dezenter Schieber rechts (v1.13.10) ─────────────
-            // Gleiche Binding-Strecke wie zuvor: StepWidthState.size, 30…120.
+            // Gleiche Binding-Strecke wie zuvor: StepWidthState.size, 16…120.
             HStack(spacing: 4) {
                 Image(systemName: "arrow.left.and.right")
-                    .font(.system(size: 9))
-                    .foregroundColor(VintageTheme.textDim)
-                Slider(value: $stepWidthState.size, in: StepWidthState.range)
+                    .font(.system(size: 14))
+                    .foregroundColor(VintageTheme.textSecondary)
+                ZoomSlider(value: $stepWidthState.size, range: StepWidthState.range,
+                           label: s.stepWidthLabel, preview: stepWidthState.preview, viewport: engine.viewportController)
                     .controlSize(.mini)
                     .tint(VintageTheme.textDim)
                     .frame(width: 64)
@@ -210,7 +250,7 @@ struct TransportView: View {
             Button {
                 showQuickCapture.toggle()
             } label: {
-                Image(systemName: "pencil.circle")
+                Image(systemName: "square.and.pencil")
                     .font(.system(size: 15))
                     .foregroundColor(showQuickCapture
                         ? VintageTheme.textAmber
@@ -218,7 +258,8 @@ struct TransportView: View {
                     .frame(width: 28, height: 36)
             }
             .buttonStyle(.fullArea)
-            .help(tip("Quick Note  (pencil)"))
+            .accessibilityLabel(s.quickNoteButton)
+            .help(tip(s.quickNoteButton))
             .popover(isPresented: $showQuickCapture, arrowEdge: .bottom) {
                 QuickCaptureView(store: notesStore)
             }
@@ -230,7 +271,7 @@ struct TransportView: View {
                 ZStack(alignment: .topTrailing) {
                     Image(systemName: "note.text")
                         .font(.system(size: 15))
-                        .foregroundColor(VintageTheme.textSecondary)
+                        .foregroundColor(showNotesReader ? VintageTheme.textAmber : VintageTheme.textSecondary)
                         .frame(width: 28, height: 36)
                     if !notesStore.entries.isEmpty {
                         Text("\(min(notesStore.entries.count, 99))")
@@ -246,68 +287,32 @@ struct TransportView: View {
             }
             .buttonStyle(.fullArea)
             .padding(.trailing, 4)
-            .help(tip("All Notes"))
+            .accessibilityLabel(s.notesButton)
+            .help(tip(s.notesButton))
             .sheet(isPresented: $showNotesReader) {
                 NotesReaderView(store: notesStore)
             }
 
             sep
 
-            // ── Instrumenten-Rack (v1.13.0) ──────────────────────────────
-            Button {
-                showMixer.toggle()
-            } label: {
-                Image(systemName: "slider.vertical.3")
-                    .font(.system(size: 15))
-                    .foregroundColor(showMixer ? VintageTheme.textAmber : VintageTheme.textSecondary)
-                    .frame(width: 32, height: 36)
-            }
-            .buttonStyle(.fullArea)
-            .help(tip(s.rackTooltip))
-
-            // ── KI-Chat (v1.20.70): klappt neben den Kanalzügen auf ──────
-            Button {
-                // Der Chat sitzt im Mixer-Bereich: Aufklappen zeigt den Mixer mit, wenn er verborgen ist.
-                if showAssistant && showMixer { showAssistant = false }
-                else { showAssistant = true; showMixer = true }
-            } label: {
-                Image(systemName: "bubble.left.and.bubble.right")
-                    .font(.system(size: 14))
-                    .foregroundColor(showAssistant && showMixer ? VintageTheme.textAmber : VintageTheme.textSecondary)
-                    .frame(width: 32, height: 36)
-            }
-            .buttonStyle(.fullArea)
-            .help(tip(s.assistantTooltip))
-
             // ── Settings ──────────────────────────────────────────────────
             Button {
-                showSettings = true
+                SettingsWindow.shared.open(engine: engine)
             } label: {
                 Image(systemName: "gearshape")
                     .font(.system(size: 15))
                     .foregroundColor(VintageTheme.textSecondary)
-                    .frame(width: 32, height: 36)
+                    .frame(width: 28, height: 36)
             }
             .buttonStyle(.fullArea)
             .padding(.trailing, 8)
-            .help(tip(s.settingsTooltip))
-            .sheet(isPresented: $showSettings) {
-                SettingsView()
-                    .environmentObject(engine)
-            }
-            // App-Menü „Einstellungen …" (⌘,) öffnet dasselbe Blatt.
+            .accessibilityLabel(s.settingsMenuItem)
+            .help(tip(s.settingsTooltip + "  ⌘,"))
+            // App-Menü „Einstellungen …" (⌘,) öffnet dasselbe Fenster (v1.20.227: eigenes Fenster statt Blatt).
             .onReceive(NotificationCenter.default.publisher(for: .fofOpenSettings)) { _ in
-                showSettings = true
+                SettingsWindow.shared.open(engine: engine)
             }
         }
-        .frame(height: 100)
-        .background(MetalSurface(tone: .darkMetal))
-        .overlay(
-            Rectangle()
-                .fill(Color.black.opacity(0.7))
-                .frame(height: 1),
-            alignment: .bottom
-        )
     }
 
     // MARK: - Helpers
@@ -342,5 +347,121 @@ private struct LearnBlink: ViewModifier {
     private func start() {
         dim = false
         withAnimation(.easeInOut(duration: 0.5).repeatForever(autoreverses: true)) { dim = true }
+    }
+}
+
+/// Taste „Performance aufnehmen“ (v1.20.258, Etappe 7): vorgemerkt rot umrandet, während der Mitschrift rot gefüllt.
+/// Metronom und Einzähler (v1.20.333): zwei Tasten, Einstellungen per Rechtsklick.
+private struct MetronomeButtons: View {
+    @ObservedObject var state: MetronomeState
+    let s: Str
+    let tip: (String) -> String
+
+    var body: some View {
+        HStack(spacing: 2) {
+            Button { state.on.toggle() } label: {
+                Image(systemName: "metronome")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(state.on ? VintageTheme.amberBright : VintageTheme.textAmber.opacity(0.55))
+                    .frame(width: 26, height: 26)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.fullArea)
+            .help(tip(s.metronomeTip))
+            .accessibilityLabel(s.metronomeLabel)
+            .accessibilityValue(state.on ? s.stateOn : s.stateOff)
+            .contextMenu {
+                check(s.metronomeOnlyRecording, state.onlyRecording) { state.onlyRecording = true }
+                check(s.metronomeAlways, !state.onlyRecording) { state.onlyRecording = false }
+                Divider()
+                check(s.metronomeQuiet, abs(state.volume - 0.25) < 0.01) { state.volume = 0.25 }
+                check(s.metronomeMedium, abs(state.volume - 0.5) < 0.01) { state.volume = 0.5 }
+                check(s.metronomeLoud, abs(state.volume - 1) < 0.01) { state.volume = 1 }
+            }
+            Button { state.countIn.toggle() } label: {
+                Text("1234")
+                    .font(.system(size: 9, weight: .heavy, design: .monospaced))
+                    .foregroundColor(state.countIn ? VintageTheme.amberBright : VintageTheme.textAmber.opacity(0.55))
+                    .frame(width: 30, height: 26)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.fullArea)
+            .help(tip(s.countInTip))
+            .accessibilityLabel(s.countInLabel)
+            .accessibilityValue(state.countIn ? s.stateOn : s.stateOff)
+            .contextMenu {
+                ForEach([1, 2], id: \.self) { n in check(s.countInBars(n), state.countInBars == n) { state.countInBars = n } }
+            }
+        }
+    }
+
+    @ViewBuilder private func check(_ title: String, _ on: Bool, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            if on { Label(title, systemImage: "checkmark") } else { Text(title) }
+        }
+    }
+}
+
+private struct PunchButton: View {
+    @ObservedObject var state: SongState
+    let engine: SequencerEngine
+    let s: Str
+    let tip: String
+
+    var body: some View {
+        Button(s.punch) {
+            if !state.punch, (state.arrangement?.cycle ?? state.song.cycle) == nil {
+                engine.showTransportHint(s.punchMissing)
+                return
+            }
+            state.punch.toggle()
+            engine.rack.linear.refresh()
+        }
+        .buttonStyle(VintageSmallButtonStyle(isActive: state.punch, accent: .red))
+        .accessibilityAddTraits(state.punch ? .isSelected : [])
+        .help(tip)
+    }
+}
+
+private struct PerformanceRecordButton: View {
+    @ObservedObject var recorder: PerformanceRecorder
+    let engine: SequencerEngine
+    let tip: String
+    var body: some View {
+        let s = engine.strings
+        Button { engine.setPerformanceArmed(!recorder.armed) } label: {
+            Image(systemName: recorder.recording ? "record.circle.fill" : "record.circle")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundColor(recorder.armed || recorder.recording ? .red : VintageTheme.textAmber.opacity(0.7))
+                .frame(width: 26, height: 26)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.fullArea)
+        // Im Arrangement erst mit dem Pattern-Teil (Z2a-3a, Codex 118 §.400).
+        .disabled(engine.arrangementModel != nil)
+        .help(engine.arrangementModel != nil ? s.arrangementLinearOnly : tip)
+        .accessibilityLabel(s.performanceLabel)
+        .accessibilityValue(recorder.recording ? s.performanceStateRecording : recorder.armed ? s.performanceStateOn : s.performanceStateOff)
+    }
+}
+
+
+/// Was Play spielt (Plan A3): „SONG“ mit Fokus im Arrangement (und mindestens einem Abschnitt), sonst „PATTERN X“ —
+/// das gezeigte Pattern in Schleife.
+private struct PlayModeLabel: View {
+    @ObservedObject var songState: SongState
+    let engine: SequencerEngine
+    @EnvironmentObject private var ts: TransportState
+    @AppStorage("appLanguage") private var lang: String = "en"
+    @AppStorage("showTooltips") private var showTooltips: Bool = true
+    var body: some View {
+        let s = Str(lang)
+        let song = songState.song.enabled && engine.playSong.isActive   // auch rein lineare Projekte (Z1a)
+        Text(song ? s.playModeSong : s.playModePattern(Pattern.slotNames[ts.currentPatternIndex]))
+            .font(VintageTheme.monoSmall)
+            .foregroundColor(song ? VintageTheme.textAmber : VintageTheme.textSecondary)
+            .frame(minWidth: 74)
+            .help(showTooltips ? s.playModeTip : "")
+            .accessibilityLabel(s.playModeTip)
     }
 }

@@ -3,6 +3,2921 @@
 Alle nennenswerten Änderungen am Projekt, gegliedert nach Versionen.
 Format: [Semantische Versionierung](https://semver.org/lang/de/)
 
+## [1.20.486] — 2026-12-21
+
+- Aufräumen vor der Veröffentlichung: versehentlich eingecheckte Coverage-Datei (`default.profraw`, 1,8 MB) aus Quelle
+  und App-Paket entfernt; `*.profraw` steht in `.gitignore`.
+
+## [1.20.485] — 2026-12-20
+
+- **Offline-Bounce, Stufe 1 (wie Logic):** Besteht das Stück aus linearen Audiospuren, rechnet der Bounce ohne
+  Audiogerät und schneller als Echtzeit – mit Regionen (Pegel, Blenden, Überdeckung), Effekten (eigene Instanzen mit dem
+  gesicherten Klang, Latenz je Kanal ausgeglichen), Kanal-EQ, Fader, Panorama, Stumm/Solo und Summenpegel. Instrumente,
+  Patterns, Loops, Busse/Sends, Automation, Tempowechsel, Gate und Stems bleiben beim Echtzeit-Bounce; FoF wählt selbst.
+
+## [1.20.484] — 2026-12-20
+
+- **Bounce bricht nicht mehr ab, wenn eine Spur früher endet** (iMac, „Kennung 8“): Während eines Bounce schläft kein
+  Instrument ein, ein schlafendes wird geweckt. Das Einschlafen nach Stille verdrahtet den Kanal neu; sein Abgriff
+  bekam dabei eine Lücke.
+
+## [1.20.483] — 2026-12-20
+
+- **Cycle im Lineal wie in Logic** (Stephan: „fummelig“): obere Hälfte des Lineals gehört dem Cycle – ziehen setzt ihn,
+  die Mitte ziehen verschiebt ihn, einen Rand ziehen ändert die Länge, Klick schaltet ihn ein/aus. Untere Hälfte: Klick
+  spielt ab diesem Takt wie bisher. Der Cycle-Balken ist höher und leichter zu treffen.
+- **Plus an der Pattern-Zeile** öffnet ein Menü: gezeigtes Pattern einsetzen, neues Pattern hier, vorhandenes einsetzen,
+  Pattern zeigen.
+- **Bounce-Bereich nennt die Takte** („Cycle · Takte 5–8“).
+- **Takes in schmalen Regionen:** kurze anklickbare Anzeige „3/5“ statt nur Text.
+- **Abtastrate:** Hinweis nennt Datei- und Geräterate und den Weg zur Einstellung, auch bei Stücken mit Tempokarte.
+- Loop-UNDO erklärt den Unterschied zu ⌘Z; die Loop-Zeile im Arrangement sagt der Vorlesefunktion Zustand und Länge.
+
+## [1.20.482] — 2026-12-20
+
+- **Absturz nach einer Aufnahme behoben (iMac):** Zeichenflächen über die volle Breite der Zeitachse (Wellenformen,
+  MIDI-Regionen, Automation, Loop-Zeilen im Arrangement, Pattern-Abschnitte) werden in Kacheln gezeichnet. Eine einzelne
+  Fläche über der Höchstgröße der Grafikkarte (16384 Pixel, am Retina-iMac ab 8192 Punkten) brach das Programm ab.
+- **Abtastrate in den Einstellungen** (Audio, wie in Logic): die Raten, die das Gerät anbietet; gilt für das Gerät.
+  Dateien mit anderer Rate bleiben weiter still (Umwandeln folgt).
+- **Bounce nennt den Grund eines Abbruchs** mit Kennung (Überlast, Festplatte, Gerät, Lücke …). Die Prüfung der
+  Hostzeit zwischen Audioblöcken toleriert jetzt bis 2 ms (vorher 4 Frames, bei 96 kHz 0,04 ms: Abbrüche „Kennung 8“
+  je nach Interface); lückenlos bleibt über die Abtastzählung streng geprüft. Zwischenspeicher 4 s statt 2 s.
+- **Diagnose für Layout-Hänger** (nur auf Anforderung): `defaults write ~/Library/Preferences/com.firstoffifth.sequencer
+  layoutDiagnose -bool YES` schreibt Neuaufbauten der Hauptansichten nach `~/Library/Logs/FIRSTofFIFTH-layout.txt`.
+
+## [1.20.481] — 2026-12-20
+
+- **Automation von Plug-in-Reglern, Schritt 1 (Codex-Paket 20):** In der Automationszeile unter einer Spur lässt sich
+  über **Instrument/Effekt ▸ Parameter** (mit Suche) ein Plug-in-Regler wählen; Modi Aus und Read. Vorerst nur Ziele,
+  deren Wert sich sicher zurückstellen lässt (Apple Sampler Lautstärke/Stimmung, Tiefpass, Delay, EQ-Band-Bypass).
+  Beim Sichern bleibt der von Hand eingestellte Klang erhalten, auch bei Kanalzug- und Plug-in-Presets. Liegt auf
+  demselben Regler eine CC-Spur, gewinnt die CC-Spur; die Zeile nennt den Grund. Ältere Fassungen laden solche
+  Projekte ohne diese Kurven. Touch/Latch/Write folgen.
+- **Werkzeuge auffindbar (Codex-Paket 22):** Menü **Region ▸ Werkzeuge** mit denselben Einträgen wie der Rechtsklick,
+  dazu **Werkzeuge einrichten…** (zeigt erkannte und fehlende Werkzeuge mit Installationsbefehl) und Werkzeug-Ordner.
+  `tool.json` kennt optional `name_en`/`description_en`.
+- **Schlagzeug zu MIDI hörbar:** Der MIDI-Kanal der Werkzeugdatei bleibt erhalten (Kanal 10). In der Vorschau wird das
+  Ziel gewählt – vorhandenes Instrument, neues Instrument oder externes MIDI –, bei Drums mit Vorschlag eines
+  Drum-Instruments. Hinweis zur Reihenfolge (erst Tempo, dann Noten), wenn ein Tempowerkzeug installiert ist.
+- **Neue MIDI- und Step-Spur mit Instrument:** „+ ▸ Lineare MIDI-Spur“ und „Step-Spur“ bieten vorhandene
+  Instrumentkanäle, **Neues Instrument ▸** und Externes MIDI; ein Rückgängig-Schritt. Der Kopf der linearen MIDI-Spur
+  zeigt eine Ausgangs-Taste mit dem aktuellen Ziel.
+- **Loop je Abschnitt:** In der Loop-Zeile des Arrangements „In Pattern B stummschalten“ (mit Zahl der Clips), stumme
+  Flächen schraffiert. Import auf eine belegte Loop-Spur nennt die betroffenen Patterns und bietet eine neue Spur an.
+
+## [1.20.480] — 2026-12-20
+
+Bedienung nach dem Durchspielen üblicher Abläufe (Claude und Codex-Paket 21 unabhängig):
+- **Loops und Begleitspur zusammen:** Solange noch kein Pattern im Arrangement liegt, läuft das aktuelle Pattern mit
+  seinen Loop-Spuren über das ganze Stück neben den linearen Spuren mit (reine Step-Patterns nicht, damit ein lineares
+  Stück keine ungefragten Steps bekommt). Mit dem ersten Pattern-Clip gilt das Arrangement.
+  (Behebt, dass mit 1.20.476 Loops neben einer Begleitspur stumm blieben und keine Loop-Aufnahme möglich war.)
+- **Freie erste Aufnahme auch mit der Aufnahmetaste:** Die rote Taste im Loop-Kopf und R nehmen auf der ersten, leeren
+  Loop-Spur im Stillstand frei auf wie das Pedal – erster Druck beginnt, zweiter schließt die Schleife.
+- **Rechtsklick auf einen Pattern-Clip:** Pattern öffnen, **Pattern umbenennen …** (neu, mit Rückgängig), Duplizieren,
+  Pattern wählen, Löschen. Neue Clips sind so lang wie das Pattern statt immer einen Takt.
+- **Cycle auf Region setzen:** Rechtsklick auf eine MIDI-Region im Arrangement setzt den Cycle auf ihre Takte (wie Logic).
+- **Klarere Texte:** „Projekt öffnen…“ statt „Preset öffnen…“ (Verwechslung mit Plug-in-Presets), Loop-Spuren
+  „Audiodatei importieren…“ wie lineare Spuren, „Lineare MIDI-Spur hinzufügen“, neuer Hinweis im leeren Arrangement
+  (der alte beschrieb Pattern-Kacheln, die es nicht mehr gibt).
+- **Keine toten Tasten:** Die Performance-Aufnahme ist im Arrangement ausgeblendet statt dauerhaft grau.
+- **Bounce nennt den Grund**, wenn es gerade nicht geht (etwa „Eine Spur ist zur Aufnahme scharf“).
+
+## [1.20.479] — 2026-12-20
+
+- **Kanalzug-Einstellungen und Plug-in-Presets wie in Logic (Codex-Paket 18):**
+  - Rechtsklick auf den Kanalnamen im Mixer: **Kanalzug-Einstellung sichern…** und **laden ▸** (Datei `.fofstrip` im
+    FoF-Ordner unter „Kanalzüge“). Enthalten: Instrument mit Klang, Effekte mit Einstellungen und Reihenfolge, EQ,
+    Sends und Ausgang (Busse nach Namen). Nicht enthalten, wie in Logic: Fader, Panorama, Mute/Solo, Automation, Name.
+    Fehlt ein Bus, erscheint ein Hinweis. Laden ist ein Rückgängig-Schritt.
+  - Rechtsklick auf einen belegten Instrument- oder Effektplatz: **Preset sichern…** und **Preset laden ▸** als
+    `.aupreset` im Logic-Ordner – austauschbar mit Logic. Werks- und Nutzer-Presets des Plug-ins im selben Menü.
+- **5/4-Loops nachgebessert** (unabhängige Prüfung):
+  - Wird eine spontan aufgenommene Spur gelöscht oder rückgängig gemacht, fällt auch ihre Länge weg; vorher blieb sie
+    als Vorgabe stehen und die nächste Aufnahme startete erst auf der Eins. Eine im Menü gewählte Länge bleibt.
+  - Ein Tritt kurz vor dem Schlag verliert den ersten Schlag nicht mehr: der Aufnahmespeicher ist sofort bereit.
+  - Stopp und Neustart, während eine Spur scharf ist, setzen den Aufnahmebeginn in der neuen Wiedergabe neu.
+  - Mit „An der Eins neu“ beginnt auch die spontane Aufnahme auf der Eins (vorher klang sie verschoben).
+
+## [1.20.478] — 2026-12-20
+
+- **Loops in eigener Länge (Polymetrik, Codex-Paket 19):** Eine Loop-Spur kann jetzt eine Länge in Schlägen haben, etwa
+  ein 5/4-Loop über einem 4 × 4/4-Loop.
+  - **Spontan per Pedal:** Läuft das Stück oder gibt es schon Loop-Material, setzen zwei Tritte auf einer leeren Spur
+    Anfang und Ende – jeweils auf den nächsten Schlag gerundet. FoF zählt die Schläge selbst.
+  - **Vorangekündigt:** Im Längenmenü der leeren Spur „Schläge“ (1–16 im Nenner des Projekts) und Wiederholungen
+    (1–16) wählen. Ein Tritt startet auf der Eins, die Aufnahme schließt nach genau dieser Länge selbst.
+  - **Durchlaufend** (Vorgabe): Der Loop läuft gegen die Takte weiter, 5 gegen 16 Schläge treffen sich nach 80 Schlägen.
+    **An der Eins neu:** Der Loop beginnt auf jeder Takt-Eins neu, der Rest bis zur Eins bleibt still.
+  - Spurkopf, Pedalanzeige und Arrangement zeigen die Länge (etwa „5/4 ×2“); Overdub, Bounce und Logic-Export
+    berücksichtigen sie. Positionieren, Cycle und Stopp/Start finden die richtige Stelle im Loop.
+  - Datei: optionale Felder; ältere FoF-Fassungen dehnen einen solchen Loop auf einen Projekttakt.
+
+## [1.20.477] — 2026-12-20
+
+- **Pedalfenster:** Das Pedal sieht jetzt aus wie ein Sustain-Pedal – schwarzes Gehäuse, verchromter Hebel am hinteren
+  Scharnier, Kabel und Leuchtdiode. Beim Warten blinkt die Diode gelb, ist das Pedal erkannt, liegt der Hebel unten und
+  die Diode leuchtet grün.
+
+## [1.20.476] — 2026-12-20
+
+- **Begleitspur spielt immer:** Liegt lineares Audio oder MIDI auf der Zeitachse, spielt Play das Stück vom Startpunkt bis
+  zum Ende – auch wenn zuletzt in den Pattern-Editor geklickt wurde. Patterns klingen dort, wo sie im Arrangement liegen,
+  und lassen sich parallel zur Begleitspur hineinziehen. Ohne lineare Spuren spielt der Editor wie bisher die
+  Pattern-Schleife.
+- **Hänger beim Ziehen im Arrangement (iMac mit Maus):** Mit Maus zeigt macOS feste Rollbalken, die Platz wegnehmen. In
+  den ineinander liegenden Rollbereichen des Arrangements schaukelten sie sich nach dem Loslassen eines Pattern-Clips
+  gegenseitig auf – FoF zeichnete endlos neu und reagierte nicht mehr. FoF verwendet jetzt überlagernde Rollbalken
+  (erscheinen beim Rollen), wie mit Trackpad. Wer in den Systemeinstellungen „Rollbalken immer einblenden“ gewählt hat,
+  behält diese Einstellung.
+
+## [1.20.475] — 2026-12-20
+
+- **Effekte richtig einsortiert:** Das Effektmenü erkennt bekannte Bauarten auch ohne Gattungswort im Namen – etwa 1176,
+  LA-2A, Fairchild, FET, Opto, Vari-Mu als Dynamik; Plate, Spring, Shimmer, Space, Temperance als Hall; Pultec und
+  Channel Strips als EQ; Tape und Amps als Verzerrung.
+- **Eigene Zuordnung wie in Logic:** Im Effektmenü unter **Kategorie zuordnen ▸ Hersteller ▸ Plug-in** lässt sich jede
+  Kategorie selbst festlegen oder auf „Automatisch“ zurückstellen. Die Zuordnung gilt für alle Projekte.
+- **Rechtsklick auf die Aufnahme einer Loop-Spur** bietet oben **Audiodatei importieren…** – auch auf einer leeren Spur.
+
+## [1.20.474] — 2026-12-20
+
+Nach Stephans iMac-Test:
+- **Freie erste Aufnahme sichtbar:** Solange die erste Loop-Aufnahme frei läuft (Transport steht), zeigt die Wellenfläche
+  der Spur einen roten pulsierenden Rahmen mit „● AUFNAHME FREI“ und laufender Zeit, und die Aufnahmetaste leuchtet rot.
+- **Lernfenster des Pedals neu gestaltet:** dunkle FoF-Fläche, gezeichnetes Pedal mit Lampe (wartet: pulsiert bernstein,
+  erkannt: grün), Spurname, Rückmeldung mit CC, Kanal und Gerät.
+- Die Audio-Diagnose löscht Aufzeichnungen, die älter als 7 Tage sind; sie darf damit dauerhaft eingeschaltet bleiben.
+
+## [1.20.473] — 2026-12-20
+
+Bedienkonzept nach Logic (Codex-Paket 15) und mehr Sends:
+- **Bereiche einzeln ein- und ausblenden:** Arrangement (G), Pattern-Editor (E) und Mixer (X), über Knöpfe in der
+  Steuerleiste und das Menü Darstellung; eingeschaltete Bereiche sind hervorgehoben, Tooltips nennen Name und Kürzel.
+  Der KI-Assistent steht ebenfalls unter Darstellung.
+- **Einheitliche Piktogramme** in der Steuerleiste, gruppiert nach Bereichen, Werkzeugen und Einstellungen; bei schmalem
+  Fenster eine zweite Zeile statt abgeschnittener Tasten.
+- **Verschiebbare Trennbalken** mit sichtbarem Griff an sechs Stellen, u. a. zwischen KI-Assistent und Mixer und zwischen
+  Mixer und Spuren; gleiche Bedienung überall.
+- Einheitliche Begriffe in Menüs („Spur“, „löschen“), Löschgruppen abgesetzt, Löschdialoge nennen, was verschwindet.
+- **Bis zu 8 Sends je Kanalzug** (vorher 2), wie in Logic. Der Mixer zeigt nur belegte Plätze und einen freien; die
+  Höhe wächst mit dem vollsten Kanal.
+
+- **Kanalzug verschwindet mit der letzten Spur** (Codex-Paket 16): Wird die letzte Spur gelöscht, die ein Instrument
+  spielt (Step-, Drum-, Pad- oder lineare MIDI-Spur), verschwindet auch ihr Kanalzug. Rückgängig holt Spur und Kanal mit
+  Plug-in-Zustand, Effekten, Sends und Ausgang an derselben Stelle zurück. Eingefrorene Kanäle, Kanäle mit Zusatzausgängen
+  und Kanäle, die noch eine andere Spur spielt, bleiben stehen. Löschen im Mixer hat jetzt ebenfalls Rückgängig; Spuren
+  auf dem gelöschten Kanal bleiben stumm statt auf externes MIDI umzuschalten.
+- **Neue Projekte beginnen leer**, ohne die vier Step-Spuren von früher.
+
+Dateiformat: Projekte mit mehr als zwei Sends je Kanal verlieren in älteren FoF-Fassungen beim Laden die Sends ab dem
+dritten.
+
+## [1.20.472] — 2026-12-20
+
+Aufgeräumt nach Stephans Hinweis („unübersichtlich und doppelt“):
+- Die Leiste unter dem Arrangement zeigt ohne Auswahl nur noch den Hinweis und rechts Raster und Zoom. Position,
+  Wiedergabestart und Cycle stehen bereits in der Positionsanzeige und im Lineal.
+- Die Pattern-Spalte links im Arrangement ist entfernt; sie war doppelt zur Zeile „Patterns“. Rechtsklick auf eine freie
+  Stelle der Patterns-Zeile: **Neues Pattern hier** (legt einen Clip mit dem nächsten freien Pattern an und öffnet es),
+  **Pattern hier einsetzen ▸** und **Pattern im Editor zeigen ▸**. Doppelklick auf einen Pattern-Clip öffnet das Pattern.
+- **Zoomen ohne Stocken** (Codex-Paket 14): Schieber für Step-Breite, Zoom und Spurhöhe strecken beim Ziehen nur das
+  vorhandene Bild und bauen erst beim Loslassen neu auf. Rechenzeit je Schritt sinkt von bis zu 125 ms auf unter 16 ms,
+  die Abspielpunkte laufen flüssig weiter. Die Zwischenlösung aus 1.20.471 entfällt.
+
+## [1.20.471] — 2026-12-20
+
+Loop-Spur und Looper-Pedal überarbeitet (Codex-Paket 13, nach Stephans iMac-Test):
+- **Ein Pedal für alle Loop-Spuren** wie bei einer Loopstation: es bedient die gewählte Loop-Spur (Klick auf den
+  Spurkopf wählt sie, Häkchen und Hervorhebung zeigen das Ziel). Die Zuweisung gilt für das Projekt.
+- **Pedal lernen im eigenen Fenster** aus dem Kontextmenü der Spur (nicht mehr am Kanalzug): Spur, Lernzustand,
+  erkanntes Pedal mit CC, Kanal und Gerät; Abbrechen mit Taste, Escape oder Schließen. Beliebig oft hintereinander
+  lernbar, ohne Neustart von FoF oder Keyboard.
+- Der Lerntritt selbst schaltet nichts mehr (vorher konnte er Aufnahme oder Wiedergabe auslösen); Zwischenwerte eines
+  Sustain-Pedals (Halbpedal) bleiben ohne Wirkung.
+- **Anzeige im Spurkopf**, was der nächste Tritt tut: FREI (freie Aufnahme, Tempo aus der Phrase), Tempo · Takte
+  (Aufnahme im Projekttempo), PLAY oder ENDE.
+- **Spur löschen löscht ihren Kanal mit**, Rückgängig holt beide samt Aufnahme und Effekten zurück.
+- **Rechtsklick auf die Aufnahme** (Wellenform): Aufnahme löschen (mit Undo), letzten Durchlauf zurücknehmen oder
+  wiederholen, Länge.
+- Schieber für Step-Breite, Zoom und Spurhöhe geben ihre Werte gebündelt weiter; die Abspielpunkte laufen beim Ziehen
+  ruhiger weiter (die gründliche Lösung folgt).
+
+Dateiformat: neues optionales Projektfeld `looperPedal`; ältere Pedalzuweisungen an Kanälen werden beim Laden übernommen
+(bei mehreren verschiedenen gilt die erste in Mixer-Reihenfolge, mit Hinweis) und beim nächsten Speichern ersetzt. Ältere
+FoF-Fassungen ignorieren das Feld.
+
+## [1.20.470] — 2026-12-20
+
+- Audio-Diagnose zeichnet jetzt jeden Tritt des Looper-Pedals und jedes An-/Ausschalten der Loop-Aufnahme mit Herkunft
+  auf (zur Suche nach der sich selbst umschaltenden Aufnahme).
+
+## [1.20.469] — 2026-12-20
+
+Looper-Pedal nach dem ersten Test am iMac:
+- Ein Pedal, das nicht sauber schaltet (Expression-Pedal, Regler, zitternde oder prellende Kontakte), löst keine
+  Phantom-Tritte mehr aus: unten erst ab Wert 96, oben erst bis 31, Prellen unter 25 ms wird übergangen. Vorher konnte die
+  Aufnahme sich dadurch von selbst an- und ausschalten.
+- Eine sehr kurze freie Phrase füllt den Takt jetzt zwei- oder viermal hintereinander, statt ein sehr hohes Tempo zu
+  setzen (1,4 s ergeben rund 88 BPM statt 175 BPM).
+
+## [1.20.468] — 2026-12-20
+
+Nachprüfung Codex 173 an den Werkzeugen:
+- Vor jeder Übernahme erscheint eine Vorschau, auch ohne Tempo. Solange sie offen ist, startet kein zweites Werkzeug.
+- MIDI-Noten, Marker und das Ausrichten folgen der Tempokarte des Projekts (auch mit Tempowechseln im Arrangement und
+  unter externer Clock), Zählzeiten bei 6/8 und ähnlichen Taktarten stimmen.
+- Wurde die Region inzwischen verschoben oder gekürzt, oder ist eine Ergebnisdatei unlesbar, übernimmt FoF nichts und sagt
+  es, statt nur einen Teil zu übernehmen.
+- Abbrechen beendet auch Unterprozesse eines Werkzeugs. Fehlermeldungen und Fortschritt gehen nicht mehr verloren.
+- Arbeitsdateien werden danach gelöscht.
+- FoF startet nur Programme aus dem Werkzeugordner und liest Ergebnisse nur aus dem Ergebnisordner.
+
+## [1.20.467] — 2026-12-20
+
+Werkzeuge, zweiter Schritt:
+- MIDI aus Werkzeugen kommt als neue lineare MIDI-Spur an die Lage der Region (ein Undo-Schritt).
+- Liefert ein Werkzeug ein Tempo, zeigt FoF vorher eine Vorschau: halbes/doppeltes Tempo, Taktanfang um einen Schlag
+  verschieben, Region so legen, dass der erste Taktanfang auf einem Takt liegt. „Übernehmen“ oder „Verwerfen“.
+- Neue Beispielwerkzeuge im Repo (`Tools/`): „Schlagzeug zerlegen“ (Kick, Snare, Toms, Hi-Hat, Becken) und
+  „Schlagzeug zu MIDI“ (GM-Noten auf Kanal 10), beide ohne KI-Modell und ohne Download, für Apple Silicon und Intel.
+
+## [1.20.466] — 2026-12-20
+
+Werkzeug-Schnittstelle 1 (öffentlich, `Docs/WERKZEUGE.md`): FoF ruft vom Nutzer installierte Werkzeuge auf, etwa
+Stem-Trennung oder Tempoerkennung, statt sie einzubauen. Werkzeuge liegen im FoF-Ordner unter `Tools/<name>/` mit einer
+`tool.json`. Rechtsklick auf eine Audio-Region ▸ Werkzeuge ▸ <Name>: FoF übergibt den Ausschnitt der Region, zeigt den
+Fortschritt (Abbrechen jederzeit) und übernimmt das Ergebnis als einen Undo-Schritt – Stems als neue Spuren an derselben
+Lage, erkanntes Tempo als Projekttempo, Marker im Arrangement. FoF lädt selbst nichts herunter.
+
+## [1.20.465] — 2026-12-20
+
+Nachprüfung Looper (Codex 172):
+- Freie Aufnahme auf der zweiten von zwei leeren Loop-Spuren mit eigenen Pedalen klappt jetzt (der Eingang bleibt bei
+  der getretenen Spur).
+- Doppelt tippen zum Stoppen während der Wiedergabe lässt kein Stück Overdub mehr in der Schleife.
+- War FoF beim zweiten Tritt beschäftigt, läuft das Overdub nicht mehr weiter.
+- Overdub beginnt nie vor dem Tritt, auch nicht an einer Taktgrenze knapp davor.
+
+## [1.20.464] — 2026-12-20
+
+- **Punch und Takes** (Codex-Paket 4): Taste „Punch“ neben der Aufnahmetaste begrenzt die Aufnahme scharfer linearer
+  Audio- und MIDI-Spuren auf die Cycle-Marken (samplegenau bzw. pulsgenau). Mit Cycle wird jeder Durchlauf ein Take;
+  die Region zeigt den letzten, „Take 3/5“ bzw. Rechtsklick ▸ Take wählen schaltet um, „Andere Takes löschen“ räumt auf
+  (je ein Undo-Schritt). Neuer optionaler Regionsschlüssel `takes`; ältere Versionen sehen nur den gewählten Take.
+- **Looper-Pedal, Schritt 3:** Overdub beginnt genau beim Tritt und endet beim nächsten Tritt (kurze Ein-/Ausblende),
+  statt am Takt bzw. Schleifenende.
+- **Absturz behoben** (Codex-Paket 5): Laden/Neu eines Projekts oder Löschen eines Busses konnte abstürzen, wenn ein
+  ruhendes Instrument Ausgang und Send auf denselben Bus führte.
+
+## [1.20.463] — 2026-12-19
+
+Nachprüfung Looper (Codex 171):
+- Freie Aufnahme nimmt den Eingang der getretenen Spur auf, auch wenn mehrere leere Loop-Spuren mit eigenen Pedalen
+  verschiedene Eingänge haben.
+- Ein Aussetzer des Audiogeräts während der freien Aufnahme verwirft sie mit Hinweis, statt den Anfang zu verschieben.
+- Doppelt tippen oder halten gleich nach dem Schließen verwirft die frisch geschlossene Schleife samt Tempo.
+- Phrasen, die ein Tempo über 300 BPM ergäben, werden nicht übernommen (Hinweis).
+- Ändert sich die Pedal-Zuweisung während eines Tritts, verfällt dieser Tritt (kein Löschen mehr).
+
+## [1.20.462] — 2026-12-19
+
+Bounce: Ablage ▸ Bounce … (⌘B) exportiert das Arrangement oder den aktiven Cycle in Echtzeit als WAV oder AIFF (16/24
+Bit oder 32 Bit Float, Rate des Geräts). Auf Wunsch zusätzlich Stems: je hörbarem Kanal, Bus und Aux eine Datei.
+Normalisieren richtet sich nach der Spitze der Summe (gleicher Faktor für alle Stems). Der Ausklang läuft bis Stille,
+höchstens 10 s. Die Dateien landen in einem eigenen Bounce-Ordner im FoF-Audio-Ordner, der Finder zeigt ihn danach.
+Esc bricht ab und räumt auf. Gebaut von Codex (Paket 3).
+
+## [1.20.461] — 2026-12-19
+
+Looper-Pedal, Schritt 2: freie erste Aufnahme ohne voreingestelltes Tempo. Ist die Loop-Spur mit Looper-Pedal leer und
+hat keine andere Loop-Spur Material, nimmt das erste Tippen sofort auf – ohne Takt, ohne Metronom. Das zweite Tippen
+schließt die Schleife genau dort und startet die Wiedergabe. Das Projekttempo passt sich an: FoF wählt 1, 2, 4, 8 oder
+16 Takte so, dass das Tempo zwischen 70 und 140 BPM liegt. Doppelt tippen oder halten verwirft die freie Aufnahme.
+Rückgängig nimmt Schleife und Tempo zurück. Dafür bleibt der Audioeingang offen, solange ein Looper-Pedal auf eine leere
+Spur wartet (sonst ginge der Anfang verloren). Gibt es schon Material, gilt weiter Schritt 1 (Aufnahme im Takt).
+
+## [1.20.460] — 2026-12-19
+
+Kanalausgang auf einen Bus: Instrumente, Loops, Audiospuren und Aux-Kanäle lassen sich im Mixer unter dem Fader auf
+einen Bus legen statt auf die Summe – so regelt man mehrere Kanäle gemeinsam und nutzt dieselben Effekte (ersetzt
+Gruppen/VCA). Umschalten bei gestoppter Wiedergabe. Busse gehen immer auf die Summe. Beim Löschen eines Busses gehen
+seine Kanäle zurück auf die Summe; Rückgängig stellt Bus und Verbindungen wieder her. DAWproject-Export schreibt das
+Busziel mit. Neuer optionaler Kanalschlüssel `out`; ältere Versionen ignorieren ihn (Kanal spielt dort auf der Summe).
+Gebaut von Codex (Paket 2).
+
+## [1.20.459] — 2026-12-19
+
+Nachprüfung Looper-Pedal (Codex 170):
+- Das Lernen merkt sich auch Gerät und MIDI-Kanal des Pedals. Das Sustain-Pedal eines zweiten Keyboards löst den
+  Looper nicht mehr aus und bleibt beim Klavier.
+- Halten zum Löschen im Stillstand startet nicht erst die Wiedergabe: dort wirkt ein Tippen beim Loslassen.
+- Halten zählt nach der Zeit des Pedals, auch wenn FoF gerade beschäftigt ist.
+- Ohne Loop-Spur im laufenden Pattern tut das Pedal nichts mehr (vorher stoppte Halten und löschte die Schleife).
+- Wird das Pedal während des Haltens entfernt, wird nichts gelöscht.
+
+## [1.20.458] — 2026-12-19
+
+Looper-Pedal, Schritt 1: Eine Loop-Spur lässt sich mit einem Pedal bedienen wie ein Loop-Pedal.
+- Rechtsklick auf den Kanalzug der Loop-Spur ▸ „Looper-Pedal lernen“, dann das Pedal treten.
+- Tippen: Stillstand → Wiedergabe (leere Schleife: Aufnahme); Wiedergabe → Overdub; Aufnahme → Wiedergabe.
+- Doppelt tippen: Stopp, das erste Tippen wird zurückgenommen. Halten (1,5 s): Schleife löschen, rückgängig machbar.
+- Das Pedal geht nicht ans Instrument. Es steht auch im Fenster Controller-Zuweisungen.
+- Aufnahme und Overdub folgen vorerst dem Takt (Beginn am nächsten Takt, Ende am Schleifenende); freie erste Aufnahme
+  mit Tempo aus der Schleife und Overdub genau auf den Tritt folgen.
+- Neuer optionaler Kanalschlüssel `looperPedal`; ältere Versionen ignorieren ihn.
+
+Plug-ins ohne eigene Oberfläche (etwa die Apple-Effekte) zeigen statt grauer Systemschieber eine eigene FoF-Ansicht:
+Drehknöpfe mit Name und Wert, Schalter, Auswahllisten, nach Gruppen geordnet und scrollbar. Mit ⌥ fein einstellen,
+Doppelklick stellt den Grundwert her (sofern das Plug-in ihn nennt). Das Effektmenü im Kanalzug ist nach Typ geordnet
+wie in Logic (Delay, Hall, Dynamik, EQ, Filter, Verzerrung, Modulation, Tonhöhe, Werkzeuge, Sonstige), darunter nach
+Hersteller. Gebaut von Codex im eigenen Zweig (erstes paralleles Arbeitspaket).
+
+## [1.20.457] — 2026-12-19
+
+Abschluss der Prüfrunden zur Controller-Zuweisung (Codex 169): Ändert man bei gehaltenem Pedal den Wert einer
+Halten-Zuweisung, gilt der neue Wert sofort und bleibt; das Loslassen setzt danach wie gewohnt zurück.
+
+## [1.20.456] — 2026-12-19
+
+Nachprüfung Codex 168 an der Controller-Zuweisung:
+- Zugewiesene Regler und Anschläge bleiben in der Reihenfolge, in der sie gespielt wurden (ein Regler vor dem Anschlag
+  wirkt auch vor ihm); das Loslassen von Tasten und Tastern hat weiter sicheren Platz.
+- Halten bekommt bei weiter gedrücktem Pedal sofort den neuen Wert, wenn man ihn ändert.
+- Nach dem Umstellen eines Reglers geht der erste Wert eines Fußschwellers wieder hinaus.
+- Umstellen oder Löschen bei gedrücktem Pedal setzt das Ziel zuverlässig zurück, auch wenn das Einschalten noch
+  unterwegs war.
+- Lernen nimmt nur Regler, die nach dem Scharfschalten am Eingang ankamen.
+
+## [1.20.455] — 2026-12-19
+
+Nachprüfung Codex 167 an der Controller-Zuweisung:
+- Zugewiesene Regler haben eine eigene Warteschlange: viele Taster oder ein Regelfluss können das Loslassen gehaltener
+  Tasten nicht mehr verdrängen, und jeder gedrückte Taster findet für sein Loslassen sicher Platz.
+- Stellt man eine Taster- oder Halten-Zuweisung um oder löscht sie, während das Pedal unten ist, geht das Ziel auf
+  seinen Ruhewert zurück.
+- Werte eines Umschalters bei gehaltenem Pedal ändern schaltet nicht mehr zusätzlich um.
+- Beim Lernen zählt nur ein Regler, der nach dem Scharfschalten kommt.
+
+## [1.20.454] — 2026-12-19
+
+Nachprüfung Codex 166 an der Controller-Zuweisung:
+- Eine neue Zuweisung übernimmt nicht mehr den zuletzt gemeldeten Wert einer gelöschten.
+- Ein kopierter Kanal steuert eigenständig (eigene Zuweisungen); auch ältere Kopien funktionieren.
+- Ein Schaltpedal (Sostenuto, Soft, Legato usw.), das vor der Zuweisung schon am Instrument hielt, wird beim Loslassen
+  dort freigegeben – keine hängenden Noten.
+- Bei voller Warteschlange geht das Loslassen eines Tasters nicht mehr verloren.
+- Nach Änderung von Regler, Verhalten oder Plug-in beginnt die Zuweisung frisch (kein verschluckter erster Tritt).
+- Lernen bricht ab, wenn Kanal oder Plug-in während des Lernens verschwinden oder die Zuweisungen sich ändern.
+- Alle Zuweisungen aller Kanäle sind wirksam (vorher höchstens 256).
+- Nach einem Instrumententausch zeigt der Kanalzug kein falsches ◆ und die Liste keinen falschen Plug-in-Namen.
+- Das Fenster zeigt in jeder Größe alle Spalten.
+
+## [1.20.453] — 2026-12-19
+
+Controller zuweisen: Pedale und Regler des Keyboards steuern live Parameter von Instrumenten und Effekten.
+- Fenster ▸ Controller-Zuweisungen … (⌥⌘K) oder Rechtsklick im Kanalzug „Regler zuweisen (Lernen)“: Regler im Plug-in
+  bewegen, dann Pedal treten – fertig.
+- Verhalten je Zuweisung: Taster (ein Tritt, ein Kick), Umschalter (Slow ↔ Fast), Halten, Stetig (Fußschweller); bei
+  Auswahl-Parametern die Werte als Namen.
+- Ein Regler darf mehrere Ziele haben (Sustainpedal → Kick des Federhalls und Rotor des Leslie zugleich).
+- „Auch ans Instrument“ wählbar; Standard ist „nur steuern“, ein zugewiesenes Sustainpedal hält dann keine Noten.
+- Zuweisungen gehören zum Projekt (neuer optionaler Schlüssel `controls` je Kanal; ältere Versionen ignorieren ihn
+  und verlieren die Zuweisungen beim Speichern), mit Rückgängig. Fehlt das Plug-in, bleibt die Zuweisung „ohne Ziel“.
+- Live gesteuerte Plug-in-Plätze zeigen im Kanalzug ein ◆.
+- Die Werte gehen ohne Umweg über den Echtzeitweg ans Plug-in; dessen Oberfläche zeigt Umschalter, Halten und Stetig.
+
+## [1.20.452] — 2026-12-19
+
+Nachprüfung Codex 165: Liegt in einer geladenen Datei eine MIDI-Region schon hinter der Höchstlage, verschob ein
+gemeinsamer Zug nach rechts (oder ein rein senkrechter Zug) die Gruppe nach links. Jetzt bewegt sich die Gruppe nur in
+Zugrichtung oder gar nicht.
+
+## [1.20.451] — 2026-12-19
+
+Nachprüfung Codex 164 an Raster, gemeinsamem Ziehen und Zwischenablage:
+- Ein Ausschneiden, das eine laufende Aufnahme sperrt, ersetzt die Zwischenablage nicht mehr; vorher ging dabei der
+  zuvor ausgeschnittene Inhalt verloren.
+- „Einsetzen“ im Rechtsklick-Menü setzt auf der angeklickten Spur ein, nicht auf der zuletzt gewählten.
+- Nach Rückgängig eines Einsetzens geht das nächste Einsetzen wieder auf die Herkunftsspur.
+- Beim gemeinsamen Ziehen zeigt die Vorschau schon die Grenze am Stückanfang (bzw. am MIDI-Ende); die Regionen springen
+  beim Loslassen nicht mehr. Ist gar keine Bewegung möglich, bleibt alles stehen.
+- Hat der Trenner den Tastaturfokus, wirken ⌘C/⌘X/⌘V nicht mehr auf Regionen.
+
+## [1.20.450] — 2026-12-19
+
+Regionen bearbeiten, zweiter Teil (Plan kleine DAW, Schritt 3):
+- **Raster wählbar:** unten rechts neben den Zoomreglern „Raster: Aus / 1/16 / Schlag / Takt“. Gilt beim Verschieben und
+  Kürzen von Audio- und MIDI-Regionen; Schlag und Takt folgen der Taktart (in 6/8 ist ein Schlag eine Achtel). ⌥ beim
+  Ziehen schaltet das Raster ab.
+- **Gemeinsam ziehen:** Sind mehrere Regionen einer Spur gewählt, wandern beim Ziehen einer davon alle mit, als ein
+  Rückgängig-Schritt. Die früheste bleibt am Stückanfang stehen, wenn man zu weit nach links zieht.
+- **Kopieren, Ausschneiden, Einsetzen (⌘C, ⌘X, ⌘V):** im Arrangement und im Rechtsklick-Menü einer Region. Einsetzen
+  setzt die Kopie an die Startmarke, auf die gewählte Spur gleicher Art oder sonst auf die Herkunftsspur; die Abstände
+  bleiben, die eingesetzten Regionen sind danach gewählt. Im Pattern-Editor gehören die Kürzel weiter den Steps.
+
+## [1.20.449] — 2026-12-19
+
+Nachprüfung Codex 163: Geteiltes Audio schließt auch ohne Tempowechsel frame-genau an (bei manchen Tempi fehlte ein
+Frame an der Schnittstelle). Nach Rückgängig lassen sich Regionen wieder mit den Pfeiltasten verschieben. Scheitert das
+Teilen einer MIDI-Region an der Mindestlänge, nennt der Hinweis diesen Grund.
+
+## [1.20.448] — 2026-12-19
+
+Nachprüfung Codex 162 an der Regionsbearbeitung:
+- Rechtsklick auf eine Region wirkt auf diese Region (oder auf die Auswahl, wenn sie dazugehört), nie mehr auf eine
+  zuvor gewählte Region einer anderen Spur.
+- Teilen einer MIDI-Region nahe am Rand wird abgelehnt, wenn ein Teil kürzer als eine Sechzehntel würde; vorher konnte
+  sich dabei das Regionsende verschieben.
+- Stumme und klingende MIDI-Regionen lassen sich nicht mehr verbinden (das hätte stumme Noten hörbar gemacht oder
+  umgekehrt).
+- Geteiltes Audio schließt jetzt frame-genau an; unter Tempowechseln konnte ein einzelner Frame fehlen.
+- Nach Rückgängig, Löschen einer Spur oder Laden eines Projekts wirken die Befehle nur noch auf vorhandene Regionen.
+- Ein während einer Aufnahme gesperrtes Löschen behält die Auswahl und meldet den Grund.
+
+## [1.20.447] — 2026-12-19
+
+Regionen bearbeiten (Plan kleine DAW, Schritt 3, erster Teil), auf linearen Audio- und MIDI-Spuren wie in Logic:
+- Mehrfachauswahl: Klick wählt eine Region, ⇧- oder ⌘-Klick nimmt weitere derselben Spur dazu oder heraus.
+  ⌫ entfernt die ganze Auswahl in einem Schritt.
+- Neues Menü „Region“ (auch im Rechtsklick auf eine Region):
+  - **An der Startposition teilen (⌘T):** teilt die gewählten Regionen an der Startmarke. Bei MIDI wandern die Noten ab
+    der Schnittstelle in den rechten Teil; bei Audio behält der linke Teil die Ein-, der rechte die Ausblendung.
+  - **Verbinden (⌘J):** MIDI-Regionen werden zu einer, mit genau den Noten, die vorher klangen. Audio lässt sich
+    verbinden, wenn die Teile lückenlos aus derselben Aufnahme stammen (etwa nach dem Teilen).
+  - **Wiederholen (⌘R):** setzt eine Kopie der Auswahl direkt dahinter.
+- Jeder Befehl ist ein Rückgängig-Schritt; das Ergebnis ist danach gewählt.
+Noch nicht: mehrere gewählte Regionen gemeinsam ziehen, Kopieren/Einsetzen, Raster wählen.
+
+## [1.20.446] — 2026-12-19
+
+Nachprüfung Codex 161: Sehr viele verdeckte Noten in gekürzten MIDI-Regionen konnten eine hörbare Note aus der
+Vorschau verdrängen; jetzt zählen wie bei der Wiedergabe nur hörbare Noten. Ein verworfener Klick (über die Clipgrenze
+gezogen oder in der Nachbarzeile losgelassen) beendet die Klickfolge, ein danach folgender Einzelklick öffnet nichts.
+
+## [1.20.445] — 2026-12-19
+
+Nachprüfung Codex 160 an den Step-Zeilen im Arrangement:
+- Ein Klick wählt nur, wenn Drücken und Loslassen denselben Alias treffen und die Maus nicht weggezogen wurde; Escape
+  bricht ab. Ein Doppelklick öffnet das Pattern nur, wenn beide Klicks denselben Alias trafen.
+- Ein Anschlag genau am Ende eines Clips erscheint nicht mehr als Strich darin; Striche ragen nicht mehr über den
+  rechten Rand hinaus.
+- VoiceOver zeigt den Fokusrahmen an der Stelle des jeweiligen Alias.
+
+## [1.20.444] — 2026-12-19
+
+Nachprüfung Codex 159 an den Step-Zeilen im Arrangement:
+- Krumme Steplängen (etwa 4/5 Sechzehntel) verrutschen in der Vorschau nicht mehr von Durchlauf zu Durchlauf.
+- MIDI-Schleifen zeigen keine Noten mehr hinter einem gekürzten Regions- oder Schleifenende und keine aus stummen
+  Regionen.
+- Eine geänderte Gruppierung der Taktart (etwa 3+2+3 zu 3+3+2) erscheint sofort, auch über Rückgängig.
+- Weniger Arbeit bei großen Arrangements: eine Zeichenfläche je Zeile, eingeklappt ruht die Vorschau.
+- VoiceOver nennt bei jedem Alias die Spur und bietet „Pattern öffnen“ an; die Klapptaste ist größer.
+
+## [1.20.443] — 2026-12-19
+
+Step-Spuren im Arrangement (Plan kleine DAW, Schritt 2): Unter der Pattern-Spur steht jetzt jede Step-Spur als eigene
+Zeile, wie in Logic. Jeder Pattern-Clip erscheint dort als Alias (gestrichelter Rahmen) in allen Zeilen, deren Spur im
+Pattern vorkommt, mit den gesetzten Steps als Striche; MIDI-Schleifen zeigen ihre Noten, CC- und Audio-Loop-Spuren eine
+Fläche. Ändert man ein Pattern, ändern sich alle Aliase mit. Klick wählt den Clip, Doppelklick öffnet das Pattern;
+verschoben und kopiert wird weiter in der Pattern-Spur. Der Pfeil im Kopf der Pattern-Spur blendet die Zeilen aus.
+Die Vorschau liest jede Spur vorwärts ab Clipbeginn (Laufrichtung und Clip-Phase sind nicht berücksichtigt).
+
+## [1.20.442] — 2026-12-19
+
+Nachprüfung Codex 158: keine Produktfehler mehr; die Prüfungen sind genauer. Der Wechsel aus einem leeren Pattern wird
+mit exakter Notenzeit und dem Nachziehen der Anzeige geprüft, die Mindesthöhe der Audiospur unabhängig vom Sollwert.
+
+## [1.20.441] — 2026-12-19
+
+Nachprüfung Codex 157:
+- Sehr kurze Regionen (etwa Viertel bei kleinstem Zoom) überlappen ihre Nachbarn nicht mehr; die anklickbare Fläche
+  folgt genau Anfang und Ende, eine dünne Linie zeigt winzige Regionen.
+- Beim Kürzen einer MIDI-Region bleibt der Griff bis zum Loslassen, auch wenn die Region dabei schmal wird.
+- Audiospuren werden nicht niedriger als ihre Grundhöhe, damit der Spurkopf keine Tasten abschneidet; MIDI- und
+  Pattern-Spuren lassen sich weiter verkleinern.
+
+## [1.20.440] — 2026-12-19
+
+Spurhöhe im Arrangement: ein zweiter Schieberegler unten rechts (Pfeil hoch/runter) macht die Spuren niedriger oder
+bis zum Vierfachen höher, wie der senkrechte Zoom in Logic. Kopf und Spur bleiben dabei auf gleicher Höhe.
+
+Nachprüfung Codex 156:
+- „Ende Spur 1“ mit einem leeren Pattern: ein angewählter Patternwechsel blieb für immer vorgemerkt. Er greift jetzt am
+  nächsten Taktstrich, auch wenn die letzte Spur während der Vormerkung gelöscht wird.
+- Die letzte Spur lässt sich jetzt auch über das Rechtsklick-Menü löschen (auch eingeklappt und als Audio-Loop-Zeile).
+- „Ganzes Stück einpassen“ springt immer an den Anfang, auch wenn die Breite schon passte.
+- Bei kleinstem Zoom überdecken sich kurze MIDI- und Audio-Regionen nicht mehr; der Griff zum Kürzen erscheint erst,
+  wenn die Region breit genug ist.
+- Ein offenes Farbfenster schreibt nichts mehr auf eine inzwischen gelöschte lineare MIDI-Spur (sonst entstand ein
+  unsichtbarer Undo-Schritt).
+
+## [1.20.439] — 2026-12-19
+
+Erster Schritt zur kleinen DAW:
+- Lineare Audio- und MIDI-Spuren haben eine wählbare Farbe: Klick auf den Farbstreifen im Spurkopf oder „Farbe …“ im
+  Rechtsklick-Menü. Regionen und Pattern-Zeilen zeigen die Farbe. Neue lineare MIDI-Spuren starten in Indigo; die
+  Farbe der MIDI-Spur lässt sich rückgängig machen.
+- Breite des Arrangements einstellbar: Schieberegler unten rechts, Taste „Ganzes Stück einpassen“, Zwei-Finger-Zoom am
+  Trackpad. Der Bereich reicht weiter hinaus (3 Punkt je Takt) und weiter hinein (480).
+- Die letzte Step-Spur lässt sich löschen. Übrig bleibt ein reines Audio-/MIDI-Projekt; leere Patterns spielen still,
+  werden gespeichert und geladen. Undo bringt die Spuren zurück.
+
+## [1.20.438] — 2026-12-18
+
+Arrangement: Mit einer linearen Audiospur war die linke Kopfspalte abgeschnitten (Beschriftungen wie „Markers“, „Tempo“
+und die Tasten der Spur). Der Spurkopf passt jetzt in die Spalte; die Taste zum Laden einer Datei sitzt als Ordnersymbol
+neben m/s. Ein zu breiter Kopf kann die Spalte nicht mehr verschieben.
+
+Nachprüfung Codex 155: Eine Diagnose-Probe fragt das Ausgabegerät nur einmal ab und verwendet dieselbe Antwort für die
+Geräteangaben und die Überlastzählung. Abschluss von Z2a-5b Punkt 3 (Ende-zu-Ende-Prüfungen abgenommen).
+
+## [1.20.437] — 2026-12-18
+
+Nachprüfung Codex 154: Die Audio-Diagnose rechnet Überlasten nur dem Gerät zu, an dem sie gemeldet wurden, auch wenn
+der Gerätewechsel mitten in eine Probe fällt. Die Ende-zu-Ende-Prüfung verlangt, dass jeder Noten-Clip im DAWproject auf
+eine tatsächlich deklarierte Notenspur verweist.
+
+## [1.20.436] — 2026-12-18
+
+Nachprüfung Codex 153: Eine verspätete zweite Gerätemeldung der alten Eingangs-Engine hält die neue nicht mehr an (eine
+laufende Aufnahme wurde sonst unterbrochen). Die Audio-Diagnose meldet sich nach dem Ausschalten nicht wieder an und
+rechnet Überlasten des vorigen Geräts nicht dem neuen zu. Die Ende-zu-Ende-Prüfungen verlangen zusätzlich die
+Tempo-/Marker-Spur im MIDI-File und im DAWproject jeden Clip auf seiner eigenen Spur ab dem Anfang.
+
+## [1.20.435] — 2026-12-18
+
+Hänger behoben: Meldete sich ein Audiogerät (etwa nach dem Aufwachen aus dem Ruhezustand), während FoF gerade eine
+Audio-Engine abbaute, konnte das Programm dauerhaft stehen bleiben. Gerätemeldungen kommen jetzt auf einer eigenen
+Warteschlange an und werden ohne Warten weitergereicht.
+
+Nachprüfung Codex 152 (intern): Die Ende-zu-Ende-Prüfungen lesen beide Exporte Spur für Spur selbst nach: im MIDI-File
+jede Note und das Spurende, im DAWproject jeden Clip mit Länge und Noten.
+
+## [1.20.434] — 2026-12-17
+
+Nachprüfung Codex 151 (intern): Die Ende-zu-Ende-Prüfungen belegen zusätzlich die Audiodatei nach dem Laden (Pfad,
+lesbar, Lage, Versatz, Rate, Länge), prüfen DAWproject und SMF unabhängig vom Renderer (Notenzahl, späte Einsätze,
+Marker, Clipdauer bis zum Projektende, Spurende jeder MIDI-Spur) und dass ein alter Fokuswunsch den geladenen Editor
+nicht überstimmt und der Editor sichtbar ist.
+
+## [1.20.433] — 2026-12-17
+
+Nachprüfung Codex 150 (intern): Die Ende-zu-Ende-Prüfungen speichern über den echten Weg „Speichern unter“, zählen
+Hinweise genau, vergleichen den vollständigen Inhalt beider Exporte (SMF und DAWproject) vor und nach dem Laden und
+prüfen einen noch nicht übernommenen Editorfokus, ein rein lineares Projekt mit Audio und MIDI in beiden Reihenfolgen
+sowie jeden einzelnen Takt eines Clips über 65 Tempostrecken.
+
+## [1.20.432] — 2026-12-17
+
+Zeitachse Z2a-5b Teil 3 (intern): Ende-zu-Ende-Prüfung über den Dateiweg. Eine alte Projektdatei mit Zeilenverlust
+öffnet mit genau einem Hinweis; Bearbeiten, Rückgängig, Speichern als Kopie und erneutes Öffnen lassen Original,
+Kennungen, Gruppierung, Marker und die exportierten Ereignisse unverändert. Ebenso ein Projekt mit linearem Nachlauf und
+eines mit über 64 Tempowechseln in einem Clip und einer Lücke von tausend Takten.
+
+## [1.20.431] — 2026-12-17
+
+Nachprüfung Codex 148: Die wachsende Wellenform einer laufenden Aufnahme auf der linearen Audiospur hält mit dem
+Abspielpunkt Schritt, auch bei externer Clock. Nach dem Ende der Aufnahme gilt wieder die Tempokarte des Projekts.
+
+## [1.20.430] — 2026-12-17
+
+Nachprüfung Codex 147: Lineare Audioregionen im Arrangement werden immer mit den geschriebenen Tempopunkten und dem
+Projekttempo gezeichnet und bearbeitet, auch bei externer Clock. Bisher richtete sich ihre Länge dort nach dem
+gemessenen Fremdtempo und passte nicht zur Breite der Zeitachse.
+
+## [1.20.429] — 2026-12-17
+
+Nachprüfung Codex 146: Die Arrangement-Zeitachse ist immer so breit wie das Projekt samt linearer Spuren. Bisher fehlte
+bei Fokus auf dem Pattern-Editor der lineare Schluss, und eine scharfe Aufnahme verlängerte die Fläche unnötig.
+
+## [1.20.428] — 2026-12-17
+
+Zeitachse Z2a-5b Teil 2: Die alte Abschnittsansicht des Arrangements (Abschnittsleiste, Zeilen je Spur, Zellen mit
+Quellenwahl, Clips je Zeile, Szeneneditor) ist entfernt, ebenso die zugehörigen Bearbeitungsbefehle. Das Arrangement
+zeigt immer die neue Zeitachse; Pattern-Kacheln legen dort Clips ab.
+
+## [1.20.427] — 2026-12-17
+
+Nachprüfung Codex 144: Fällt bei mehreren scharfen Loop-Spuren nur eine aus dem, was spielt, wird nur diese entschärft;
+die anderen nehmen weiter auf. Entfällt dadurch die letzte Aufnahme, zählt FoF vor dem Start nicht mehr ein.
+
+## [1.20.426] — 2026-12-17
+
+Nachprüfung Codex 143: Eine scharf geschaltete Audio-Loop-Spur nimmt nicht mehr auf, wenn das, was gespielt wird, ihren
+Kanal gar nicht mehr spielt — etwa nachdem die KI das Pattern ersetzt hat oder eine lineare Aufnahme das Stück ohne
+Patterns laufen lässt. Sie wird vor dem Start (auch bei externer Clock) und nach einem Pattern-Tausch mit Hinweis
+entschärft; passt alles, bleibt sie scharf.
+
+## [1.20.425] — 2026-12-17
+
+Das Arrangement ist eingeschaltet (Zeitachse Z2a-5b). Neue Projekte, der Programmstart, geöffnete Dateien, KI-Projekte
+und DAWproject-Importe arbeiten mit der neuen Arrangement-Ansicht: Lineal mit Cycle, Marker-, Tempo- und Taktartspur,
+lineare Spuren und **eine** Pattern-Spur mit Clips. Ältere Projektdateien werden beim Öffnen umgewandelt; geht dabei
+etwas verloren, erscheint einmal ein Hinweis. Gespeichert wird im neuen Format; ältere FoF-Versionen öffnen solche
+Dateien nicht. Die bisherige Abschnittsleiste mit Zeilen gibt es für neue Dokumente nicht mehr.
+
+## [1.20.424] — 2026-12-17
+
+Nachprüfung Codex 141 (intern, Arrangement): Die linearen Zeilen der Pattern-Ansicht zeigen beim Start einer
+Pattern-Schleife den Startpunkt statt der Stelle des vorigen Songlaufs. Eine neue MIDI-Region, die über das Ende des
+möglichen MIDI-Bereichs reichen würde, wird mit Hinweis abgelehnt statt still an eine frühere Stelle gesetzt.
+
+## [1.20.423] — 2026-12-17
+
+Nachprüfung Codex 140 (intern, Arrangement): Eine neue lineare MIDI-Region per Doppelklick oder Menü beginnt am
+richtigen Takt und ist vier Takte der Taktarten dort lang, auch ohne Inhalt und bei Taktartwechseln. Die linearen
+Zeilen der Pattern-Ansicht folgen beim Abspielen der hörbaren Stelle (auch im Cycle und nach Sprüngen) und wechseln
+den Ausschnitt, sobald der Abspielpunkt ihn verlässt. Mit ↑ und ↓ lassen sich vorhandene Clips, Marker, Tempo- und
+Taktartpunkte der Reihe nach wählen.
+
+## [1.20.422] — 2026-12-17
+
+Zeitachse Z2a-5a Teil 2 (intern, erscheint erst mit dem Arrangement): Lineare Audioregionen, Import, Metronom und
+Piano Roll rechnen im Arrangement mit derselben Tempo- und Taktartkarte wie das Lineal. Die linearen Zeilen in der
+Pattern-Ansicht zeigen den ganzen Clip an der Stelle, auch über Tempo- und Taktartwechsel hinweg; in einer Lücke den
+Bereich bis zum nächsten Clip. Kanalautomation: Kanäle der Patterns im Arrangement stehen gesammelt unter der
+Pattern-Spur, lineare Spuren behalten ihre eigene. Pfeiltasten verschieben den gewählten Clip oder Marker um einen Takt,
+mit ⌥ ändern sie die Clip-Länge, ohne Auswahl die Position.
+
+## [1.20.421] — 2026-12-17
+
+Nachprüfung Codex 138 (intern, Kachelspalte auch in der bisherigen Arrangement-Ansicht): Ein Klick auf eine Kachel
+schließt seine Mausfolge sauber ab, der nächste Zug wird nicht mehr lautlos verworfen. Eine gezogene Kachel, die zum
+Ausgangspunkt zurückkehrt, gilt nicht mehr als Klick. Ein abgebrochener Zug löst keinen Klick aus. Taktnummern
+überdrucken sich an sehr kurzen Taktartabschnitten nicht mehr.
+
+## [1.20.420] — 2026-12-17
+
+Nachprüfung Codex 137 an der neuen Arrangement-Ansicht (intern): Escape gilt beim Kachelzug schon ab der Maustaste, auch
+vor der ersten merklichen Bewegung. Das Lineal zeichnet nur den sichtbaren Ausschnitt, auch bei sehr langen Stücken
+oder weit entferntem Cycle bleibt Öffnen und Zoomen schnell. Am äußersten Ende der Zeitachse zeigt die Kachelablage kein
+ungültiges Ziel mehr.
+
+## [1.20.419] — 2026-12-17
+
+Nachprüfung Codex 136 an der neuen Arrangement-Ansicht (intern): Escape während eines Kachel- oder Linealzugs gilt bis
+zum Loslassen, auch vor der ersten Bewegung. Takte werden auch bei krummen Zoomstufen exakt an ihrer Grenze getroffen.
+Das BPM-Feld zeigt den gespeicherten Wert ohne Rundung, erneutes Bestätigen ändert nichts. Ein sehr weit hinten
+liegender Cycle lässt die Ansicht nicht mehr zusammenfallen. Sehr kurze Clips bleiben in ihrem Takt, der Längengriff
+erscheint nur mit Platz. Ziehen einer Kachel und eine Cycle-Vorschau zeichnen nur ihre eigene Ebene neu. Die Leiste und
+VoiceOver nennen neben der Position den tatsächlichen Wiedergabestart.
+
+## [1.20.418] — 2026-12-17
+
+Nachprüfung Codex 135 an der neuen Arrangement-Ansicht (intern): Klick, Kachelablage und Cycle treffen bei wechselnder
+Taktart den Takt unter dem Zeiger, Ziehen rastet an der näheren Taktgrenze ein. Der Längengriff sitzt nur noch am
+rechten Rand, der Körper verschiebt bzw. kopiert mit ⌥. Escape oder ein Rückgängig während einer Geste bricht sie ab,
+beim Loslassen wird dann nichts geschrieben. Die „+“-Tasten setzen an der sichtbaren Position, auch hinter dem Ende des
+Stücks. Taktart mit Gruppierung (z. B. 7/8 als 2+2+3) bleibt beim Ändern erhalten und lässt sich wählen. Nach Rückgängig
+verschwindet eine Auswahl, die es nicht mehr gibt; BPM- und Namensfeld zeigen danach den gespeicherten Wert. Späte
+Tempopunkte und Cycle-Grenzen bleiben erreichbar. Kurze Clips überdecken keine Nachbartakte mehr, Marker am selben Takt
+lassen sich reihum wählen. Das Lineal zeichnet beliebig lange Stücke. Ohne Auswahl zeigt die Leiste Position und
+Cycle-Grenzen zum Einstellen, auch für VoiceOver.
+
+## [1.20.417] — 2026-12-17
+
+Zeitachse Z2a-5a Teil 1 (intern, erscheint erst mit dem Arrangement): neue Ansicht des Arrangements. Von oben: Lineal mit
+Taktnummern ab 1, Cycle (Ziehen setzt den Bereich, Klick positioniert) und Startpunkt; Marker, Tempo und Taktart als eigene
+Spuren mit „+“ am Startpunkt; die linearen Spuren; darunter eine Pattern-Spur mit Clips. Clips: Kachel auf einen Takt
+ziehen oder „+“ am Startpunkt, Körper ziehen verschiebt, mit ⌥ kopiert, die rechte Kante ändert die Länge, Entf löscht,
+Doppelklick öffnet das Pattern; die Vorschau rastet auf ganze Takte und zeigt Überlappungen rot. Unten eine Leiste für das
+Gewählte: Start, Länge, Pattern, Phase (auch „Wie Stück“), Duplizieren, Löschen; Markername und Takt; Tempo in BPM;
+Taktart mit Schlägen und Notenwert. Jede Geste ist ein Undo-Schritt und prüft beim Loslassen, ob sich das Arrangement
+inzwischen geändert hat.
+
+## [1.20.416] — 2026-12-17
+
+Nachprüfung Codex 133: Beim Einfrieren gilt im selben Puls wieder die Spurfolge wie bei der Wiedergabe — zwei Spuren auf
+demselben Instrument und Ton (eine davon Drone) erzeugen eingefroren keinen zusätzlichen Anschlag mehr.
+
+## [1.20.415] — 2026-12-17
+
+Nachprüfung Codex 132 am Export: Steps mit gebrochener Länge (etwa 3/7 Sechzehntel) direkt an einem Tempowechsel landen in
+der Datei genau dort, wo FoF sie spielt; ein negativer Nudge wird dort nicht mehr doppelt umgerechnet, verzögerte CC-Werte
+liegen richtig. Beim Ausrollen eines Clips geht ein Anschlag, der kurz vor dem Abschnittswechsel fällig ist und erst im
+nächsten Abschnitt klingt, nicht mehr verloren.
+
+## [1.20.414] — 2026-12-17
+
+Nachprüfung Codex 131 am Export. Sichtbar für Songs mit Abschnittstempi: Ein negativer Nudge direkt nach einem
+Tempowechsel und verzögerte CC-Werte über einen Tempowechsel landen in der exportierten Datei jetzt genau dort, wo FoF sie
+spielt. Sehr lange Pausen in einer MIDI-Datei werden normgerecht geteilt. Intern (Arrangement): das Exportende hängt nicht
+mehr vom Taktgeber ab, ein Marker genau am Stückende fällt weg, Automationskurven folgen derselben Entscheidung wie der
+Rest des Exports.
+
+## [1.20.413] — 2026-12-17
+
+Zeitachse Z2a-4 (intern, wirkt erst mit dem Arrangement): Ein Arrangement wird für Logic und als DAWproject genau einmal
+von Anfang bis Ende exportiert — unabhängig davon, ob Song oder Pattern im Fokus ist, ob Cycle oder Endlosschleife an
+sind, welcher Taktgeber läuft oder wo die Wiedergabe gerade steht. Stille Takte, Lücken und reines lineares Material
+zählen mit. Marker, Taktartwechsel und Tempowechsel werden als eigene Listen geschrieben: ein Marker braucht keinen
+Abschnitt, ein Taktartwechsel keinen Marker. Ohne Clips und ohne lineares Material bleibt der bisherige freie
+Pattern-Export. Der bisherige Export alter Songs ist unverändert.
+
+## [1.20.412] — 2026-12-17
+
+Nachprüfung Codex 129, DAWproject-Import: ein Taktartwechsel extrem weit hinten führt zur Meldung „zu lang“ statt zum
+Absturz; ein Clip, der durch Rundung ganz wegfällt, wird mit seinen Noten gemeldet; im Arrangement nennt die Längengrenze
+die Zeitachse statt der Abschnitte.
+
+## [1.20.411] — 2026-12-17
+
+Nachprüfung Codex 128. Sichtbar: Der DAWproject-Import ist robuster — extreme Werte in einer Datei (riesige Längen,
+Anschlagstärken, Kanalnummern) führen zu einer Meldung statt zum Absturz; Notenspuren weit hinten in großen Projekten
+gehen nicht mehr verloren; Noten, die durch Rundung ganz am Clipende wegfallen, und Kanäle außerhalb 1–16 werden
+gemeldet; ein Projekt ohne verbleibende Noten wird abgelehnt. Intern (noch nicht eingeschaltet): Die Umwandlung eines
+leeren Songs übernimmt die Taktart des Startpatterns, das KI-Rezept ohne Songfolge behält Taktart und Modus, eine
+scharfe Loop-Aufnahme wird beim Fokuswechsel geprüft, was danach spielt; genauere Importmeldungen für die Taktartkarte.
+
+## [1.20.410] — 2026-12-17
+
+Zeitachse Z2a-3c (intern, noch nicht eingeschaltet): Alle Wege, die ein Projekt erzeugen, können das Arrangement liefern.
+Beim Öffnen einer alten Datei wird ihr Song ins Arrangement umgewandelt (gleiche gespielte Länge, Verluste werden einmal
+gemeldet). Der KI-Assistent legt seine Songfolge als Clips an; ohne Folge bleibt das Arrangement leer. Der
+DAWproject-Import legt Taktartwechsel als Taktartkarte an statt als Abschnitte mit eigenen Patterns; Clips und Marker
+entstehen dabei nicht. Ein einzelnes Pattern vom Assistenten lässt das Arrangement unberührt. Alles das wird erst mit der
+gemeinsamen Umschaltung aktiv; bis dahin verhält sich FoF wie bisher.
+
+## [1.20.409] — 2026-12-17
+
+Nachprüfung Codex 127 (intern): Auch die Ansicht sehr großer Arrangements wird ohne lange Wartezeit aufgebaut.
+
+## [1.20.408] — 2026-12-17
+
+Nachprüfung Codex 126 (intern): Ein gespeichertes Arrangement mit nahtloser Endlosschleife öffnet wieder, auch wenn danach
+lineares Material hinter den letzten Clip gelegt wurde — die Wiedergabe steigt dann an der Naht neu ein, das Recht bleibt
+gespeichert und wirkt wieder, sobald der Nachlauf weg ist (gilt gleich unter INT und EXT). Sehr große Arrangements
+(Tausende Clips) werden ohne lange Wartezeit aufgelöst. Die Umwandlung alter Songs prüft auch die Zeilenbereiche vor
+jeder Rechnung. Eine während des Wiederherstellens einer Version begonnene Mitschrift verhindert den Tausch.
+
+## [1.20.407] — 2026-12-17
+
+Nachprüfung Codex 125 am Dateiformat (intern): Öffnen und Wiederherstellen einer Version prüfen den ganzen Stand, bevor
+etwas ersetzt oder eine Version verdrängt wird; Arrangements mit zu vielen Tempopunkten (mehr als 64), zu vielen Spuren in
+einem Clip-Pattern oder einer nahtlosen Schleife in Stille werden abgelehnt; ein Tempopunkt weit hinten im Stück blockiert
+das Programm nicht mehr; ein leerer `song`-Eintrag (`null`) ist ein Dateifehler; die Umwandlung alter Songs prüft die
+Datei vor jeder Rechnung und hängt nicht vom gespeicherten Modus ab.
+
+## [1.20.406] — 2026-12-17
+
+Zeitachse Z2a-3b (intern): Dateiformat für das Arrangement. Ein Projekt im Arrangement speichert neben den Patterns den
+Schlüssel `arrangement` (Version 1: Clips, Marker, Taktart- und Tempokarte, Cycle, Endlosschleife, Phase) und im
+Schlüssel `song` nur noch einen Wächter mit dem Modus (Szenenformat 3, leer). Ältere FoF-Versionen öffnen solche
+Dateien nicht, statt das Stück still zu verlieren. Beim Öffnen wird streng geprüft; jede unvollständige oder gemischte
+Form wird mit Grund abgelehnt, das offene Projekt bleibt. Alte Dateien öffnen weiter im bisherigen Modus; ihre Umwandlung
+ins Arrangement (Marker heißen wie die Patterns) ist gebaut und geprüft, wird aber erst mit der neuen Oberfläche
+eingeschaltet. Dazu Nachprüfung Codex 124: die nahtlose Endlosschleife wird ohne EXT-Reserve geprüft, das Arrangement ist
+nur noch über den Installationsweg der Engine zu setzen.
+
+## [1.20.405] — 2026-12-17
+
+Nachprüfung Codex 123 am Befehlsweg des Arrangements (intern): ungültige Taktarten werden vor jeder Rechnung abgelehnt;
+Marker ändern samt Rückgängig nur die Markerliste und bereiten keine neue Sitzung vor; erneutes Setzen derselben Phase
+trennt nichts; die Prüfung einer laufenden Loop-Aufnahme rechnet mit dem neuen Tempo; die nahtlose Endlosschleife entfällt,
+sobald am Ende Stille entsteht; eine Startlage hinter dem neuen Ende springt auf Takt 1, ein neues Dokument beginnt immer
+bei Takt 1; das Arrangement ist nur noch über den Installationsweg der Engine zu setzen.
+
+## [1.20.404] — 2026-12-17
+
+Zeitachse Z2a-3a (intern, noch nicht bedienbar): Das Arrangement hat einen Eigentümer und einen Befehlsweg. Jede Änderung
+(Clip einfügen, kopieren, verschieben, Länge, Pattern, Phase, löschen; Marker; Taktart- und Tempokarte; Cycle;
+Endlosschleife) entsteht als geprüfter Kandidat und wird nur übernommen, wenn sie passt — mit genau einem
+Rückgängig-Schritt. Verbundene Clips bleiben nur verbunden, solange derselbe Nachbar passend angrenzt. Tempopunkte behalten
+bei einer Taktartänderung ihren Takt. Strukturänderungen nur im Stillstand. Im Arrangement sind Performance-Aufnahme,
+Ausrollen und „Region als Zyklus“ bis zum Pattern-Teil gesperrt.
+
+## [1.20.403] — 2026-12-17
+
+Nachprüfung Codex 121 (intern): Song im Lauf einschalten behält seinen bestätigten Einstieg; Positionieren nach einem gerade
+erreichten Taktartwechsel springt auf einen Taktstrich des neuen Takts; ein rechtzeitiger Sprung auf das Stückende gewinnt
+gegen das Ende; hinter einem nicht mehr erreichbaren Cycle plant ein Stück ohne Schleife bis zum Ende; eine scharfe
+Loop-Aufnahme ohne Spur im neuen Arrangement wird entwaffnet.
+
+## [1.20.402] — 2026-12-17
+
+Nachprüfung Codex 120 am Positionieren (intern; wirkt auch bei alten Projekten mit Abschnittstempi):
+- Der Weg bis zu einem Sprung wird bei jedem Nachplanen aus dem tatsächlich gespielten Lauf neu gerechnet — auch nach
+  zweimaligem Positionieren, über Cycle-Umläufe und das Stückende; hinter einer ungeklärten Lücke wartet der Sprung.
+- Ein Sprung gilt erst als ausgeführt, wenn genau sein Schritt gespielt wurde.
+- Reichen die Plätze für den Sprung nicht, ist das Planende kein Fehler, solange der laufende Abschnitt gilt.
+- Lange Stücke ohne Schleife planen bis zum Ende statt nach 64 Wechseln abzubrechen.
+- Loop-Aufnahme prüft die tatsächlich gespielten Abschnitte des Arrangements.
+
+## [1.20.401] — 2026-12-17
+
+Nachprüfung Codex 119 an der technischen Grenze (intern, für alte Projekte ohne Wirkung außer beim Positionieren mit
+Abschnittstempi):
+- Positionieren hinter einen bevorstehenden Taktart-, Tempo- oder Abschnittswechsel überspringt ihn nicht mehr: der Wechsel
+  bleibt im Plan, der Sprung fällt auf einen Taktstrich des dann gespielten Abschnitts. Bisher konnte die Wiedergabe dort mit
+  Kartenfehler anhalten.
+- Im Arrangement gelten Taktartgrenzen auch ohne Tempokarte als Pflichtgrenzen.
+- Eine technische Grenze ist für Anzeige, Editor und Aufnahme kein Patternwechsel mehr.
+- Loop-Aufnahme prüft die Taktarten des spielenden Arrangements.
+- Verbundene Clips nur bei gleicher Taktart an der Naht; Altsongs mit eigener gegen geerbte gleiche Abschnittstaktart bleiben
+  beim bisherigen Abspielweg.
+
+## [1.20.400] — 2026-12-17
+
+Zeitachse Z2a-2d Teil 2 (intern): Eine Grenze innerhalb eines Clips (Taktart- oder
+Tempowechsel) ist im Abspielkern nur noch eine technische Grenze: Takt, Tempo und Plug-in-Takt wechseln, die Spuren laufen
+ohne neuen Einsatz weiter, eine laufende MIDI-Aufnahme wird dort nicht geteilt. Eigenständige Clips steigen weiter neu
+ein. Für alte Projekte ohne Wirkung.
+
+## [1.20.399] — 2026-12-17
+
+Zeitachse Z2a-2d Teil 1 (intern): Im Arrangement kommen Lage und Phase jeder Spur aus dem neuen Plan — ein Clip kann
+eine eigene Phase haben, und eine Spur behält über einen Taktartwechsel in einem verbundenen Clip ihre Lage. Für alte
+Projekte nachweislich unverändert. Weiterlauf ohne neuen Einsatz über solche Wechsel folgt im Abspielkern.
+
+## [1.20.398] — 2026-12-17
+
+Nachprüfung Codex 117 (intern): Der offene Aufnahmelauf zählt seine Takte in der Taktartkarte vorwärts; ein neues
+Arrangement-Modell berechnet sein Ende frisch; die Abspielfassung wird je Eingabestand nur einmal gebaut.
+
+## [1.20.397] — 2026-12-17
+
+Nachprüfung Codex 116 am Abspielen des Arrangements (intern, noch nicht bedienbar):
+
+- Alle Teile der Wiedergabe lesen dieselbe Abspielfassung: Abschnitte und Spurbelegung, Raster, Cycle, Automation,
+  Einzähler, Einfrieren, Aufnahmeziel, Plug-in-Bedarf.
+- Ein eigenständiger Clip desselben Patterns beginnt seine Schleife bei null, bei jedem Umlauf und auch im Cycle.
+- Die alte Endlosschleife bleibt eine Schleife über das ganze Stück, getrennt vom Cycle; beide wirken wie bisher,
+  auch zusammen. Damit lassen sich auch Projekte mit Teil-Cycle und Endlosschleife ohne Verlust umwandeln.
+- Das Ende hinter den Clips richtet sich nach allen Tempo- und Taktartpunkten, auch ohne Clips.
+- Eindeutige Kennungen für jede Strecke; ein ausgeschalteter Song bleibt ausgeschaltet.
+
+## [1.20.396] — 2026-12-17
+
+Zeitachse Z2a-2b, intern: Die Wiedergabe kann ein Arrangement aus dem neuen Modell spielen (Clips, stille Lücken,
+Nachlauf, Cycle). Zwei hintereinander gelegte Clips desselben Patterns steigen jeder neu ein, wie in Logic; ein
+verbundener Clip läuft weiter. Noch nicht bedienbar und nicht gespeichert; für umwandelbare Altprojekte ist die
+Abschnittsfolge nachweislich genau die bisherige. Die App spielt weiter wie bisher.
+
+## [1.20.395] — 2026-12-17
+
+Zeitachse Z2a-2a, intern: Abspielplan aus dem neuen Arrangement-Modell (Strecken mit Clip, Pattern, Taktart, Tempo,
+Cycle-Art), mit festen Kennungen. Für Projekte, die sich vollständig umwandeln lassen; alle anderen bleiben auf dem
+bisherigen Weg. Geprüft gegen die heutige Wiedergabe an 1000 Projekten mit Nachlauf und Cycle. Die App spielt weiter
+wie bisher.
+
+## [1.20.394] — 2026-12-16
+
+Nachprüfung Codex 114 am Arrangement-Modell (intern): Ob eine umgewandelte Endlosschleife an der Naht weiterläuft,
+entscheidet beim Tempo die laufende Sitzung (Projekttempo, externe Clock); ein Cycle im stillen Nachlauf bleibt erhalten,
+der entfallende Endsprung wird gemeldet; Tempopunkte nur an darstellbaren Taktanfängen.
+
+## [1.20.393] — 2026-12-16
+
+Nachbesserung Codex 113 am Arrangement-Modell (intern, noch nicht sichtbar):
+
+- Die alte Endlosschleife läuft an der Naht nur dort weiter, wo die Wiedergabe heute weiterläuft (gleiches Pattern,
+  gleiche Taktartangabe, gleiches Tempo); sonst steigt sie dort neu ein.
+- Ein Clip läuft über Taktart- und Tempopunkte in seinem Inneren weiter; Tempopunkte sind eigene Grenzen.
+- Rein lineare Altprojekte behalten ihre Taktart; der Umfang der Schleife kommt aus der Wiedergabe.
+- Ein aktiver Teil-Cycle zusammen mit der alten Schleife wird gemeldet, ebenso verlorene, noch nicht hörbare Zeilen-
+  einstellungen.
+- Taktartpunkte speichern die Gruppierung und lehnen ungültige Werte ab; strengere Prüfung von Markern, Tempo nur an
+  Taktanfängen, Grenzen nach der tatsächlichen Taktart.
+
+## [1.20.392] — 2026-12-16
+
+Zeitachse Z2a-1, intern (noch nicht sichtbar, Dateiformat unverändert):
+
+- Neues Modell des Arrangements: eine Pattern-Spur mit Clips, Marker, Taktart- und Tempopunkte, Cycle.
+- Umwandlung alter Projekte nach den Entscheidungen vom 16.12.: je Abschnitt ein Clip und ein Marker, alte Endlosschleife
+  wird Cycle über den gespielten Bereich, Abweichungen einzelner Zeilen werden gemeldet.
+- Geprüft an 1000 zufälligen Altprojekten: die Umwandlung spielt dieselben Spuren mit demselben Vorlauf und Weiterlauf.
+
+## [1.20.391] — 2026-12-16
+
+Nachprüfung Codex 111 an der Zeitachse:
+
+- Regionen ändern und Audiospuren scharfschalten geschieht im Stillstand so, dass ein gleichzeitiger Start der externen
+  Clock entweder den alten oder den neuen Stand ganz übernimmt.
+- Wechsel von interner auf externe Clock während der Wiedergabe: das Ende wird für das unbekannte Tempo verlängert.
+- Ein Tempowechsel im Lauf verlängert das Ende im Wiedergabetempo, unabhängig von inzwischen gesetzten Abschnittstempi.
+- Der Import in ein Projekt ohne Audiospur liest die Rate des Ausgangs immer frisch.
+- Sehr lange Stücke: Nachlauf reicht über jede gültige Region hinaus; das Lineal zeichnet höchstens 20 000 Taktstriche.
+
+## [1.20.390] — 2026-12-16
+
+Nachprüfung Codex 110 an der Zeitachse:
+
+- Unter externer Clock ist das künftige Tempo unbekannt: Audio wird für das Ende mit dem höchsten Tempo umgerechnet.
+  Es endet so nie vor dem letzten Sample, höchstens mit stillen Takten danach.
+- Eine Änderung an Audio-Regionen wird sofort berücksichtigt, auch wenn der Master genau dazwischen startet; ein solcher
+  Start übernimmt das neue Ende.
+- Ein Tempowechsel im Lauf verlängert das Ende nur aus dem Stand beim Start; was danach bearbeitet oder scharfgeschaltet
+  wird, gilt ab dem nächsten Start.
+- Zurück von EXT auf INT ohne Start gilt die vorbereitete Länge nicht mehr (Lineal, Positionieren).
+- Eine scharfe Loop-Aufnahme lässt sich immer ausschalten, auch wenn ihre Spur gerade nicht spielt.
+- Nach dem Entfernen der letzten Audiospur nimmt ein neuer Import die aktuelle Rate des Ausgangs.
+- Sehr lange Stücke: Nachlauf und Cycle reichen bis zur größten gültigen Lage; das Lineal zeichnet nur sichtbare Takte,
+  die Breite folgt dem Inhalt, nicht einem offenen Aufnahmelauf.
+
+## [1.20.389] — 2026-12-16
+
+Nachprüfung Codex 109 an der Zeitachse:
+
+- Wartet FoF auf eine externe Clock und ändert sich eine Region, die Aufnahmebereitschaft einer Audio- oder MIDI-Spur
+  oder der Song, wird der Start neu vorbereitet. Vorher konnte der Master mit veraltetem Ende starten, und das Entfernen
+  einer Region hinter dem letzten Abschnitt konnte FoF abstürzen lassen.
+- Wird die Wiedergabe schneller (Tempo-Eingabe oder externe Clock), verlängert sich das Ende mit, damit Audio nicht
+  vor seinem Ende abbricht.
+- Ein Cycle darf hinter dem letzten Abschnitt liegen und wiederholt dort den Nachlauf; vorher wurde er auf die
+  Abschnitte gekürzt.
+- Sehr kurzes Audio in einem Projekt ohne Abschnitt zählt als Inhalt.
+- In einem Stück nur aus linearen Spuren sind Pattern-, Loop- und Performance-Aufnahme gesperrt (sie würden nicht
+  spielen); lineare Aufnahme bleibt.
+- Lineal, Startpunkt, Cycle-Band und Abspielkopf im Arrangement folgen derselben Zeitachse wie die Wiedergabe, auch im
+  Nachlauf und in Projekten ohne Abschnitt. Die Positionsanzeige zeigt im Bereich ohne Pattern „–“.
+- Das erste Hineinziehen in ein frisches Projekt nimmt die Rate der Audio-Engine selbst (sie wird dazu angelegt, nicht
+  gestartet), nicht mehr die Nennrate des Geräts.
+
+## [1.20.388] — 2026-12-16
+
+Zeitachse, erster Schritt (Z1a): Audio- und MIDI-Spuren spielen im Arrangement, auch ohne Abschnitt.
+
+- Ein Projekt nur aus linearen Spuren (hineingezogene Audiodateien, lineare MIDI-Spuren) spielt im Arrangement ab der
+  Startposition und hält am Ende des Inhalts an, am Taktstrich nach der letzten Region. Kein Pattern klingt dabei.
+- Reicht eine Region über den letzten Abschnitt hinaus, spielt das Stück bis zu ihrem Ende weiter; hinter den
+  Abschnitten schweigen die Patterns. Mit eingeschalteter Schleife geht es danach zurück zum ersten Abschnitt.
+- Ist eine lineare Spur zur Aufnahme scharf, läuft die Wiedergabe bis Stop weiter, auch im leeren Arrangement und über
+  das bisherige Ende. Ein ganz leeres Arrangement spielt weiter das Pattern in Schleife, mit Hinweis.
+- Positionieren, Cycle, Klick, Einzähler, Automation und MIDI-CC-Kurven gelten auch im Bereich ohne Abschnitt.
+- Das erste Hineinziehen einer Audiodatei in ein frisches Projekt scheitert nicht mehr, wenn das Audiogerät noch nicht
+  läuft: die Datei wird in der Abtastrate des Ausgabegeräts übernommen.
+- Die Anzeige „SONG/PATTERN“ zeigt SONG auch für ein Stück nur aus linearen Spuren.
+- Technisch: die Wiedergabe liest eine abgeleitete Fassung des Songs mit einem stillen Abschnitt (`playSong`); das
+  gespeicherte Projekt ändert sich nicht, alte Versionen laden es wie bisher. Die Länge gilt je Wiedergabe; Bearbeiten
+  im Lauf ändert sie ab dem nächsten Start.
+
+## [1.20.387] — 2026-12-16
+
+Nachprüfung Codex 107 an den MIDI-CC-Kurven:
+
+- Geht ein schon geplanter Reglerwert verloren (Panik, Instrument aus und wieder ein, neues Plug-in), sendet die Kurve
+  den gültigen Wert beim nächsten Puls genau einmal neu. Vorher konnte der Wert bis zur nächsten Änderung fehlen.
+- Je Instrument gehen höchstens vier Reglerwerte pro Puls hinaus, reihum verteilt; weitere folgen im nächsten Puls. Die
+  Kurven belegen höchstens die Hälfte der Warteschlange, Noten und Abschlüsse finden immer Platz.
+- Kurven wirken nur auf ein geladenes, nicht umgangenes Instrument; der Kopf zeigt „Instrument umgangen“ bzw. „kein
+  Instrument“. Über der Grenze von 64 wirksamen Kurven entscheidet die Kanalreihenfolge, nicht der Zufall der
+  Bearbeitung; ein Hinweis nennt die Zahl der stummen Kurven.
+- „Alle Punkte löschen“ leert eine CC-Kurve ganz, statt einen Wert zu erfinden; auch der letzte Punkt lässt sich löschen.
+- Vor dem Export (Logic, DAWproject) nennt der Dialog die Kanäle, deren CC-Kurven noch nicht mitgehen.
+- Datei: ein Endpunkt mit Wert und eine unzulässige Nummer werden abgelehnt, auch beim Schreiben.
+
+## [1.20.386] — 2026-12-16
+
+Plan B3, zweiter Schritt: MIDI-CC-Kurven spielen.
+
+- Im „+“ der Automation gibt es für Instrumentkanäle „MIDI-CC …“ mit einer Liste der zulässigen Controller. Die neue
+  Kurve ist leer; Punkte setzt man mit Klick (ganze Werte 0–127, Stufen).
+- Im Song spielt die Kurve den Wert am Anfang jedes Pulses an das Instrument, nur wenn er sich ändert, vor den Noten
+  desselben Pulses. Bei Start mitten im Stück, Sprung, Cycle-Rücksprung oder geänderter Kurve geht der gültige Wert
+  einmal neu hinaus. Vor dem ersten Punkt und nach „Automation endet hier“ sendet sie nichts; der Regler am Instrument
+  wird dabei nicht zurückgesetzt.
+- Sendet eine CC-Spur in irgendeinem Pattern dieselbe Nummer an dasselbe Instrument (auch stumm oder im Song nicht
+  benutzt), hat sie Vorrang: die Kurve bleibt stumm, der Kopf zeigt „Pattern-CC-Spur hat Vorrang“, und beim Anlegen
+  oder Bearbeiten erscheint ein Hinweis (Entscheid Stephan).
+- Ein Kanal mit wirksamer CC-Kurve bleibt wach und lässt sich nicht einfrieren (wie bei Plug-in-Reglern).
+- Noch nicht: Export (Logic, DAWproject) übernimmt die CC-Kurven nicht; Aufnahme vom Keyboard folgt.
+
+## [1.20.385] — 2026-12-16
+
+Plan B3, erster Schritt: Reglerbewegungen (MIDI-CC) als Automation, zunächst Modell und Datei, noch ohne Wiedergabe
+und Aufnahme:
+
+- Neues Automationsziel „MIDI-CC“ für den Kanal (Controller 1–5, 7–31, 65–95). Werte und Lagen sind ganze Zahlen,
+  zwischen den Punkten wird der Wert gehalten. Ein Punkt kann „Automation endet hier“ sein: ab dort sendet die Kurve
+  nichts, bis zum nächsten Punkt; vor dem ersten Punkt gilt ebenfalls kein Wert.
+- Eine Aufnahme ersetzt später genau die Pulse, die sie überstrichen hat. Danach gilt wieder der alte Wert; wo vorher
+  nichts aufgezeichnet war, hört die Automation dort auf (Entscheid Stephan). Gleiche Folgewerte werden zusammengefasst,
+  eine Treppe bleibt erhalten.
+- Datei: MIDI-CC-Kurven stehen unter dem neuen optionalen Schlüssel `ccAutomation` am Kanal. Ältere Versionen laden
+  solche Projekte, nur ohne diese Kurven (und verlieren sie beim erneuten Speichern). Fehlerhafte Einträge (unzulässige
+  Nummer, Bruchwerte, doppelte Nummer, mehr als 32 Kurven) lehnen die Datei ab statt still zu kürzen.
+
+## [1.20.384] — 2026-12-16
+
+Nachprüfung Codex 106:
+
+- Bricht eine Automationsbearbeitung ab, weil sich die Kurve inzwischen geändert hat, bleibt die Mausbewegung bis zum
+  Loslassen wirkungslos. Vorher konnte die nächste Bewegung auf der neuen Kurve neu ansetzen.
+- Versionsliste: Neue Stände erscheinen erst, wenn sie geschrieben sind; ein Löschen verschwindet sofort und kehrt nur
+  zurück, wenn es scheitert. Ältere Rückmeldungen holen nichts mehr zurück.
+- Öffnen, Neu und Wiederherstellen einer Version während einer MIDI-Aufnahme: Der laufende Take wird zuerst bis jetzt
+  geschrieben (wie vor Rückgängig). So steht ein gerade gehaltener Ton im alten Projekt und in seiner Sicherung,
+  statt beim Laden verloren zu gehen.
+
+## [1.20.383] — 2026-12-16
+
+Architektur-Prüfung Dezember 2026, zweiter Teil (ohne hörbare Änderung):
+
+- Der Takt-Thread bestimmt die Lage im Stück einmal je Puls; Taktanker, Songpuls-Beleg, Automation und lineare Spuren
+  lesen dieselbe Zahl (vorher an vier Stellen getrennt gerechnet). Grundlage für die geplante Aufnahme von
+  Reglerbewegungen.
+- Der Songplaner vergisst bereits gespielte Schritte. Bei sehr langen Läufen wächst seine Liste nicht mehr mit.
+
+## [1.20.382] — 2026-12-16
+
+Architektur-Prüfung Dezember 2026, erster Teil:
+
+- Töne enden nur noch über das Notenbuch des Takt-Threads. Beim Patternwechsel, Entfernen einer Spur oder Ersetzen eines
+  Patterns schickt die Oberfläche keine eigenen Note-Offs mehr hinterher. Die konnten nach einem Ausgangswechsel das
+  falsche Instrument oder einen neuen Anschlag derselben Tonhöhe abschneiden. Ein Ton einer entfernten Spur klingt
+  jetzt bis zu seinem geplanten Ende.
+- Eine Bearbeitung der Automation (Punkt ziehen, Kurvenart, Modus, Löschen) wird nur übernommen, wenn die Kurve seit
+  Beginn unverändert ist. Hat sie sich inzwischen geändert (Rückgängig, Schreibdurchgang), wird die alte Vorschau
+  verworfen und ein Hinweis erscheint, statt die neuere Kurve zu überschreiben.
+- Faderziehen rechnet die Zuordnung der Automationszeilen nicht mehr neu; die Kurven werden beim Zeichnen nicht mehr
+  sortiert.
+- Versionen (Total Recall): Die Liste gilt erst, wenn Datei und Liste geschrieben sind. Scheitert das Schreiben, geht
+  kein älterer Stand aus der Liste verloren. Löschen schreibt zuerst die Liste, dann wird die Datei entfernt.
+
+## [1.20.381] — 2026-12-16
+
+Plan B, Schritt 2 abgeschlossen:
+
+- Lineare Audio- und MIDI-Spuren tragen ihre Automation jetzt ebenfalls direkt darunter (Dreieck im Spurkopf), solange
+  ihr Kanal nicht noch von einer anderen Spur gespielt wird. Im Block „Busse & weitere Kanäle“ bleiben Busse, Aux und
+  geteilte Kanäle.
+- Welche Spuren aufgeklappt sind, wird mit dem Projekt gespeichert. Optionaler Schlüssel `automationOpen`; ältere
+  Versionen ignorieren ihn, bei „Neu“ ist alles zu.
+
+## [1.20.380] — 2026-12-15
+
+Nachprüfung Codex:
+
+- Der Loop-Kopf im Arrangement ist kompakt wie der Kopf der Audiospur (Farbe, Name, Aufnahmelampe, m/s, Aufnahme,
+  Eingang, Mithören) und passt in die Kopfspalte. Länge, Datei, Gate und Rückgängig bleiben im Pattern-Bereich.
+- Er bedient die Loop-Spur, die im Song an dieser Stelle tatsächlich spielt. Spielt die Zeile in verschiedenen
+  Abschnitten verschiedene Loop-Spuren, zeigt sie nur den einfachen Kopf (sonst wäre unklar, welche Spur stumm wird).
+- Eine Pattern-Kachel wird nur abgelegt, wenn das Ziel beim Loslassen noch dem gezeigten entspricht.
+- Scheitert ein Import, nachdem schon ein anderes Projekt geladen ist, erscheint die Meldung nicht mehr dort.
+
+## [1.20.379] — 2026-12-15
+
+Stephan: „Audiospuren brauchen Farbe … und den Audio-Loops entsprechende Header“:
+
+- Jede lineare Audiospur hat eine eigene Farbe. Neue Spuren bekommen die nächste Farbe der Palette; ein Klick auf den
+  Farbstreifen im Spurkopf öffnet die 16 Farbfelder. Regionen, Wellenform der laufenden Aufnahme und die Zeile im
+  Pattern-Bereich erscheinen in dieser Farbe. Optionaler Schlüssel `color` (ältere Versionen ignorieren ihn).
+- Loop-Spuren tragen oben im Arrangement denselben Kopf wie im Pattern-Bereich: Name, m/s, Aufnahme, Rückgängig,
+  Löschen, Datei, Länge, Eingang, Mithören und Gate. Die Zeile ist dafür höher; Pattern-Kacheln landen weiter auf der
+  richtigen Spur.
+
+## [1.20.378] — 2026-12-15
+
+Nachprüfung Codex zu Plan B:
+
+- Wechselt der Ausgang einer Spur (oder nimmst du ihn zurück), folgt die aufgeklappte Automation sofort dem neuen Kanal
+  oder wandert in den Block „Busse & weitere Kanäle“. Ein „+“ legt nie eine Kurve auf dem alten Kanal an.
+- Ein neuer Bus oder Kanal erscheint sofort im Block am Ende.
+- Scrollst du, während du eine Pattern-Kachel ziehst, wird sie erst nach der nächsten Mausbewegung wieder abgelegt —
+  so landet sie nicht auf einer anderen Spur als angezeigt.
+- Abschnitte nennen VoiceOver Nummer, Pattern, Länge, Tempo und Taktart, auch wenn sie sehr schmal gezoomt sind.
+- Hat ein Kanal schon die höchste Zahl an Kurven, bietet „+“ keine weiteren an.
+
+Außerdem:
+
+- m4a-Dateien (AAC) lassen sich wieder auf Audiospuren importieren, auch durch Hineinziehen. Das Lesen am Dateiende
+  galt bisher als Fehler (Stephan: FTFR.m4a).
+- Scheitert ein Import, erscheint ein Fenster mit Dateiname und Grund, nicht nur eine Zeile unten im Fenster.
+
+## [1.20.377] — 2026-12-15
+
+Plan B, Schritt 2 (Automation an der Spur wie in Logic):
+
+- Spielt eine Spur im Arrangement eindeutig einen Instrumentkanal, trägt ihr Kopf ein kleines Dreieck. Aufgeklappt
+  stehen die Automationszeilen dieses Kanals direkt unter der Spur, mit „+“ für Lautstärke, Panorama, Sends und
+  Plug-in-Regler. Modi, Punkte setzen und Rückgängig wie bisher.
+- Der Block am Ende heißt jetzt „Busse & weitere Kanäle“: Busse, Aux und Kanäle, die mehrere Spuren teilen, je Pattern
+  wechseln oder einer linearen Spur gehören.
+- Eine Pattern-Kachel landet auch mit aufgeklappter Automation auf der richtigen Spur; auf einer Kurve wird sie nicht
+  abgelegt.
+
+## [1.20.376] — 2026-12-15
+
+Plan B, Schritt 1 (Stephan: die Spurzeilen oben haben ohne Abschnitte keinen Sinn):
+
+- Ohne Abschnitt zeigt das Arrangement keine leeren Spurzeilen mehr, nur die Abschnittsleiste mit „+“, den Hinweis und
+  lineare Spuren. Ab dem ersten Abschnitt erscheinen die Spuren wieder.
+- Die Song-Leiste über den Spuren im Pattern-Bereich ist entfallen (samt Anpinnen). Der Song wird nur noch oben in der
+  Abschnittsleiste bearbeitet; Klick auf einen Abschnitt öffnet denselben Szeneneditor wie bisher.
+
+## [1.20.375] — 2026-12-15
+
+Nachprüfung Codex und Rest aus Plan A:
+
+- Die Pattern-Kacheln stehen fest am linken Rand des Arrangements und scrollen nicht mehr mit den Spurzeilen weg.
+- Hat der Trenner zwischen Arrangement und Pattern die Pfeiltasten, wirken Löschen, ⌘A, Kopieren und Escape nicht auf
+  markierte Steps. Ein Klick in Arrangement oder Pattern gibt die Tasten zurück.
+- Bei laufender Aufnahme werden die Kacheln spätestens alle zehntel Sekunden aktualisiert, statt auf eine Pause zu
+  warten.
+
+## [1.20.374] — 2026-12-15
+
+- Die Pattern-Kacheln links im Arrangement werden hell, sobald ihr Pattern Inhalt bekommt (und wieder dunkel, wenn es
+  leer wird), auch wenn du nur Steps setzt. Bisher erst nach einem anderen Umbau der Ansicht.
+
+## [1.20.373] — 2026-12-15
+
+Nachprüfung Codex:
+
+- Der Trenner zwischen Arrangement und Pattern lässt sich mit den Pfeiltasten verstellen: einmal anklicken (oder mit
+  Tab ansteuern), dann ↑ vergrößert den Pattern-Bereich, ↓ verkleinert ihn. Ein Rahmen zeigt, dass der Trenner die
+  Tasten bekommt.
+- Nach dem Laden eines anderen Projekts mit gleichen Spuren in anderen Zeilen nimmt die scharfe MIDI-Spur wieder genau
+  dann auf, wenn sie im Song spielt.
+
+## [1.20.372] — 2026-12-15
+
+Nachprüfung Codex:
+
+- Ein Fokuswechsel im Stillstand wird sofort übernommen; gelingt das ausnahmsweise nicht, springt die Anzeige zurück und
+  FoF bittet um einen zweiten Klick, statt mit dem alten Modus zu starten.
+- Eine scharfe MIDI-Spur belastet im Song nicht mehr laufend die Oberfläche.
+- Beim Entschärfen einer Loop-Spur durch den Fokuswechsel nennt der Hinweis den richtigen Grund.
+- VoiceOver verstellt den Trenner vom tatsächlichen Anteil aus.
+
+## [1.20.371] — 2026-12-15
+
+Nachbesserung nach Codex an Fokus, Kacheln und Mitlauf:
+
+- Wechselt mit dem Fokus, was spielt, wird eine scharfe Loop-Spur entschärft; eine scharfe MIDI-Spur nur dann, wenn sie
+  im neuen Modus nicht spielt.
+- Mit Fokus im Editor bleibt dort das bearbeitete Pattern stehen, auch an Abschnittswechseln und beim Stopp; eine
+  laufende Bearbeitung wird nicht abgebrochen.
+- Eine Kachel landet nur im sichtbaren Zeitstrahl; über dem Spurkopf losgelassen geschieht nichts.
+- Ein Fokuswechsel, der im Stillstand kurz nicht übernommen werden kann, wird nachgeholt; Play übernimmt ihn vor dem Start.
+- Speichern während der Wiedergabe merkt sich den zuletzt gewählten Bereich.
+- Rückgängig einer Performance: der Editor zeigt wieder, was Play spielt.
+- Start ohne Datei wie „Neu“: Song-Modus.
+- Wischen endet für die Steps, wenn der Editor ausgeblendet wird; VoiceOver nennt am Trenner den wirksamen Anteil;
+  Anzeige SONG/PATTERN überall gleich.
+
+## [1.20.370] — 2026-12-15
+
+Plan A5: Mitlauf des Editors.
+
+- Läuft der Song und hat das Arrangement den Fokus, zeigt der Editor unten bei jedem Abschnittswechsel das Pattern, das
+  gerade spielt — auch wenn man vorher ein anderes angesehen hat (wie „Catch“ in Logic).
+- Hat der Editor den Fokus, bleibt das Pattern stehen, das man bearbeitet.
+- Ein- und ausschalten mit dem Zielsymbol oben im Arrangement-Kopf (gemerkt je Rechner, Vorgabe an).
+
+## [1.20.369] — 2026-12-15
+
+Plan A4: Pattern-Kacheln im Arrangement.
+
+- Am linken Rand des Arrangements stehen die Patterns A–P als Kacheln. Patterns mit Inhalt sind heller, das unten
+  gezeigte ist gelb.
+- Klick auf eine Kachel zeigt das Pattern unten im Editor; die Wiedergabe läuft weiter wie bisher.
+- Kachel auf eine Spurzeile ziehen setzt dort einen Clip dieses Patterns. Länge: ein Durchlauf der Spur dieser Zeile,
+  auf ganze Takte aufgerundet. Er landet nur in freien Takten; ist dort schon etwas, sagt FoF es und ändert nichts. Ein
+  Schritt Rückgängig. Eine gestrichelte Vorschau zeigt beim Ziehen, wo der Clip landet.
+- Audio-Loop-Spuren füllen wie bisher immer einen ganzen Abschnitt.
+- Der Hinweis im leeren Arrangement-Modus erklärt jetzt den Fokus statt des alten ON-Schalters.
+
+## [1.20.368] — 2026-12-15
+
+Plan A3: Play folgt dem Fokus.
+
+- Was Play spielt, bestimmt der Bereich, in den zuletzt geklickt wurde: Klick ins Arrangement → Play spielt den Song;
+  Klick ins Pattern → Play spielt das dort gezeigte Pattern in Schleife.
+- Der Schalter ON/OFF an der Song-Spur und im Arrangement entfällt; dort steht jetzt „SONG“ oder „PATTERN“. In der
+  Transportleiste zeigt eine Anzeige „SONG“ oder „PATTERN A“ …
+- Während der Wiedergabe ändert ein Klick nichts am Laufenden; der neue Modus gilt nach dem Stopp.
+- Ohne Abschnitt spielt Play im Arrangement das Pattern in Schleife und sagt, wie man einen Abschnitt anlegt.
+- Rückgängig und Bearbeiten schalten den Modus nicht mehr um. Gespeichert wird der zuletzt gewählte Modus; beim Öffnen
+  hat der passende Bereich den Fokus.
+- Export, Ausrollen und „Region als Zyklus“ arbeiten immer mit dem Song, sobald es Abschnitte gibt — unabhängig vom
+  Fokus.
+- Neue Projekte starten im Song-Modus.
+
+## [1.20.367] — 2026-12-15
+
+Nachbesserung nach Codex an Mixer-Fenster und geteiltem Fenster:
+
+- Absturz behoben: Das abgedockte Mixer-Fenster stürzte ab, sobald es einen Kanalzug zeigte.
+- Schließt man das Hauptfenster, schließt auch das Mixer-Fenster.
+- Reicht die Höhe nicht für Arrangement und Pattern (etwa mit angedocktem Mixer), zeigt FoF nur den Bereich, in den
+  zuletzt geklickt wurde, statt beide zu quetschen.
+- ⌘A und Escape für Steps wirken nur nach einem Klick ins Pattern; die Statuszeile zeigt die Step-Kürzel nur dann.
+- Wischen über der Song-Spur verschiebt die Steps nicht mehr; eine Wischgeste bleibt samt Nachlauf bei dem Bereich, in
+  dem sie begann.
+- Ist das Pattern ausgeblendet, geht die Scrollposition der Steps nicht mehr verloren.
+- Der KI-Chat lässt im Mixer immer Platz für die Summe und einen Kanalzug.
+- Der Trenner zwischen Arrangement und Pattern ist mit VoiceOver einstellbar.
+
+## [1.20.366] — 2026-12-15
+
+Arrangement und Pattern in einem Fenster:
+
+- Oben liegt der Zeitstrahl, unten das Pattern. Der Trenner dazwischen lässt sich ziehen; die Aufteilung wird gemerkt.
+- Drei Tasten in der Transportleiste: nur Arrangement, beides, nur Pattern.
+- Ein Doppelklick auf einen Clip zeigt sein Pattern unten, ohne den Zeitstrahl zu verlassen.
+- Kopieren, Einfügen, Löschen und ⌘I für markierte Steps wirken nur, wenn zuletzt ins Pattern geklickt wurde.
+  Horizontales Wischen auf dem Trackpad verschiebt die Steps nur, wenn der Zeiger über dem Pattern steht (bisher auch über
+  dem Zeitstrahl und dem Mixer-Fenster).
+- Neue Projekte und Projekte, die im Arrangement gespeichert wurden, öffnen geteilt. Neuer optionaler Schlüssel
+  `layout`; `view` wird weiter geschrieben, ältere Versionen öffnen passend.
+
+## [1.20.365] — 2026-12-14
+
+- Mixer im eigenen Fenster, etwa um ihn per Sidecar auf dem iPad zu bedienen: Menü Fenster ▸ „Mixer im eigenen
+  Fenster“ oder Rechtsklick auf die Mixer-Taste in der Transportleiste. Schließen des Fensters holt den Mixer zurück ins
+  Hauptfenster. Größe, Lage und Bildschirm werden gemerkt; fehlt der Bildschirm, öffnet das Fenster auf dem
+  Hauptbildschirm. Die Mixer-Taste blendet ihn in beiden Fällen ein und aus.
+
+## [1.20.364] — 2026-12-14
+
+Nachbesserung nach Codex am gezeigten Pattern:
+
+- Ein abgelehnter Aufnahmeklick auf einer Spur eines nur gezeigten Patterns beendet keine laufende Aufnahme mehr und
+  taut keinen eingefrorenen Kanal mehr auf.
+- Die Aufnahmetaste einer Loop-Spur im nur gezeigten Pattern schaltet den gemeinsamen Kanal nicht mehr scharf.
+- Im Song nimmt die Spur auf, die der Abschnitt tatsächlich spielt, auch wenn sie aus einem anderen Pattern kommt.
+- Die Länge „1 Takt“ und die Längenangaben im Popover rechnen mit der Taktart des gezeigten Patterns.
+- Eine abgelehnte Patternwahl lässt die Ansicht stehen; eine KI-Übernahme mit Wechsel zeigt das neue Pattern.
+- Akkordnamen im gezeigten Pattern bleiben aktuell.
+
+## [1.20.363] — 2026-12-14
+
+Erster Schritt zu Arrangement und Pattern in einem Fenster: Das gezeigte Pattern ist vom spielenden getrennt.
+
+- Während der Song läuft, zeigen ein Doppelklick auf einen Clip und die Tasten A–P das gewählte Pattern zum Bearbeiten,
+  ohne die Wiedergabe zu ändern. Bisher sprang die Ansicht auf das gerade spielende Pattern zurück.
+- Ist ABSCHNITTE an, öffnet der Doppelklick auf einen Clip sein Pattern auch im Stillstand nur zum Bearbeiten.
+- Zeigt die Ansicht das spielende Pattern, folgt sie wie bisher jedem Wechsel. Eine Bearbeitung in einem anderen
+  Pattern wird durch einen Wechsel der Wiedergabe nicht mehr abgebrochen.
+- Spuren einfügen, löschen, verschieben, einklappen, Learn, Kopieren und Einfügen eines Patterns, das Raster und neue
+  Abschnitte richten sich nach dem gezeigten Pattern.
+- Aufnahme nur in das Pattern, das gerade spielt; sonst Hinweis in der Statusleiste.
+
+## [1.20.362] — 2026-12-14
+
+- Play ohne eingeschaltete ABSCHNITTE zeigt in der Statusleiste „Automation spielt nur mit ABSCHNITTE auf ON“, wenn
+  das Projekt Automation hat. Die Automation hängt am Zeitstrahl des Songs; die Pattern-Schleife liest sie nicht.
+
+## [1.20.361] — 2026-12-14
+
+- Automation: Setzt oder zieht man einen Punkt genau auf die Lage eines anderen, entsteht ein Sprung wie in Logic. Der
+  vorhandene Punkt bleibt als ankommender Wert knapp davor stehen, der neue gilt ab dieser Stelle. Bisher ersetzte der
+  neue Punkt den alten.
+- Absturz unter macOS 12 beim Rechtsklick auf einen Kanalzug im Mixer behoben. Untermenüs in Kontextmenüs (Abtastrate am
+  Kanalzug, „Teilen bei Takt“ am Clip, Ausgang der linearen MIDI-Spur) öffnen jetzt als eigenes Menü an der Maus.
+
+## [1.20.360] — 2026-12-14
+
+Nachbesserung nach Codex:
+
+- Löscht man eine Spur, deren Clip geteilt war, lässt sich das gespeicherte Projekt wieder öffnen. Bisher lehnte FoF es
+  beim nächsten Öffnen ab.
+- „Clip ausrollen“ behält eine durch Spurversatz oder Nudge verspätete letzte Note, die erst nach dem Abschnitt klingt;
+  bisher fehlte sie, bei einer einzigen Note blieb eine leere Region.
+- Projekte mit geteilten Clips und Abschnitten über 64 Takte oder mehr als 64 Abschnitten werden beim Öffnen abgelehnt,
+  statt Clips still zu kürzen.
+- Eine neue Spur wird abgelehnt, wenn ein Abschnitt mit mehreren Patterns in einer Zeile sonst mehr Spuren spielen müsste,
+  als FoF gleichzeitig abspielen kann. Bisher blieb sie dort stumm, und das Projekt ließ sich nicht wieder öffnen.
+
+## [1.20.359] — 2026-12-13
+
+Clips im Arrangement wie in einer DAW:
+
+- Mehrere Patterns in einer Zeile und einem Abschnitt: Clips verschiedener Patterns dürfen nebeneinander liegen.
+- Eine Kopie (⌥ ziehen) oder ein verschobener Clip direkt neben einem Clip desselben Patterns bleibt ein eigener Clip
+  und beginnt von vorn, statt abgelehnt zu werden.
+- Rechtsklick auf einen Clip: „Teilen bei Takt“ macht zwei Clips; der rechte beginnt am Schnitt mit dem Anfang seines
+  Patterns. „Mit nächstem verbinden“ macht aus zwei aneinanderliegenden Clips desselben Patterns einen, der ohne Neustart
+  durchläuft.
+- Projekte mit solchen Clips lassen sich speichern und öffnen. Ältere Versionen von FIRSTofFIFTH öffnen sie nicht.
+- Der Zelleditor eines Abschnitts sperrt Pattern- und Phasenwahl, wenn die Zeile dort mehrere Clips hat.
+- Eine Performance-Aufnahme lässt die übrigen Clips einer Zeile unberührt.
+- Audio-Loops lassen sich nicht teilen.
+
+## [1.20.358] — 2026-12-13
+
+Nachbesserung nach Codex:
+
+- „Clip ausrollen“ lehnt einen Abschnitt ab, aus dem der Clip in den nächsten weiterläuft. Bisher begann der Clip dort
+  neu, und seine Noten verschoben sich. Das betraf auch bestehende Projekte.
+- „Clip ausrollen“ behält eine durch negativen Spurversatz vorgezogene erste Note; bisher konnte sie fehlen. Eine
+  verspätete Note des vorigen Abschnitts gerät nicht mehr in die Kopie.
+- Export: Schlagen zwei Spuren auf demselben Ausgang gleichzeitig denselben Ton an, entscheidet die Spurfolge wie beim
+  Abspielen. Bisher konnte ein Anschlag fehlen.
+- MIDI-Aufnahme: Der Take endet auch an einem Schnitt mit „Fortsetzen“ oder „Durchlaufend“.
+
+## [1.20.357] — 2026-12-13
+
+Vorbereitung für mehrere Patterns und Schnitte in einer Zeile des Arrangements (noch nicht bedienbar):
+
+- Export für Logic und DAWproject spielt Schnitte genau wie die Wiedergabe: ein geschnittener Clip beginnt neu, auch wenn
+  die Lage lückenlos passt.
+- MIDI-Aufnahme: Startet die aufnehmende Spur an einem Schnitt ohne Lücke neu, endet der Take dort; eine gehaltene Taste
+  endet an der Kante, danach beginnt ein neuer Take ab dem neuen Clip.
+- Eingefrorene Kanäle tauen in einem Abschnitt auf, in dem nur ein Teil ihrer Spuren neu startet.
+- „Clip ausrollen“ lehnt eine Zeile mit mehreren Patterns im Abschnitt ab, statt das zweite mitzulöschen.
+
+## [1.20.356] — 2026-12-13
+
+Nachbesserung der Wiedergabe nach Codex:
+
+- Läuft ein Song über seine Naht zusammenhängend weiter (letzte und erste Szene gleich), laufen beim nächsten Wechsel
+  Spuren, die in beiden Abschnitten spielen, ohne Sprung weiter. Bisher konnten sie dort auf eine falsche Lage springen;
+  das betraf auch bestehende Projekte.
+- Ein Audio-Loop schweigt in einem Abschnitt, in dem sein Clip neu beginnen soll, wie bei einem Teilbereich — der Loop
+  kann diesen Neustart noch nicht spielen.
+
+## [1.20.355] — 2026-12-13
+
+Lineare Basis, Schritt R1b: Die Wiedergabe kann mehrere Patterns in einer Zeile und Clips mit eigenem Neustart spielen.
+Bedienen lässt sich das noch nicht (kommt mit R1d); bestehende Projekte klingen unverändert.
+
+- Eine Zeile kann in einem Abschnitt nacheinander verschiedene Patterns spielen, etwa A–B–A. Jede Quelle läuft als eigene
+  Spur mit eigener Lage.
+- Zwei lückenlos aneinanderliegende Stücke derselben Spur sind ein Clip und laufen ohne Neustart durch. Ein Stück mit
+  Schnitt beginnt einen eigenen Clip und startet die Spur neu, auch am Anfang eines Abschnitts und an der Naht einer
+  geloopten Szene. Ein Stück mit eigener Einsatzart im selben Abschnitt beginnt ebenfalls einen eigenen Clip.
+- Die Sperre für eingefrorene Kanäle prüft alle Quellen einer Zeile.
+
+## [1.20.354] — 2026-12-13
+
+Nachbesserung des neuen Dateiformats nach Codex:
+
+- Regionsangaben an einer Stelle, an der das Format sie nicht vorsieht, oder falsch verpackte Zeilen gelten als Fehler
+  der Datei; eine Zeile fällt dadurch nie auf das Pattern des Abschnitts zurück.
+- Total Recall prüft einen gewählten Stand, bevor es die Rückwegsicherung anlegt — ein nicht lesbarer Stand verdrängt so
+  keinen anderen mehr aus der Liste.
+
+## [1.20.353] — 2026-12-13
+
+Lineare Basis, Schritt R1a: Grundlage für mehrere Regionen je Zeile und Abschnitt, noch ohne hörbare Änderung.
+
+- Eine Zeile speichert im Abschnitt intern eine Liste von Regionen (Quelle, Takte, Einsatzart, Schnitt). Bestehende
+  Projekte klingen unverändert und werden weiter im bisherigen Format gespeichert — ältere FoF-Versionen öffnen sie wie
+  bisher.
+- Formatentscheidung: Sobald ein Projekt Regionen enthält, die das alte Format nicht ausdrücken kann (kommt mit R1b),
+  speichert FoF die Abschnitte in einer neuen Form. Ältere Versionen lehnen eine solche Datei als Ganzes ab, statt
+  Spuren still auf das Pattern des Abschnitts zurückzusetzen. Fehlerhafte oder neuere Regionsangaben gelten als Fehler
+  der Datei, nicht als „keine Abweichung“.
+- Eine stille Zeile behält ihre Einsatzart für eine spätere Quelle.
+
+## [1.20.352] — 2026-12-13
+
+Nachbesserung der Clip-Bedienung nach Codex:
+
+- Ein Start über externe Clock genau während einer Clip-Bearbeitung kann die Änderung nicht mehr halb übernehmen.
+- Zeilen, die irgendwo im Song einen eingefrorenen Kanal spielen, erst auftauen (vorher konnte eine Bearbeitung den
+  Kanal still auftauen).
+- Nach dem Vertauschen von Abschnitten trifft eine alte Auswahl keinen anderen Clip mehr.
+- Eine Solo-Spur über einen Teil eines Abschnitts lehnt FoF ab: Solo gilt im ganzen Abschnitt und würde die übrigen
+  Spuren auch in den Lücken stumm schalten.
+- Die Vorschau beim Ziehen verschwindet, wenn sich das Stück währenddessen ändert (etwa durch Rückgängig).
+- Hilfetext über stillen Stellen erklärt Klick und Doppelklick richtig.
+
+## [1.20.351] — 2026-12-13
+
+Lineare Basis, Schritt L5b: Pattern-Clips im Arrangement mit der Maus bearbeiten.
+
+- Klick wählt einen Clip (heller Rahmen). Ziehen verschiebt ihn auf derselben Zeile, auch über Abschnittsgrenzen,
+  auf Takte eingerastet, mit Vorschaurahmen. Mit ⌥ wird kopiert.
+- Ziehen am linken oder rechten Rand ändert die Länge (bei sehr kleinem Zoom nur Verschieben).
+- ⌫ löscht den gewählten Clip; die Stelle bleibt still.
+- Doppelklick auf eine stille Stelle setzt dort einen Takt aus dem Pattern des Abschnitts; Doppelklick auf einen Clip
+  öffnet wie bisher das Pattern. Rechtsklick auf einen Clip: Quelle je Abschnitt wählen oder löschen.
+- Jede Geste ist ein Undo-Schritt. FoF übernimmt nur, wenn genau der gezogene Clip entsteht und alle anderen bleiben:
+  kein Überschreiben einer Stelle, an der die Spur schon spielt, kein Verschmelzen mit dem Nachbarn, kein Ziel über
+  einen Taktartwechsel. Sonst steht der Grund in der Statusleiste.
+- Bearbeiten nur im Stillstand.
+- Im Arrangement löscht ⌫ keine markierten Steps der Pattern-Ansicht mehr.
+
+## [1.20.350] — 2026-12-13
+
+Nachbesserung der Regionsbefehle nach Codex:
+
+- Trennt eine Änderung während der Wiedergabe zwei bisher gemeinsam laufende Abschnitte (auch über den Zelleneditor oder
+  Rückgängig), hält ein Song mit Abschnittstempi zuerst an, statt mit einem Fehler zu enden.
+- Eine eigene Einsatzart, die erst durch Verschieben, Verlängern oder Ergänzen an eine nahtlose Fortsetzung gerät,
+  lehnt FoF ab — vorn wie hinten.
+- „Wie Abschnitt“ wiederherstellen prüft einen zurückkehrenden Audio-Loop auf seine Taktart.
+- Verschieben oder Ändern auf genau dieselbe Stelle ändert nichts.
+
+## [1.20.349] — 2026-12-13
+
+Lineare Basis, Schritt L5a: Befehle zum Bearbeiten von Regionen, noch ohne Bedienung.
+
+- Grundlage für das Arrangieren mit der Maus: Region setzen, auf derselben Zeile verschieben (auch in einen anderen
+  Abschnitt), kürzen und verlängern, löschen und „wie Abschnitt“ wiederherstellen — je ein Undo-Schritt.
+- FoF lässt nur zu, was eindeutig so klingt, wie es aussieht: je Zeile und Abschnitt eine Quelle und eine Einsatzart;
+  eine gelöschte Region hinterlässt Stille (die Zeile spielt nicht plötzlich wieder das Pattern des Abschnitts); eine
+  Region, die nahtlos eine vorige fortsetzt, bekommt keine eigene Einsatzart; Audio-Loops nur über ganze Abschnitte in
+  ihrer Taktart; eingefrorene Kanäle erst auftauen; zu viele Spuren in einem Abschnitt werden abgelehnt.
+- Songs mit Bereichen ändern sich weiterhin nur im Stillstand.
+- Reihenfolge der Etappen geändert: das Speichern als Zeitstrahl kommt erst, wenn die Wiedergabe direkt aus Regionen
+  spielt; vorher die Bedienung (L5b).
+
+## [1.20.348] — 2026-12-13
+
+Nachbesserung von Export und Aufnahme mit Bereichen nach Codex:
+
+- „Clip ausrollen“ in einem Song mit Bereichen kann nicht mehr Quelle und Kopie gleichzeitig spielen lassen, wenn genau
+  dabei eine externe Clock startet: die ganze Änderung geschieht unter ruhendem Transport oder gar nicht.
+- MIDI-Aufnahme: ein Anschlag kurz vor dem ersten hörbaren Puls einer Spur mit Versatz nach vorn geht nicht mehr
+  verloren, wenn die Spur im Abschnitt davor fehlt.
+- MIDI-Aufnahme am natürlichen Songende: ein Anschlag nach dem Ende landet nicht mehr in der Aufnahme, auch wenn die
+  Spur einen Versatz nach hinten hat.
+
+## [1.20.347] — 2026-12-13
+
+Lineare Basis, Schritt L3b Teil 3: Aufnahme auf Spuren mit Bereichen.
+
+- MIDI-Aufnahme geht jetzt auch auf eine Pattern-MIDI-Spur, die im Song nur in Bereichen eines Abschnitts spielt;
+  aufgenommen wird, was in den Bereichen gespielt wird.
+- Eine Aufnahme meldet nicht mehr fälschlich „unvollständig“, wenn die aufnehmende Spur einen Zeitversatz hat und in
+  einem Abschnitt fehlt, außerhalb ihres Bereichs schweigt oder die Wiedergabe endet (betraf auch Songs ohne Bereiche).
+- Bekannte Grenze: eine über einen Abschnittswechsel gehaltene Taste endet in der Aufnahme am Wechsel.
+
+## [1.20.346] — 2026-12-13
+
+Lineare Basis, Schritt L3b Teil 2: Export und Ausrollen mit Bereichen.
+
+- Export für Logic und als DAWproject schreibt Songs mit Bereichen: Noten nur in den Bereichen, an derselben Lage wie
+  die Wiedergabe; ein Bereich, der lückenlos über eine Abschnittsgrenze weiterläuft, setzt sich auch im Export fort.
+- „Clip ausrollen“ geht auch für eine Zeile mit Bereichen (im Stillstand): die Region enthält genau die Noten der
+  Bereiche, die Zeile schweigt danach in diesem Abschnitt. Während der Wiedergabe lehnt FoF vorher ab, statt nur die
+  Region zu schreiben.
+- Ein Export setzt eine Spur nur noch fort, wenn sie wirklich lückenlos weiterspielt.
+
+## [1.20.345] — 2026-12-13
+
+Nachbesserung der Bereiche je Zeile nach Codex:
+
+- Ein Song mit Bereichen hält auch dann an der richtigen Stelle an, wenn ein Positionieren und ein Cycle-Sprung
+  zusammentreffen und der geänderte Plan zu spät kommt.
+- Das Umschalten der Würfelart einer laufenden Spur lässt sie über eine Abschnittsgrenze weiterlaufen, statt sie neu zu
+  starten.
+- Eine im Projekt gespeicherte leere Bereichsliste heißt „Zeile schweigt“, nicht „ganzer Abschnitt“.
+
+## [1.20.344] — 2026-12-13
+
+Lineare Basis, Schritt L3b Teil 1: mehrere Bereiche je Zeile, Weiterlauf über Grenzen.
+
+- Eine Zeile kann in einem Abschnitt mehrere Bereiche haben (etwa Takt 1 und Takt 3); nach jeder Lücke beginnt die
+  Spur je nach Phase neu.
+- Spielt eine Spur bis zum Abschnittsende und im nächsten Abschnitt ab dem Anfang weiter (ganz oder mit einem Bereich),
+  ist das ein Clip: kein Neustart auf der Grenze. An der Songnaht gilt dasselbe wie für ganze Spuren.
+- „Durchlaufend“ steht in jeder Runde einer geloopten Szene an der Lage im Stück, wie beim Positionieren und im
+  Arrangement.
+- Abschnitte mit Bereichen werden nicht mehr zu einem Lauf zusammengefasst; jeder Durchgang ist ein eigener Abschnitt,
+  die übrigen Spuren laufen darüber unverändert weiter.
+- Ein Song mit Bereichen hält an, wenn ein geplanter Wechsel oder Cycle-Sprung nicht rechtzeitig vorliegt (statt
+  Material außerhalb des Cycle zu spielen).
+- Der Hinweis über einer Zelle zeigt auch Bereiche, die nicht am Abschnittsanfang beginnen, mit ihrer Anzahl.
+- Projektformat: die Zeilenzelle trägt ihre Bereiche im optionalen Schlüssel `spans` (Liste von `from`/`to`, Takte); die
+  Schlüssel `from`/`to` aus 1.20.342 entfallen (ohne Bedienung konnte sie keine Datei enthalten).
+- Weiterhin: Songs mit Bereichen ändern sich nur im Stillstand; Export, Ausrollen und MIDI-Aufnahme auf eine solche Spur
+  folgen in den nächsten Teilen.
+
+## [1.20.343] — 2026-12-13
+
+Nachbesserung der Regionen über einen Teil eines Abschnitts nach Codex:
+
+- Verschieden lange Abschnitte mit solchen Regionen starten die übrigen Spuren weder am Abschnittswechsel noch an der
+  Songnaht neu.
+- Quelle oder Phase einer Zeile im Arrangement ändern lässt ihren Bereich stehen.
+- Das Lauflicht langer MIDI-Schleifen springt am Ende nicht mehr ein Viertel zurück.
+- Eine schon scharfe MIDI-Spur verliert die Bereitschaft (mit Hinweis), wenn ein Song mit Region auf ihr geladen oder
+  gestartet wird; Exportfunktionen liefern für einen solchen Song nie einen falschen ganzen Abschnitt.
+
+## [1.20.342] — 2026-12-13
+
+Lineare Basis, Schritt L3a: Eine Region darf einen Teil eines Abschnitts belegen.
+
+- Eine Zeile kann in einem Abschnitt nur in einigen Takten spielen (etwa nur Takt 2 eines 4-Takt-Abschnitts); davor und
+  danach schweigt sie. Die Spur steigt am Anfang ihres Bereichs ein, je nach Phase mit Step 1 („Ab Clip“,
+  „Fortsetzen“) oder an der Lage im Stück („Durchlaufend“), auch beim Start oder Sprung mitten hinein. Die übrigen
+  Spuren laufen unverändert weiter; gleich lange Abschnitte und eine geloopte Szene wiederholen den Bereich ohne
+  Neustart. Das Lauflicht geht beim Verlassen des Bereichs aus. Im Arrangement steht die Region nur über ihrem Bereich.
+- Noch ohne Bedienung (kommt mit dem Hineinziehen); das Projektformat kennt dafür die optionalen Schlüssel `from`/`to`
+  an einer Zeilenzelle (Takte im Abschnitt). Ältere Versionen lassen sie weg und spielen die Zeile im ganzen Abschnitt.
+- Vorerst: Songs mit solchen Regionen ändern sich nur im Stillstand; Export (Logic, DAWproject), „Clip ausrollen“ und
+  MIDI-Aufnahme auf eine solche Spur lehnt FoF mit Hinweis ab; Audio-Loop-Spuren schweigen in einem solchen Bereich; ein
+  eingefrorener Kanal mit einer solchen Spur taut auf.
+
+## [1.20.341] — 2026-12-13
+
+Abschluss der Prüfrunden zur Abschnittstaktart:
+
+- Läuft oder wartet eine Loop-Aufnahme, lehnt FoF Songänderungen ab, die ihre Taktlänge ändern würden (etwa einen
+  Abschnitt auf ein 3/4-Pattern stellen), mit Hinweis.
+- Eine scharfe Loop-Aufnahme schaltet sich ab, wenn die Taktart des Patterns geändert wird (Hinweis).
+- Im Abschnitts-Editor ist das Tempo während der Wiedergabe gesperrt, wenn der Song eine eigene Abschnittstaktart hat,
+  statt einen abgelehnten Wert anzuzeigen.
+
+## [1.20.340] — 2026-12-13
+
+Dritte Nachbesserung der eigenen Taktart je Abschnitt nach Codex:
+
+- **Zeit nur im Stillstand:** In einem Song mit eigener Abschnittstaktart lassen sich Song an/aus, Abschnitte
+  hinzufügen, löschen, verschieben, Längen, Loop, Cycle und Tempo nur im Stillstand ändern, wie die Taktart selbst.
+  Während der Wiedergabe bleibt alles, wie es ist, und die Statusleiste sagt es. Statt mitten im Bedienschritt
+  anzuhalten (Version 1.20.339), was mit Performance-Aufnahme, externer Clock und Rückgängig kollidieren konnte.
+  Rückgängig und Wiederholen solcher Schritte halten zuerst an.
+- **Loop-Aufnahme im Song** nur, wenn alle Abschnitte in der Taktart des Patterns zählen; sonst schaltet FoF die
+  Loop-Spur ab bzw. nimmt nicht auf, mit Hinweis. Das betrifft auch Songs aus Patterns verschiedener Taktart.
+- **Audio-Loop-Spuren** schweigen in jedem Abschnitt, der in einer anderen Taktart zählt als ihr Pattern, auch
+  wenn die Taktart vom Abschnitts-Pattern kommt. Bisher liefen sie dort mit falscher Länge.
+
+## [1.20.339] — 2026-12-13
+
+Zweite Nachbesserung der eigenen Taktart je Abschnitt nach Codex:
+
+- **Eine Regel für den Umbau während der Wiedergabe:** Hat ein Abschnitt des Songs eine eigene Taktart, hält FoF bei
+  jeder Änderung der Zeit zuerst an: Song ein- oder ausschalten, Abschnitte löschen, verschieben oder in der Länge
+  ändern, Loop, Cycle, Tempo. Änderungen nur an Zeilen und Quellen laufen weiter. Das gilt schon heute für Songs mit
+  Abschnittstempi.
+- **Loop-Aufnahme:** Wird ein Song mit eigener Abschnittstaktart eingeschaltet, schaltet FoF scharfe Loop-Spuren ab
+  (Hinweis in der Statusleiste). Eine eigene Taktart zählt auch, wenn sie gleich der des Patterns ist.
+- **Export:** Eine Spur, die an einer Abschnittsgrenze ihre Gruppierung wechselt, beginnt dort neu, wie bei der
+  Wiedergabe.
+
+## [1.20.338] — 2026-12-13
+
+Nachbesserung der eigenen Taktart je Abschnitt nach der Prüfung durch Codex:
+
+- **Rückgängig und Wiederholen** einer Taktartwahl halten die Wiedergabe zuerst an, wie bei der Taktart der Patterns.
+- **Song umbauen während der Wiedergabe:** Bekäme der gerade laufende Abschnitt dadurch eine andere Taktart (etwa
+  weil ein Abschnitt davor gelöscht wird), hält FoF an. Sonst würde der laufende Takt mit falscher Länge enden.
+- **Raster:** Wechselt eine Spur an einer Abschnittsgrenze ihr Raster (Abschnittsraster gegen das ihres Patterns),
+  beginnt sie dort neu, statt mit verschobener Zeit weiterzulaufen. Im Export ebenso.
+- **Audio-Loop-Spuren** schweigen in Abschnitten mit anderer Taktart als ihr Pattern; in einem Song mit solchen
+  Abschnitten nimmt FoF keine Loops auf (Hinweis in der Statusleiste). Ihre Länge ist in Takten des Patterns gerechnet.
+
+## [1.20.337] — 2026-12-13
+
+**Eigene Taktart je Abschnitt** (Lineare Basis, Schritt 2b, erster Teil). Im Abschnitts-Editor (Klick auf einen
+Abschnitt im Song oder im Arrangement) gibt es unter dem Tempo die Zeile **Taktart**: „Wie Pattern“ (wie bisher) oder
+eine eigene Taktart. Der Abschnitt zählt dann in dieser Taktart: Takte, Positionsanzeige, Metronom, Einzähler,
+Plug-ins und Export folgen ihr. Die Spuren behalten ihr eigenes Raster und laufen als Polyrhythmus dagegen, etwa ein
+4/4-Groove unter einem 7/8-Abschnitt. Die Taktart steht als kleine Angabe im Abschnitt. Ändern geht nur im Stillstand,
+wie bei der Taktart der Patterns. Eingefrorene Kanäle tauen in einem solchen Abschnitt auf.
+
+Dazu Nachbesserungen aus der Prüfung durch Codex: Wird der Song während der Wiedergabe umgebaut, endet der laufende
+Abschnitt wie bisher im Raster des klingenden Patterns; Plug-ins, Piano Roll der linearen MIDI-Spuren und MIDI-Aufnahme
+kennen die Taktart des Abschnitts; strengere Vergleichstests.
+
+Dateiformat: optionaler Schlüssel `meter` je Szene („7/8“). Ältere Versionen ignorieren ihn und spielen den Abschnitt
+in der Taktart des Patterns.
+
+## [1.20.336] — 2026-12-13
+
+Lineare Basis, Schritt 2a: Die Zeit des Stücks (Taktart je Abschnitt, Länge, Abschnittsgrenzen, Laufplanung, Einzähler)
+kommt jetzt an einer Stelle aus dem Zeitstrahl statt aus den Patterns. Für dich klingt alles gleich; geprüft mit 400
+zufälligen Songs, mit und ohne Cycle, ab jeder Szene. Grundlage dafür, dass Taktart und Tempo bald unabhängig von den
+Patterns werden.
+
+## [1.20.335] — 2026-12-12
+
+Lineare Basis, Schritt 1 (Konzept `Docs/KONZEPT_LINEARE_BASIS_2026-12-12.md`): Der Song ist künftig ein Zeitstrahl, auf
+den man Patterns zieht, wie in Logic. In diesem Schritt ändert sich für dich nichts Sichtbares. FoF kann den heutigen
+Song jetzt zusätzlich als Zeitstrahl ausdrücken (Taktart- und Tempospur, Abschnittsmarker, Regionen je Spur) und prüft,
+dass daraus Note für Note dasselbe Stück entsteht: 1000 zufällig gebaute Songs mit allen Sonderfällen und deine
+Projekte im FoF-Ordner.
+
+## [1.20.334] — 2026-12-12
+
+Nachbesserung Metronom und Einzähler nach der Prüfung durch Codex.
+
+- Das Metronom klickt jetzt auch dann sicher, wenn eine Zählzeit genau auf die Grenze zweier Audio-Blöcke fällt. Bisher konnte sie dort ausfallen.
+- Bei Tempowechseln, neuen Abschnitten und verkürzten Takten sitzt der Klick auf der richtigen Stelle, die Eins des neuen Abschnitts ist betont.
+- Der Einzähler endet, wenn du während des Einzählens auf externe Clock umschaltest. Ein zweites Play während des Einzählens stört ihn nicht mehr.
+- Der Einzähler zählt nur, wenn die scharfe Spur beim Start auch wirklich aufnimmt: lineare Spuren nur im Song, Performance nur ohne Song.
+- Schaltest du die Aufnahme einer Loop-Spur aus, hört der Klick bei „Nur bei Aufnahme“ sofort auf.
+- Wurde das Stück nach dem Positionieren gekürzt, zählt der Einzähler im Tempo des Anfangs ein, wie der Start selbst.
+- Die Wellenform während der Aufnahme liegt bei Tempowechseln an der richtigen Stelle.
+- Absturzschutz: Sends zwischen Pre und Post umschalten baut die Verbindungen jetzt immer bei kurz angehaltenem Audio um. Ein Testlauf war dabei einmal abgestürzt.
+
+## [1.20.333] — 2026-12-12
+
+Metronom und Einzähler, wie in Logic.
+
+Rechts neben Play gibt es zwei neue Tasten.
+
+**Metronom (Symbol Metronom):** klickt auf jeder Zählzeit, hell auf der Eins. In 7/8 klickt es jede Achtel. Per Rechtsklick wählst du:
+- „Nur bei Aufnahme“ (Voreinstellung) oder „Immer“,
+- Lautstärke leise, mittel oder laut.
+
+**Einzähler („1234“):** Ist eine Spur scharf und du drückst Play, zählt FoF zuerst einen Takt ein, im Tempo und in der Taktart der Startstelle. Danach beginnen Wiedergabe und Aufnahme genau auf der Eins. Per Rechtsklick wählst du 1 oder 2 Takte.
+
+Der Klick kommt von FoF selbst und geht direkt auf die Summe, es braucht kein Plug-in. Beide Einstellungen merkt sich FoF auf dem Rechner.
+
+## [1.20.332] — 2026-12-12
+
+Lineare Audiospur beim Aufnehmen:
+- Die Wellenform wächst jetzt während der Aufnahme mit, im Arrangement und in der Pattern-Ansicht, mit rotem Rand. Nach dem Stopp übernimmt die fertige Region.
+- Die Zeilen der linearen Spuren in der Pattern-Ansicht zeigen den Abspielpunkt wie das Arrangement.
+
+## [1.20.331] — 2026-12-12
+
+Projekt aufgeräumt (mit Codex abgestimmt, von Stephan freigegeben). Für dich in der App ändert sich nichts.
+- Alte Handbücher, Reviews, Konzepte, die Bilder der Oberflächenrunde vom Oktober und die 20 alten Presets (laden seit 1.16 nicht mehr) liegen jetzt im Archiv neben dem Projekt.
+- Ungenutzter Programmcode und 43 nie angezeigte Texte sind entfernt.
+- Die Tests der Spurrichtungen prüfen jetzt den echten Programmcode.
+- Die öffentliche Fassung bekommt eine fehlende Datei mit, ohne die sie sich nicht bauen ließ.
+- Ab jetzt läuft das Installationspaket wieder auf Intel-Macs wie dem iMac.
+
+## [1.20.330] — 2026-12-12
+
+Harmonie je Stil aus rund 25.000 Leadsheets (ChoCo, Teile iReal Pro und Real Book, CC BY 4.0). Auch hier stehen in FoF nur Zählungen in Stufen, keine Stücke. Für Jazz, Jazzballade, Bossa & Latin, Pop, Rock, Funk/Soul/R&B, Blues, Country & Folk und Reggae, jeweils in Dur und Moll, wurde gezählt:
+- welche Akkorde vorkommen,
+- was worauf folgt,
+- die häufigsten Folgen, im Jazz etwa VI7 – ii7 – V7 – I.
+
+Der KI-Assistent kennt diese Zahlen. Der Akkord-Würfel hat im Menü der RND-Taste „Wie im Stil“ mit 16 Ketten; jeder nächste Akkord kommt so wahrscheinlich, wie er im Stil folgt.
+
+## [1.20.329] — 2026-12-12
+
+Harmonie-Statistik aus 739 US-Chart-Hits von 1958 bis 1991 (McGill Billboard, gemeinfrei). In FoF stehen nur Zählungen in Stufen, keine Songs. Gezählt wurde:
+- welche Akkorde in Dur und Moll wie oft vorkommen und was typischerweise worauf folgt,
+- je Songteil (Strophe, Pre-Chorus, Refrain, Bridge): wie oft die Akkorde wechseln, womit der Teil beginnt, die häufigsten Folgen und Pendel,
+- welcher Akkord vor dem Refrain steht.
+
+Der KI-Assistent kennt diese Zahlen beim Planen und Bauen. Der Akkord-Würfel hat im Menü der RND-Taste „Wie in Chart-Hits“: Dur, Strophe, Refrain, Bridge und Moll würfeln den nächsten Akkord so wahrscheinlich, wie er in den Hits folgt. Mit eingestellter Tonleiter nur die passenden Akkorde. „Zufällig aus den Büchern“ bleibt bei den Büchern.
+
+## [1.20.328] — 2026-12-12
+
+Echte Drummer auch in krummen Takten. Gibt es einen Stil nicht als Aufnahme in der Taktart des Patterns, baut FoF den Takt aus einem echten geraden 4/4-Groove nach der Gruppierung zusammen, etwa 7/8 als 2+2+3 oder 11/8 als 3+3+3+2. Jede Gruppe beginnt mit einem Schlag des Drummers (Eins, Backbeat oder Drei) und läuft so weiter, wie er gespielt hat, mit seinen Anschlägen und seinem Timing. Ein Backbeat steht nie mitten in einer Gruppe. Ein Fill nimmt das Ende eines echten Fills, so lang wie der Takt. Ohne eigene Gruppierung nimmt FoF eine übliche: 7/8 als 2+2+3, 5/8 als 3+2, 6/8 und 9/8 in Dreiern, 5/4 als 3+2.
+
+## [1.20.327] — 2026-12-12
+
+Echte Drummer für den KI-Assistenten. FoF bringt eine Groove-Bibliothek mit: rund 1800 Grooves und Fills von zehn Schlagzeugern aus der freien Sammlung „Groove MIDI Dataset“ von Google (CC BY 4.0), aus 18 Stilen von Rock, Funk, Soul und Jazz bis Afrobeat, Latin und New Orleans, mit echten Anschlägen, Ghost Notes und dem Timing der Spieler. Die KI wählt nach Stil, Tempo, Hi-Hat oder Ride, gerade oder Shuffle und Variante; eine Zeile im Rezept wird zu den Spuren Kick, Snare, Hat, Toms, Ride und Crash, auf Wunsch über bis zu vier Takte mit einem Fill im letzten und einem Becken am Anfang. Neben 4/4 gibt es einige Grooves in 3/4, 6/8, 5/4 und 5/8 (Walzer, Chacarera, 6/8-Rock, venezolanischer Merengue).
+
+## [1.20.326] — 2026-12-12
+
+Harmonielehre aus den Büchern von Lizzio („Chord Progression Codex“) und Callipari („Illustrierte Harmonie“) für den KI-Assistenten. Er kennt jetzt die Regeln dahinter, mit Seitenangaben:
+- was Tonika, Subdominante und Dominante tun und wo im Song Spannung und Auflösung liegen,
+- Schlüsse, geliehene Akkorde, Zwischendominanten und Tonartwechsel,
+- Stimmführung für Flächen, Basslinien und welche Melodietöne über welchem Akkord gut klingen,
+- welche Stimmung Modi und Folgen haben, und wie ein Refrain abhebt.
+
+Der Akkord-Würfel kennt 19 weitere Folgen aus beiden Büchern, im Menü der RND-Taste unter „Mehr aus den Büchern“, z. B. Moll-Schleife mit iv, Harmonisch Moll, Dorische, Phrygische und Mixolydische Schleife, Rock-Tonart, geliehene Akkorde, übermäßiger und verminderter Durchgang und Dominantenkette. Die KI kennt sie ebenfalls.
+
+Ein Test zum Plug-in-Wächter hat eine längere Frist bekommen; unter hoher Last lief er sonst gelegentlich ab, ohne dass etwas hing.
+
+## [1.20.325] — 2026-12-12
+
+Der KI-Assistent denkt beim Schlagzeug in Phrasen und Songteilen. Eine Spur kann ihren Takt mehrmals wiederholen und dabei einzelne Durchgänge anders spielen, etwa vier Takte Groove mit einem Fill im vierten, alles in einem Pattern. Fills brauchen dadurch keine eigenen Patterns mehr. Die KI plant Strophe, Refrain und Bridge mit eigener Energie, setzt Becken auf den Anfang neuer Teile und legt die Kick dorthin, wo der Bass spielt.
+
+## [1.20.324] — 2026-12-12
+
+Der KI-Assistent spielt Schlagzeug mehr wie ein Drummer, weniger wie ein Drumcomputer. Er darf jetzt leise Zwischenschläge (Ghost Notes) setzen, eine ganze Spur etwas vor oder hinter den Takt legen (eine Snare, die „hinten liegt“), Humanize je Spur einstellen und einzelne Schläge minimal verschieben. Die Anleitung für die KI erklärt, wie ein Drummer Dynamik, Lage im Takt, Abwechslung und Fills vor neuen Teilen einsetzt, mit einem Beispiel samt Fill und Becken. Beim Erweitern eines Patterns sieht die KI diese Werte auch an den vorhandenen Spuren.
+
+## [1.20.323] — 2026-12-12
+
+Gate „nach dem Fader“ sitzt jetzt wirklich hinter dem Fader — auf der Loop-Spur und auf der linearen Audiospur. Bisher sah es den Pegel vor dem Fader: zog man den Fader herunter, blieb das Gate trotzdem offen. Jetzt schließt es, wenn der Pegel hinter dem Fader unter die Schwelle fällt. Wird das Gate während der Wiedergabe auf „nach dem Fader“ gestellt, gilt der neue Platz ab dem nächsten Stopp.
+
+## [1.20.322] — 2026-12-12
+
+Nachbesserung nach der Prüfung durch Codex (Dateien hineinziehen, Mithören und Gate):
+- Eine Audiodatei unter die letzte Spur gezogen: Spur und Inhalt entstehen jetzt erst, wenn die Datei umgerechnet ist, und sind ein einziger Rückgängig-Schritt. Vorher konnte Rückgängig und Wiederholen während des Umrechnens eine leere Spur hinterlassen.
+- Wird während des Ablegens ein anderes Projekt geladen, landet die Datei nicht mehr dort.
+- MIDI-Dateien: Beschädigte Dateien werden sauber abgelehnt statt halb gelesen; sehr große oder unsinnige Zeitangaben bringen FIRSTofFIFTH nicht mehr zum Absturz; Dateien mit sehr vielen gleichen Tönen hängen nicht mehr.
+- Mithören: Nach dem Einschalten, nach dem Entfernen und Wiederherstellen einer Spur oder nach einem Projektwechsel klingt kein Rest des vorherigen Eingangs mehr nach. Fällt der Eingang aus, startet er beim Mithören von selbst wieder, sobald das Gerät zurück ist.
+- Gate am Eingang: Wechselt man während einer Aufnahme den Eingang, wirkt das Gate weiter auf das, was aufgenommen wird.
+- Mithören bei einem Eingang mit viel höherer Abtastrate als der Ausgang und großem Puffer bleibt nicht mehr stumm (gilt auch für die Loop-Spur).
+
+## [1.20.321] — 2026-12-12
+
+Mithören und Gate auf der linearen Audiospur: Im Kopf der Spur gibt es jetzt wie bei der Loop-Spur die Taste MON und das Gate. Mit MON hört man den gewählten Eingang über den Kanal der Spur, also mit ihren Effekten, ihrem Fader und Panorama — auch im Stillstand und ohne Scharfschalten. Das Gate sitzt wahlweise am Eingang (dann wirkt es vor dem Mithören und vor der Aufnahme: was es wegschneidet, landet nicht in der Datei), vor oder nach dem Fader. Ein Klick auf die Mitte öffnet die Einstellungen (Schwelle, Ausklingen, Halten). Der Eingangspegel misst jetzt auch beim Mithören. Das Mithören benutzt denselben Baustein wie die Loop-Spur, mit derselben Nachregelung zwischen Ein- und Ausgang.
+
+Projektdatei: Die lineare Audiospur speichert Mithören und Gate (neue, optionale Schlüssel `monitor` und `gate`). Ältere Fassungen von FIRSTofFIFTH lesen solche Projekte weiter und lassen die beiden Werte weg.
+
+## [1.20.320] — 2026-12-12
+
+Nachbesserung Tempo je Abschnitt (Prüfung durch Codex):
+- Ändert man ein Abschnittstempo, während eine lineare Audiospur aufnimmt, endet die Wiedergabe wie bisher — die Aufnahme behält jetzt aber ihr letztes Stück bis zur Endkante.
+- Export für Logic und als DAWproject: Ein Spurversatz an einer Tempokante (zum Beispiel −40 ms auf der Eins eines langsameren Abschnitts) und Töne, die über eine Tempokante reichen, liegen in der Datei jetzt genau so, wie sie live klingen.
+- Positionieren während der Wiedergabe: Die Tempoangabe und der Abschnitt in der Pattern-Ansicht wechseln erst, wenn der Sprung wirklich passiert.
+- Einfrieren: Ein Abschnitt mit anderem Tempo, in dem der Kanal gar nicht klingt, verhindert das Einfrieren nicht mehr und taut auch nicht mehr auf.
+- Blenden im Arrangement: Dreieck und Griff einer Blende sitzen bei Tempowechseln in der Region an der richtigen Stelle.
+- Tempofeld im Abschnittsfenster: Ein zu großer oder zu kleiner Wert wird sofort als der gültige Wert angezeigt (zum Beispiel 300 statt 400).
+
+## [1.20.319] — 2026-12-12
+
+Dateien hineinziehen: Audiodateien lassen sich aus dem Finder auf eine lineare Audiospur ziehen, MIDI-Dateien auf eine lineare MIDI-Spur — im Arrangement und in der Pattern-Ansicht. Die Datei landet an der Stelle, wo man loslässt (auf die Sechzehntel gerastet); mehrere Dateien liegen hintereinander. Unter der letzten Spur im Arrangement gibt es eine Ablagefläche: Dort abgelegt entsteht je Audiodatei eine neue Audiospur und je Spur einer MIDI-Datei eine neue MIDI-Spur, benannt nach Datei bzw. Spur. Audio wird wie beim Import in die Abtastrate des Ausgangs umgerechnet und im FoF-Ordner „Audiodateien“ abgelegt. Aus MIDI-Dateien werden die Noten übernommen, nach Vierteln, nicht nach dem Tempo der Datei; die Region reicht bis zum nächsten vollen Takt. Ein Ablegen ist ein Undo-Schritt.
+
+## [1.20.318] — 2026-12-12
+
+Lineare Spuren in der Pattern-Ansicht: Lineare Audio- und MIDI-Spuren erscheinen jetzt auch unter den Spuren des Patterns, mit demselben Kopf wie im Arrangement (Aufnahme, Eingang, M und S). Rechts daneben steht der Abschnitt des Songs, der gerade spielt; im Stillstand der Abschnitt an der Startposition. Audiospuren zeigen dort ihre Wellenform, MIDI-Spuren ihre Noten. Eine neue lineare Spur bleibt in der Pattern-Ansicht, statt ins Arrangement zu springen.
+
+Die lineare MIDI-Spur hat jetzt dieselbe REC-Taste mit Lampe wie die Audiospuren.
+
+## [1.20.317] — 2026-12-12
+
+Aufnahmetaste: Die Taste REC ist jetzt eine richtige Taste wie M und S. Scharf blinkt sie orange, bei der Aufnahme leuchtet sie rot, beim Abschließen blinkt sie rot mit ENDE. Die Lampe sitzt getrennt neben dem Spurnamen und lässt sich nicht anklicken, damit man sie nicht für eine Taste hält. Gilt für Loop-Spur und lineare Audiospur.
+
+Lineare Audiospur im Arrangement: Die Zeile ist höher und hat einen Kopf wie die Loop-Spur: Name mit Aufnahmelampe, M und S, REC-Taste, Eingangswahl (mono oder Stereo), Datei-Menü zum Importieren und einen senkrechten Eingangspegel, der misst, solange die Spur scharf ist. Mithören und Gate gibt es auf der linearen Spur noch nicht.
+
+## [1.20.316] — 2026-12-11
+
+Beenden: Lässt sich FIRSTofFIFTH nicht beenden, sagt es jetzt immer, warum (zum Beispiel weil auf einer linearen Spur noch aufgenommen wird oder sich das Projekt beim Speichern geändert hat). Wartet das Beenden auf den Abschluss einer Aufnahme, steht das in der Statusleiste.
+
+Hängerwächter: Reagiert FIRSTofFIFTH länger als 2 Sekunden nicht, schreibt es die letzten Bedienschritte und Vorgänge (Klicks, Plug-in-Fenster, Effekte, Audio-Engine, Aufnahme) ins Systemprotokoll. So lässt sich ein Hänger hinterher zuordnen. Lesen im Terminal: `log show --predicate 'subsystem == "com.firstoffifth.sequencer" AND category == "hang"' --last 1h`.
+
+## [1.20.315] — 2026-12-10
+
+Tempo-Spur: Jeder Abschnitt des Songs kann ein eigenes Tempo haben. Im Fenster eines Abschnitts (Klick auf den Abschnitt im Arrangement oder in der Song-Zeile) gibt es jetzt die Zeile „Tempo“: „Wie vorher“ behält das Tempo des vorigen Abschnitts (beim ersten das Projekttempo), mit den Pfeilen oder einem eingetippten Wert (20 bis 300) bekommt der Abschnitt ab hier sein eigenes Tempo. Abschnitte mit eigenem Tempo zeigen es im Arrangement und in der Song-Zeile. Beim Abspielen steht neben dem Tempofeld das Tempo des gerade spielenden Abschnitts, wenn es vom Projekttempo abweicht. Das Tempofeld selbst bleibt das Projekttempo. Eine Änderung während der Wiedergabe gilt ab dem nächsten Start. Bei externer Clock gibt das Gerät das Tempo vor; die Abschnittstempi klingen dann nicht. Export für Logic und als DAWproject, Einfrieren, Aufnahme und die Regionen der linearen Audiospur folgen den Abschnittstempi.
+
+## [1.20.314] — 2026-12-10
+
+Tempo-Spur, Vorbereitung (noch nicht freigeschaltet): Im Arrangement zeigen die Regionen der linearen Audiospur bei Tempowechseln zwischen Abschnitten ihre wirkliche Länge, so wie sie klingen. Verschieben, Kürzen, Blenden und das Sechzehntelraster rechnen im Tempo der Stelle, an der gezogen wird.
+
+## [1.20.313] — 2026-12-10
+
+Tempo-Spur, Vorbereitung (noch nicht freigeschaltet): Die Aufnahme auf die lineare Audiospur geht auch in einem Stück mit Tempowechseln zwischen Abschnitten. Die Aufnahme landet dort im Stück, wo sie gehört wurde, und läuft über einen Tempowechsel hinweg in einem Stück weiter. Bisher nahm die Spur in einem solchen Lauf nichts auf.
+
+## [1.20.312] — 2026-12-10
+
+Tempo-Spur, Vorbereitung (noch nicht freigeschaltet): Der Export für Logic und als DAWproject schreibt Tempowechsel zwischen Abschnitten mit, und die Noten rechnen in jedem Abschnitt mit dessen Tempo. Ein eingefrorener Kanal taut auf und spielt live, wenn er in einem Abschnitt mit anderem Tempo klingt; der Hinweis nennt den Abschnitt. Die Übersicht des Logic-Exports nennt das Projekttempo statt eines gemessenen externen Tempos.
+
+## [1.20.311] — 2026-12-09
+
+Externe Clock: Nur noch ein Eingang gibt den Takt. In den Einstellungen steht der eigene virtuelle Eingang „FIRSTofFIFTH“ (etwa für die Clock aus Logic) jetzt als eigene Wahl neben den Geräten und ist beim Start gewählt. Wählst du ein Gerät oder „Keins“, kommen Takt und Start/Stopp nicht mehr zusätzlich über den virtuellen Eingang; Noten und Regler dort bleiben wie bisher. Nach einem Wechsel des Eingangs gilt bis zur ersten Messung das Projekttempo statt des Tempos des alten Geräts. Wird das gewählte Gerät abgezogen, trennt FoF es und schließt es beim Wiedereinstecken wieder an.
+
+## [1.20.310] — 2026-12-09
+
+Externe Clock: Beim Wechsel des MIDI-Eingangs in den Einstellungen blieb der bisherige Eingang verbunden, auch bei „Keiner“. Zwei Geräte konnten so gleichzeitig den Takt geben. Behoben; nach dem Wechsel misst FoF das Tempo neu. Die Tempomessung kommt außerdem wieder mit Geräten zurecht, die ihre Taktimpulse ungleichmäßig oder gebündelt senden, und verwirft nur Messungen mit einer deutlichen Pause.
+
+## [1.20.309] — 2026-12-09
+
+Externe Clock: Die Tempomessung erkennt Pausen und Sprünge im Taktsignal und misst danach neu, statt einen Mischwert zu bilden, etwa wenn das externe Gerät beim Start kurz aussetzt. Positionieren im Stillstand verwirft ein gerade gemessenes Tempo nicht mehr.
+
+## [1.20.308] — 2026-12-09
+
+Externe Clock: Die Tempomessung beginnt nach jedem Wechsel der Taktquelle und nach jeder Vorbereitung sauber neu, jetzt auch im Stillstand. Ein Start durch das externe Gerät unterbricht dagegen eine laufende, gültige Messung nicht mehr, sodass das richtige Tempo nach dem Start früher gilt.
+
+## [1.20.307] — 2026-12-09
+
+Externe Clock: Beim schnellen Hin- und Zurückschalten zwischen externer und interner Clock konnte die Tempomessung einen Puls aus der Zeit vor dem Wechsel mitzählen und für einige Takte ein falsches Tempo anzeigen und spielen. Die Messung beginnt jetzt nach jedem Wechsel sauber neu. Außerdem wirkt eine Änderung des Projekttempos unter externer Clock nicht mehr auf einen letzten Schlag der vorherigen internen Wiedergabe.
+
+## [1.20.306] — 2026-12-09
+
+Externe Clock: Startete das externe Gerät genau in dem Moment, in dem auf interne Clock umgeschaltet wurde, konnte die Wiedergabe mit dem Tempo von der Vorbereitung statt mit dem eingestellten weiterlaufen. Behoben.
+
+## [1.20.305] — 2026-12-09
+
+Externe Clock: Die Korrektur aus 1.20.304 konnte nach dem Hin- und Zurückschalten zwischen externer und interner Clock ein altes Tempo dauerhaft weiterlaufen lassen. Neu gelöst: Jeder Wiedergabestand trägt das Tempo für interne und für externe Clock, und jeder Schlag nimmt das seiner Taktquelle. Damit stimmen beim Umschalten in beide Richtungen der letzte Schlag der alten und der erste der neuen Quelle.
+
+## [1.20.304] — 2026-12-09
+
+Externe Clock: Zwei weitere Randfälle beim Umschalten von externer auf interne Clock während der Wiedergabe behoben. Der letzte Schlag unter externer Clock behält das Tempo des Masters, und der erste Schlag unter interner Clock hat sicher das eingestellte Tempo, auch wenn die Schätzung des Masters schon vorher genau diesen Wert hatte.
+
+## [1.20.303] — 2026-12-09
+
+- Externe Clock: Startete das externe Gerät die Wiedergabe und wurde gleich danach auf interne Clock umgeschaltet, konnte das Tempo für einige Schläge noch dem alten Wert folgen. Jetzt gilt sofort das eingestellte Tempo.
+- Tempo je Abschnitt (weiter abgeschaltet): Ein Quellenwechsel in einem bestimmten internen Ablauf ließ im Stillstand Tempo-Einstellungen einer nie gestarteten Wiedergabe zurück. Behoben.
+
+## [1.20.302] — 2026-12-09
+
+Tempo je Abschnitt (Funktion weiter abgeschaltet): Eine für externe Clock vorbereitete Wiedergabe konnte nach dem Umschalten auf interne Clock im Lauf plötzlich die Abschnittstempi übernehmen, obwohl sie ohne Tempokarte gestartet war. Sie bleibt jetzt bis zum Ende beim Projekttempo. Für Nutzer ändert sich nichts.
+
+## [1.20.301] — 2026-12-09
+
+Tempo je Abschnitt (Funktion weiter abgeschaltet): Wurde die Taktquelle umgeschaltet, während eine Wiedergabe gerade auslief, verlor diese zu früh ihre Tempokarte. Jetzt behält sie Karte und Abschnittstempi bis zu ihrem vollständigen Abschluss. Für Nutzer ändert sich nichts.
+
+## [1.20.300] — 2026-12-09
+
+Lineare Audiospur bei wechselndem Tempo (Funktion weiter abgeschaltet): Die Korrektur aus 1.20.299 war zu weit gefasst. Folgte auf eine Wiedergabe mit Tempokarte eine ohne, konnte der Rest der vorigen in einem Grenzfall verstummen. Jetzt beendet nur eine ältere Tempokarte die Suche; die Karte einer Wiedergabe gilt bis zu ihrem vollständigen Abschluss. Für Nutzer ändert sich nichts.
+
+## [1.20.299] — 2026-12-09
+
+Lineare Audiospur bei wechselndem Tempo (Funktion weiter abgeschaltet): Nach einer langen Wiedergabe zählte die Spur beim nächsten Start die gewollte Stille vor dem ersten Schlag fälschlich als abgebrochene Suche. Behoben; hörbar war es nicht. Der Prüfstand prüft jetzt lange Vorgänger, lückenlos über mehrere Wiedergaben, und einen ersetzten Positionierauftrag mit zwei klar verschiedenen Zielen.
+
+## [1.20.298] — 2026-12-09
+
+Prüfstand für die lineare Audiospur bei wechselndem Tempo erweitert (Funktion weiter abgeschaltet): mehrere Wiedergaben direkt nacheinander auf derselben Spur, ein ersetzter und ein knapp vor der Ausführung erteilter Positionierauftrag. Für Nutzer ändert sich nichts.
+
+## [1.20.297] — 2026-12-09
+
+Strengerer Prüfstand für die lineare Audiospur bei wechselndem Tempo (Funktion weiter abgeschaltet). Jede Meldung des Takt-Threads muss zur geprüften Wiedergabe gehören, und die Endmeldung wird vollständig geprüft. Für Nutzer ändert sich nichts.
+
+## [1.20.296] — 2026-12-09
+
+Nachbesserung und strengerer Prüfstand für die lineare Audiospur bei wechselndem Tempo (Funktion weiter abgeschaltet). Der festgehaltene Stoppzeitpunkt gehört jetzt fest zu seiner Wiedergabe; ein verspäteter Stopp einer früheren kann ihn nicht mehr verändern (Grenze: erst nach über vier Milliarden weiteren Starts, siehe 1.20.297). Der Prüfstand kontrolliert zusätzlich jede Positionsmeldung des Takt-Threads lückenlos. Für Nutzer ändert sich nichts.
+
+## [1.20.295] — 2026-12-09
+
+Prüfstand für die lineare Audiospur bei wechselndem Tempo erweitert (Funktion weiter abgeschaltet). Er prüft jetzt auch 44,1 kHz, große Gerätepuffer, den Start mitten im Stück und das Positionieren während der Wiedergabe über einen Tempowechsel hinweg. Jedes Sample stimmt. Für Nutzer ändert sich nichts.
+
+## [1.20.294] — 2026-12-09
+
+Abschluss der Arbeit am Ende einer Wiedergabe auf der linearen Audiospur bei wechselndem Tempo (Funktion weiter abgeschaltet). Ein Grenzfall bei sehr vielen Wiedergaben hintereinander ist ausgeschlossen. Für Nutzer ändert sich nichts.
+
+## [1.20.293] — 2026-12-09
+
+Nachbesserung an der linearen Audiospur bei wechselndem Tempo (Funktion weiter abgeschaltet). Ein verspäteter Stopp einer früheren Wiedergabe kann den festgehaltenen Stoppzeitpunkt der nächsten Wiedergabe nicht mehr überschreiben. Für Nutzer ändert sich nichts.
+
+## [1.20.292] — 2026-12-09
+
+Nachbesserung an der linearen Audiospur bei wechselndem Tempo (Funktion weiter abgeschaltet). Direkt nach einem Stopp oder am Songende bleibt das gültige Audio bis zum Ende erhalten, auch bevor das Programm das Ende endgültig festgehalten hat. Dafür hält der Stopp, der gewinnt, seinen Zeitpunkt sofort fest. Für Nutzer ändert sich nichts.
+
+## [1.20.291] — 2026-12-09
+
+Vereinfachung an der linearen Audiospur bei wechselndem Tempo (Funktion weiter abgeschaltet). Das Ende einer Wiedergabe kommt jetzt aus genau einer Quelle. Solange sie läuft, gilt das geplante Songende. Danach gilt nur noch das Ende, das das Programm nach dem Stopp endgültig festhält, und zwar das des Stopps, der tatsächlich gewirkt hat. Für Nutzer ändert sich nichts.
+
+## [1.20.290] — 2026-12-09
+
+Nachbesserung an der linearen Audiospur bei wechselndem Tempo (Funktion weiter abgeschaltet). Ein Audio-Puffer, der sehr lange unterbrochen war und erst nach mehreren weiteren Wiedergaben zur Ausgabe kommt, wird sicher verworfen. Er kann dann nicht mehr hinter seinem Ende klingen. Für Nutzer ändert sich nichts.
+
+## [1.20.289] — 2026-12-09
+
+Nachbesserung an der linearen Audiospur bei wechselndem Tempo (Funktion weiter abgeschaltet). Endet eine Wiedergabe kurz nacheinander durch Songende und Stopp, gilt jetzt immer das frühere der beiden Enden, auch wenn schon die nächste Wiedergabe läuft. Ändert sich das Ende in genau diesem Moment immer wieder, bleibt der gültige Teil hörbar, statt ganz stumm zu werden. Für Nutzer ändert sich nichts.
+
+## [1.20.288] — 2026-12-09
+
+Weitere Nachbesserung an der linearen Audiospur bei wechselndem Tempo (Funktion weiter abgeschaltet). Das Ende einer Wiedergabe wird jetzt als zusammenhängende Momentaufnahme gelesen, sodass ein Stopp, der genau in diesem Augenblick kommt, nicht mehr übersehen wird. Eine Kante, die genau auf ein Sample fällt, trifft dieses Sample auch bei 44,1 kHz. Für Nutzer ändert sich nichts.
+
+## [1.20.287] — 2026-12-09
+
+Nachbesserung an der linearen Audiospur bei wechselndem Tempo (Funktion weiter abgeschaltet). Ein Stopp oder das Songende wird an einem festen Punkt kurz vor der Ausgabe gelesen, sodass hinter dem Ende nichts mehr klingt. Eine Kante trifft auch bei 44,1 kHz und großen Gerätepuffern genau das richtige Sample. Der Prüfstand ist strenger: Er prüft beide Kanäle auf Stille und verlangt genau eine Endmeldung. Für Nutzer ändert sich nichts.
+
+## [1.20.286] — 2026-12-09
+
+Prüfstand für die lineare Audiospur bei wechselndem Tempo erweitert (Funktion weiter abgeschaltet). Jetzt sind auch gleichzeitige Taktart- und Tempowechsel (4/4 bei 120, 3/4 bei 97, 7/8 bei 140 BPM), ein Cycle über eine Tempokante und eine Song-Schleife über zwei verschieden schnelle Abschnitte abgedeckt. In allen Fällen stimmt jedes Sample. Für Nutzer ändert sich nichts.
+
+## [1.20.285] — 2026-12-09
+
+Neuer durchgängiger Prüfstand für das Abspielen der linearen Audiospur bei wechselndem Tempo (Funktion weiter abgeschaltet). Er startet das echte Programm, lässt den Takt-Thread laufen und spielt die Audiospur über eine künstliche Geräteuhr ab. Jedes Sample wird mit einem unabhängig berechneten Sollwert verglichen. Geprüft sind Tempowechsel 120↔60 und 20↔300 BPM, verschiedene Puffergrößen, eine Geräteuhr auf und zwischen den Samples sowie ein Stopp mitten im Takt. Für Nutzer ändert sich nichts.
+
+## [1.20.284] — 2026-12-09
+
+Weitere Nachbesserung am Abspielen der linearen Audiospur bei wechselndem Tempo (noch abgeschaltet, nur im Prüfstand). Ein schneller zweiter Stopp kann den ersten nicht mehr unwirksam machen. Ein Ende, das während des Mischens bekannt wird, schneidet noch vor der Übergabe. Positionieren bleibt auch dann ein Bedienschritt, wenn gerade nicht alle Plätze frei sind. Das Vorladen ist bei wechselndem Tempo nach hinten offen, damit eine leicht abweichende Geräteuhr keine gültigen Samples abschneidet. Große Audioblöcke über 4096 Samples rechnen mit einer gemeinsamen Zeitbasis.
+
+## [1.20.283] — 2026-12-09
+
+Weitere Nachbesserung am Abspielen der linearen Audiospur bei wechselndem Tempo (noch abgeschaltet, nur im Prüfstand). Nach Stopp und schnellem Neustart verdecken vorausgeplante Meldungen des alten Laufs den Einsatz des neuen nicht mehr. Das Vorladen reicht immer bis zum letzten gültigen Sample, auch bei krummen Tempi wie 97 BPM bei 44,1 kHz. Positionieren während der Wiedergabe beendet den Lauf nicht mehr, auch wenn der Sprung einen Takt später greift. Ein Stopp, der während des Mischens gewinnt, schneidet die Audiospur noch vor der Übergabe an das Gerät. Die Diagnosewerte unterscheiden jetzt Stopp, Lücke, Suchgrenze und Umbau.
+
+## [1.20.282] — 2026-12-09
+
+Nachbesserung am Abspielen der linearen Audiospur bei wechselndem Tempo (noch abgeschaltet, nur im Prüfstand). Ein Start hinter dem Cycle-Ende bricht nicht mehr fälschlich ab, ein ausgelassener Cycle-Sprung beendet den Lauf dagegen sauber. Ein Einstieg mitten in einem Audioblock spielt ab genau diesem Sample, ein Puls ohne Nachfolger endet exakt an seinem Ende, und ein vorbereitetes Sprungziel verschiebt die Wiedergabe nicht mehr um ein Sample. Der Stopp gilt für die Audiospur nur, wenn er wirklich gewonnen hat. Aufnahme auf die lineare Spur ist in solchen Läufen jetzt zuverlässig gesperrt, auch wenn erst während des Laufs scharf geschaltet wird. Neue Diagnosewerte zeigen, warum eine Stelle still blieb.
+
+## [1.20.281] — 2026-12-09
+
+Etappe 8a, Schritt 3: Die lineare Audiospur kann bei wechselndem Tempo abspielen (noch abgeschaltet, nur im Prüfstand). Regionen liegen dann an ihrer Stelle im Stück nach der Tempofolge, die Wiedergabe folgt den Meldungen des Takt-Threads Schlag für Schlag und läuft über eine Tempokante ohne Sprung, Lücke oder doppelte Samples. Am Songende, bei einem Stopp und bei fehlenden Meldungen bleibt sie still. Aufnahme auf die lineare Spur ist in einem solchen Lauf vorerst gesperrt. Songs ohne Abschnittstempi spielen unverändert wie bisher.
+
+## [1.20.280] — 2026-12-09
+
+Nachbesserung nach Codex-Prüfung 46 (Tempo je Abschnitt, noch abgeschaltet): Kann der Takt-Thread in einem Song mit Abschnittstempi einen vorgesehenen Abschnittswechsel nicht ausführen, endet die Wiedergabe genau dort sauber, statt im falschen Tempo weiterzulaufen. Die Meldungen je Schlag kennzeichnen außerdem zeitliche Lücken. Ein Stopp behält immer den frühesten gültigen Zeitpunkt.
+
+## [1.20.279] — 2026-12-09
+
+Etappe 8a, Schritt 3, zweiter Teil (noch ohne hörbare Wirkung): Der Takt-Thread meldet jeden gespielten Puls eines Songs mit Zeitpunkt, Lage im Stück, Tempo und Art des Übergangs (Abschnittswechsel, Sprung, Ende). Daraus wird die lineare Audiospur ihre Position bei wechselndem Tempo berechnen.
+
+## [1.20.278] — 2026-12-09
+
+Nachbesserung nach Codex-Prüfung 45:
+- Nach dem Songende setzt FoF keine Taktmarken mehr für Loops und Audiospuren. Schaltet man den Song kurz nach dem Ende aus und wieder ein, hält die Wiedergabe trotzdem sauber an.
+- Abschnittstempi gelten nur, wenn der Song beim Start eingeschaltet ist. Ein im Lauf eingeschalteter Song spielt seine Abschnittstempi ab dem nächsten Start.
+- Performance aufnehmen merkt sich das tatsächlich gehörte Tempo. Hat der Song Abschnittstempi, bekommt der Anhang dieses Tempo. Wurde das Tempo während der Aufnahme geändert oder lief eine externe Clock, wird der Anhang abgelehnt und FoF zeigt einen Hinweis.
+
+## [1.20.277] — 2026-12-09
+
+Etappe 8a, Schritt 3, erster Teil (noch ohne hörbare Wirkung): FoF rechnet für einen Song mit Abschnittstempi die Lage im Stück genau in Zeit und Audio-Frames um und zurück. Die Umrechnung wird bei jedem Start festgelegt. Sie ist die Grundlage für die lineare Audiospur mit wechselndem Tempo.
+
+## [1.20.276] — 2026-12-09
+
+Nachbesserung nach Codex-Prüfung 44 (Tempo je Abschnitt, noch abgeschaltet):
+- Trägt der Song Abschnittstempi, hält FoF während der Wiedergabe an, bevor eine Änderung am Ablauf wirkt: Reihenfolge, Länge, Tempo eines Abschnitts, Song an/aus, Loop, Cycle, auch per Rückgängig. Änderungen nur an Spuren und Quellen eines Abschnitts laufen weiter.
+- Ein erreichtes Songende bleibt endgültig, auch wenn der Song kurz danach verlängert wird.
+- Unter externer Clock ändert ein eingetipptes Tempo nur das Projekttempo; die Wiedergabe folgt weiter dem Master.
+- Wird eine Performance an einen Song mit Abschnittstempi angehängt, bekommt sie das Projekttempo, in dem sie gespielt wurde.
+
+## [1.20.275] — 2026-12-09
+
+Weitere Nachbesserung nach Codex-Prüfung 43 (Tempo je Abschnitt, noch abgeschaltet):
+- Während eines Durchlaufs bleibt die Tempofolge der Abschnitte fest. Ein geändertes Projekttempo, ein geändertes Abschnittstempo oder umgestellte Abschnitte wirken auf die Abschnittstempi erst beim nächsten Start. Das Tempo wechselt nur an einer Abschnittsgrenze.
+- Wechselt man mit Abschnittstempi während der Wiedergabe zwischen interner und externer Clock, hält FoF zuerst an.
+- An einer reinen Tempokante (gleiches Pattern) werden weiterklingende Töne nicht mehr abgeschnitten.
+- Der Vorlauf für vorgezogene Steps rechnet mit dem langsamsten Abschnittstempo.
+
+## [1.20.274] — 2026-12-09
+
+Nachbesserung nach Codex-Prüfung 43:
+- Tempi je Song-Abschnitt sind vorerst abgeschaltet. Steht in einer Datei schon ein Abschnittstempo, bleibt es erhalten und wird mitgespeichert. Es klingt aber erst, wenn lineare Audiospur, Loops, Einfrieren und Export damit umgehen können. Bis dahin spielt der Song im Projekttempo, ohne zusätzliche Wechsel.
+- Am Songende sendet die interne Clock nach dem letzten Schlag kein weiteres Taktsignal mehr.
+- Ein eingetipptes Tempo markiert das Projekt als geändert, auch wenn es zufällig dem gemessenen Tempo der externen Clock entspricht.
+
+## [1.20.273] — 2026-12-09
+
+Tempo-Spur, Schritt 2 (Grundlage, noch ohne Bedienung): Ein Song-Abschnitt kann ein eigenes Tempo tragen. Ohne Angabe gilt das Tempo des vorigen Abschnitts, beim ersten das Projekttempo. Der Wechsel sitzt genau auf dem Taktstrich: MIDI-Clock, Noten und Plug-in-Takt laufen ab dort im neuen Tempo. Bei externer Clock bestimmt weiter das Gerät das Tempo. Lineare Audiospur, Loops, Einfrieren und Export folgen in den nächsten Schritten; erst dann kommt die Bedienung im Arrangement.
+
+Neuer optionaler Schlüssel `bpm` je Song-Abschnitt in der Projektdatei. Ältere Versionen ignorieren ihn und spielen das Projekttempo.
+
+## [1.20.272] — 2026-12-09
+
+Prüfstand für das Timing (intern, keine sichtbare Änderung): Ein fester Test spielt Schläge mit genau vorgegebenen Zeiten durch FoF und prüft, dass MIDI-Clock, Noten und Plug-in-Takt bei 20, 60, 120 und 300 BPM exakt auf der Sollzeit liegen. Er ist die Vergleichsgrundlage für die Tempo-Spur.
+
+## [1.20.271] — 2026-12-09
+
+Tempo bei externer Clock: Das Tempo, das FoF aus einer externen Clock misst, ändert das Projekttempo nicht mehr. Gespeichert und exportiert wird das eingestellte Tempo. Beim Wechsel zurück auf die interne Clock gilt es wieder. Was du im EXT-Modus von Hand eingibst, wird Projekttempo.
+
+## [1.20.270] — 2026-12-09
+
+Performance aufnehmen und Einfrieren, Nachbesserung nach Codex-Prüfung 42 (Codex hält einen ersten Versuch jetzt für vertretbar):
+- Gespeicherte eingefrorene Kanäle frieren nach einer Aufnahme wieder ein, auch wenn die Aufnahme durch „Song an“ endete.
+- Das Wiedereinfrieren läuft nicht mehr im Stoppabschluss, sondern gleich danach; ein schneller neuer Start wartet nicht darauf.
+- Die Aufnahme-Taste geht nur aus, wenn das Einfrieren auch wirklich angenommen wurde.
+
+## [1.20.269] — 2026-12-08
+
+Performance aufnehmen, Nachbesserung nach Codex-Prüfung 41:
+- Die Aufnahme nimmt als Ende genau den Moment, in dem Stopp gedrückt wurde, wie die MIDI-Aufnahme auch. Vorher las FoF die Uhr dafür etwas später noch einmal; ein Patternwechsel genau an dieser Kante konnte so noch hineinrutschen.
+- Ein Projekt mit eingefrorenen Kanälen öffnet sich auch bei eingeschalteter Aufnahme-Taste richtig: die Kanäle frieren wieder ein, die Taste geht aus. Läuft gerade eine Aufnahme, holt FoF das Einfrieren danach nach.
+
+## [1.20.268] — 2026-12-08
+
+Performance aufnehmen, Nachbesserung nach Codex-Prüfung 40:
+- Das Ende der Aufnahme bestimmt FoF jetzt erst, wenn der Takt-Thread ruht, und zwar an der Zeit des Stopp-Befehls. Ein Patternwechsel, dessen erster Schlag erst nach dem Stopp-Befehl erklungen wäre, gehört nicht mehr dazu, auch wenn er verspätet geplant wurde.
+- Einfrieren ist gesperrt, solange „Performance aufnehmen“ an ist. Mit eingefrorenen Kanälen lässt sich die Taste nicht einschalten.
+- Wurde eine eingefrorene Fassung gehört, nennt der Hinweis jetzt den richtigen Grund.
+
+## [1.20.267] — 2026-12-08
+
+Performance aufnehmen, Nachbesserung nach Codex-Prüfung 39:
+- Die Aufnahme endet spätestens beim Stopp-Befehl. Was danach geändert wird, zählt nicht mehr, auch nicht ganz am Anfang.
+- Einfrieren oder Auftauen während der Aufnahme wird erkannt. FoF übernimmt dann nichts und sagt warum. Mit eingefrorenen Kanälen lässt sich die Aufnahme gar nicht erst einschalten.
+- „Rückgängig“: Auch die allererste Aktion eines Moments bleibt ein eigener Schritt neben der Performance. Transponieren ohne wirksame Änderung legt keinen leeren Schritt mehr an.
+- „Song an“ während des Stoppabschlusses bricht die Aufnahme nicht mehr ab, sie wird zu Ende entschieden.
+- Die Aufnahme beginnt nur auf einem Pattern, nicht auf einem Song-Abschnitt.
+
+Interne Uhr: Hat der Takt-Thread einen Schlag verspätet ausgegeben, rechnet die Uhr ab dieser tatsächlichen Zeit weiter. Der nächste Schlag hat dann wieder den vollen Abstand.
+
+## [1.20.266] — 2026-12-08
+
+Performance aufnehmen, Nachbesserung nach Codex-Prüfung 38:
+- FoF merkt sich für jedes gespielte Pattern seinen Aufbau aus Spuren und Taktart, so wie er gespielt wurde. Wird eine Spur gelöscht oder hat ein Pattern in der Aufnahme zwei verschiedene Aufbauten gespielt, übernimmt FoF nichts und sagt warum.
+- Was im Moment des Stoppens noch nachläuft, zählt nicht mehr zur Aufnahme.
+- Mit eingefrorenen Kanälen nimmt FoF vorerst keine Performance auf und sagt das.
+- „Rückgängig“ trennt die Performance auch von Aktionen, die mehrere Schritte zusammenfassen, etwa Transponieren.
+- Beenden: Nur ein Beenden läuft zur Zeit. Kommt während der Speicherfrage eine neue Performance dazu, beendet FoF nicht.
+
+Interne Uhr (Vorbereitung der Tempo-Spur): Den Startwert liest FoF einmal je Lauf. Ein abgewiesener Schlag behält den zuletzt angenommenen Abstand. Nach einem verspäteten Schlag hat jeder weitere wieder den vollen Sicherheitsvorlauf. Eine verspätete Tempo-Schätzung der externen Clock gilt nur noch für den Lauf, in dem sie entstand.
+
+## [1.20.265] — 2026-12-08
+
+Performance aufnehmen, Nachbesserung nach Codex-Prüfung 37:
+- Taste im selben Lauf aus- und wieder eingeschaltet: Die neue Aufnahme beginnt sauber am nächsten Taktstrich.
+- Der Stumm- und Solo-Stand gehört jetzt genau zu der Fassung des Patterns, die gespielt wird, auch kurz nach einem Wechsel.
+- Vor dem Übernehmen vergleicht FoF für jedes gespielte Pattern alle Stummschaltungen, Spuren und die Taktart mit dem zuletzt Gehörten. Hat sich danach etwas geändert, übernimmt FoF nichts und deine Änderung bleibt.
+- „Rückgängig“ trennt die Performance auf beiden Seiten: von einem Schritt direkt davor und einem direkt danach.
+- Wird eine Aufnahme verworfen, weil FoF einen Stand nicht mehr zuordnen kann, sagt FoF das.
+- Beenden wartet nur einmal auf das Ende der Aufnahme und prüft vor dem Abbau noch einmal.
+
+## [1.20.264] — 2026-12-08
+
+Performance aufnehmen, nach Codex-Prüfung 36 neu gebaut. Die Aufnahme hält jetzt fest, was wirklich gespielt wurde, nicht was gerade auf dem Bildschirm steht:
+- Der Takt-Thread meldet den Beginn am Taktstrich, jeden Patternwechsel und jede hörbare Änderung bei Stumm und Solo. Daraus entsteht beim Stopp das Arrangement.
+- Schaltest du die Taste im Lauf ein, beginnt die Aufnahme am nächsten Taktstrich, mit dem Pattern, das dort wirklich spielt, auch direkt vor einem Wechsel.
+- Was du nach dem Stopp drückst, gehört nicht mehr zur Aufnahme. Hast du eine Spur, die in der Aufnahme umgeschaltet wurde, nach dem Stopp verändert, übernimmt FoF nichts und behält deine Änderung.
+- Solo, das während der Aufnahme gespielt hat, auch schon beim Start: FoF übernimmt nicht und sagt warum.
+- Abschnitte mit mehr Spuren, als gleichzeitig spielen können, verändert FoF nicht. Die Aufnahme wird dann abgelehnt.
+- „Rückgängig“ für die Performance ist ein eigener Schritt, auch wenn im selben Moment eine MIDI-Aufnahme endet.
+- Neu, Öffnen, Version wiederherstellen und Projekt aus dem KI-Assistenten warten nicht stillschweigend: Während einer Performance-Aufnahme bittet FoF zuerst um Stopp. Beim Beenden hält FoF an, übernimmt die Aufnahme und fragt dann nach dem Speichern.
+
+## [1.20.263] — 2026-12-08
+
+Tempo-Spur, Schritt 1 (noch nicht sichtbar): Die interne Uhr übernimmt den Abstand zum nächsten Schlag jetzt vom Takt-Thread. Damit gilt für Noten, MIDI-Clock und Plug-in-Takt dieselbe Tempoangabe. Das Tempo kann künftig genau an einer Abschnittsgrenze wechseln. Hörbar ändert sich nichts.
+
+## [1.20.262] — 2026-12-08
+
+Performance aufnehmen, weitere Punkte aus Codex-Prüfung 35:
+- „Rückgängig“ für eine übernommene Performance ist ein eigener Schritt, getrennt von einer gleichzeitig beendeten MIDI-Aufnahme. Er läuft im Stillstand, damit Stummschaltungen und Song immer zusammen zurückgehen. Während der Wiedergabe hält FoF dafür zuerst an.
+- Bei externer Clock reicht die Aufnahme nur bis zum zuletzt empfangenen Takt, auch wenn die Clock einfach aufhört.
+- War während der Aufnahme in einem beteiligten Pattern eine Spur auf Solo, auch nur zeitweise, übernimmt FoF die Aufnahme nicht und sagt warum.
+- Projekt öffnen oder neu anlegen geht während einer laufenden Performance-Aufnahme nicht. FoF bittet dann, zuerst zu stoppen.
+
+## [1.20.261] — 2026-12-08
+
+Performance aufnehmen, Nachbesserung nach Codex-Prüfung 35:
+- FoF vergleicht vor der Übernahme, wie die bisherigen Abschnitte klingen. Würde das Entstummen einer Spur ändern, wo eine Spur in einem früheren Abschnitt einsetzt, übernimmt FoF die Aufnahme nicht und sagt warum. Dann bleibt alles unverändert.
+- Schaltest du die Aufnahme im Lauf kurz vor einem Patternwechsel ein, nimmt sie den Wechsel mit, den FoF schon geplant hat.
+- Eine Stummschaltung, die du nach dem Stopp drückst, zählt nicht mehr zur Aufnahme.
+
+Plug-in-Regler: Wird ein Regler ohne bekannten Wert neu gebunden und der Block kommt verspätet, gibt FoF trotzdem den zuletzt gültigen Kurvenwert aus.
+
+## [1.20.260] — 2026-12-08
+
+Performance aufnehmen, Nachbesserung nach Codex-Prüfung 34:
+- FoF übernimmt die Aufnahme jetzt im Stoppabschluss, also nach dem letzten gespielten Takt-Thread-Schritt und bevor eine neue Wiedergabe vorbereitet wird. Ein schneller Neustart startet damit schon mit dem neuen Arrangement. Er kann die Aufnahme nicht mehr verfälschen oder verwerfen.
+- Ein Patternwechsel kurz vor dem Stopp geht nicht mehr verloren.
+- Stummschaltungen gehören dem Pattern, in dem du sie gedrückt hast. Auch die letzte Taste direkt vor dem Stopp zählt.
+- Ist in einem beteiligten Pattern eine Spur auf Solo, übernimmt FoF die Aufnahme nicht und sagt warum. Stumme Zeilen könnten sonst ändern, was frühere Abschnitte spielen.
+- Schaltest du die Taste im Lauf ein, beginnt die Aufnahme am nächstgelegenen Taktstrich des gerade klingenden Patterns, auch nach einem Taktartwechsel. Ist die Lage noch nicht bekannt, beginnt sie, sobald sie es ist.
+- Ein sehr kurzer Lauf ergibt mindestens einen Takt (gerundet).
+
+Plug-in-Regler, Nachbesserung Codex 34: Nach einem Wechsel weg vom Regler und zurück gibt es beim Stopp keine zweite Rückgabe mehr. Eine Rückgabe nimmt immer den Wert, der an ihrer Stelle gilt.
+
+## [1.20.259] — 2026-12-08
+
+Performance aufnehmen, Nachbesserung nach Codex-Prüfung 33:
+- Eine Aufnahme gehört zu ihrem Projekt und zu ihrer Wiedergabe. Öffnest oder erzeugst du direkt nach dem Stopp ein anderes Projekt, wird sie verworfen (Hinweis in der Statusleiste). Ein schneller Neustart überschreibt sie nicht mehr.
+- Das Ende stammt aus dem tatsächlichen Stopp derselben Wiedergabe. Ohne gespielten Takt entsteht kein Abschnitt.
+- Rückgängig nimmt Abschnitte und Stummschaltungen gemeinsam zurück, Wiederholen stellt beides wieder her.
+- Ältere Abschnitte klingen danach wie vorher. Eine Spur wird im Pattern nur entstummt, wenn sie jetzt stumm ist, in der Aufnahme aber klang. Dort, wo sie bisher aus diesem Pattern spielte, bekommt sie eine stumme Zeile. FoF schaltet nie eine Spur neu stumm.
+- Schaltest du während der Aufnahme den Song ein, endet die Aufnahme ohne Ergebnis.
+- Taste im Lauf einschalten: Die Aufnahme beginnt am nächstgelegenen Taktstrich. Ausschalten verwirft sie.
+- Ein Patternwechsel genau am Anfang zählt als Startpattern.
+- Die Taste hat für VoiceOver einen festen Namen und einen Zustand auf Deutsch und Englisch.
+
+Plug-in-Regler, Nachbesserung Codex 33: Eine Neubindung ohne bekannten Wert schickt keinen alten Wert mehr. Ein verspätet gespielter Wert vor einem Reglerwechsel löst beim Stopp keine zweite Rückgabe aus.
+
+## [1.20.258] — 2026-12-08
+
+Performance aufnehmen (Etappe 7):
+- Neben Play gibt es eine runde Aufnahmetaste. Ist sie an und der Song aus, schreibt FoF während der Wiedergabe mit: welche Patterns du umschaltest und welche Spuren du stumm schaltest.
+- Beim Stopp hängt FoF das Gespielte als Abschnitte hinten an das Arrangement an und schaltet den Song ein. Das ist ein einziger Undo-Schritt.
+- Abschnitte haben die Taktlänge ihres Patterns. Stummschaltungen rasten auf den nächsten Taktstrich. Eine stumme Spur erscheint im Abschnitt als leere Zeile.
+- Spuren, die du während der Aufnahme umgeschaltet hast, sind danach im Pattern selbst nicht mehr stumm. Die Stille steht nur noch im Arrangement. Solo wird nicht aufgenommen.
+- Ist das Arrangement voll (64 Abschnitte), sagt die Statusleiste, wie viele fehlen.
+
+Plug-in-Regler, Nachbesserung Codex 32: Wird derselbe Regler während der Wiedergabe neu verbunden, etwa nach einem Wechsel der Reglerliste, bleibt eine vorgemerkte Rückgabe für „Song aus“ erhalten und kommt mit dem neuen Wert.
+
+## [1.20.257] — 2026-12-08
+
+Nachbesserung Codex 31 an den Plug-in-Reglern: Beim Stopp bekommt jeder automatisierte Regler genau einmal seinen Wert zurück, und zwar an der Stoppstelle. Das gilt auch, wenn du kurz vorher den Song aus- und wieder eingeschaltet hast. Ein Lauf, der vor dem Stopp noch gar nicht begonnen hatte, löst keine eigene Rückgabe aus. Hat die Kurve vorher auf einen anderen Regler gewechselt, gibt es keine zweite Rückgabe.
+
+## [1.20.256] — 2026-12-08
+
+Nachbesserung Codex 30 (Plug-in-Regler und DAWproject-Export):
+- Stoppst du und startest sofort neu, bekommt ein automatisierter Plug-in-Regler seinen Wert trotzdem an der Stoppstelle zurück. Danach folgt der erste Wert des neuen Laufs.
+- Die Rückgabe geht immer an den Regler, dem sie gehört, auch wenn die Kurve inzwischen auf einen anderen Regler zeigt.
+- Eine laufende Rampe, deren Ende FoF schon kennt, hört an der Stoppstelle auf.
+- Eine Rückgabe, die nicht sofort angenommen wird, bleibt auch bei mehrfachem Song aus und an erhalten.
+- DAWproject: Hüllkurven gehen nur mit eingeschaltetem Song mit, weil sie auf seiner Zeitachse liegen. Jede Kurve beginnt ausdrücklich am Songanfang.
+- DAWproject: Je Regler geht eine Kurve mit. Regler, die eine CC-Spur schreibt, und Kurven eines vorher geladenen anderen Instruments fallen weg.
+- DAWproject: Sehr große Regleradressen werden ohne Kennung geschrieben, damit die Datei gültig bleibt. Ist dein Wert unbekannt, steht keiner da.
+
+## [1.20.255] — 2026-12-08
+
+Hüllkurven im DAWproject-Export, Nachbesserung Codex 29:
+- Der Export als DAWproject (Cubase, Bitwig, Studio One) nimmt die eingeschalteten Hüllkurven mit: Lautstärke, Panorama und Plug-in-Regler. Plug-in-Regler stehen am Gerät mit ihrer Adresse und deinem Wert. Sends fehlen weiter, weil der Export noch keine Busse kennt.
+- Stoppst du kurz bevor der Song ausgeht, springt ein automatisierter Plug-in-Regler an der Stoppstelle auf deinen Wert. Vorher liefen bis zum Songende noch Kurvenwerte.
+- Eine Rückgabe, die nicht sofort angenommen wird, geht beim nächsten Song-Start nicht mehr verloren.
+- Vor dem Einfrieren bleiben überbrückte Effekte und Regler, die eine CC-Spur schreibt, unberührt.
+
+## [1.20.254] — 2026-12-08
+
+Nachbesserung Automation von Plug-in-Reglern nach Codex-Prüfung 28:
+- Schaltest du den Song in derselben Wiedergabe aus, wieder an und erneut aus, kehrt der Regler jedes Mal auf deinen Wert zurück. Vorher blieb er beim zweiten Mal auf dem letzten Kurvenwert.
+- Beim Start mit externer Clock geht der erste Kurvenwert nicht mehr verloren.
+- Folgt eine neue Wiedergabe direkt auf einen Stopp, endet die alte Kurve zuerst an ihrer Kante.
+- Zwei Rückgaben verdrängen sich nicht mehr gegenseitig, auch wenn viele Werte anstehen.
+- Werte gehen erst an das Plug-in, wenn alle Befehle des Blocks gelesen sind. Ein später gelesener Schnitt kommt dadurch nie zu spät.
+- Das Songende und der Stopp halten ihre Kante zuverlässig, auch wenn zwei Befehle fast gleichzeitig kommen.
+- Die normale CC-Ausgabe eines Effekts geht nur noch an die Instanz, für die sie gedacht war.
+- Wartet ein Platz noch auf seine Freigabe, zeigt eine neue Kurve „wird verbunden …“ statt „zu viele“.
+- Vor dem Einfrieren setzt FoF nur ausgeschaltete Kurven auf deinen Wert zurück, und nur auf Plug-ins, die eingefroren werden.
+
+## [1.20.253] — 2026-12-08
+
+Nachbesserung Automation von Plug-in-Reglern nach Codex-Prüfung 27:
+- Wird ein Plug-in neu geladen, nimmt die alte Instanz der neuen keine Befehle oder Werte mehr weg.
+- Die Stoppkante bleibt gültig, bis eine neue Sitzung endet. Der Regler kehrt genau dort zurück, auch wenn der Audio-Thread erst später dazu kommt. Beim lokalen Stopp gilt der Zeitpunkt des Tastendrucks, beim Songende der Endpuls.
+- Folgen Ausschalten und eine neue Kurve auf demselben Platz schnell aufeinander, spielt der alte Plan bis zu seiner Kante zu Ende.
+- Mehrere überfällige Werte werden je Regler zusammengefasst, nicht mehr je Platz. Eine Rückgabe an einen Regler und der erste Wert an einen anderen kommen beide an.
+- Eine Rückgabe findet immer Platz, auch wenn die Liste voll ist.
+- Abgelehnte Rückgaben beim Ausschalten des Songs werden mit ihrer ursprünglichen Kante wiederholt.
+- Kann FoF eine Kurve nicht sofort verbinden, versucht es das nach kurzer Zeit erneut. Bis dahin steht am Kopf „wird verbunden …“.
+- Liegen zwei Kurven auf demselben Regler, bleibt die schon verbundene wirksam. Das Bearbeiten der anderen ändert daran nichts.
+- Ändert ein Plug-in seine Reglerliste, wird die Kurve neu verbunden.
+- Überbrücken eines Plug-ins beendet seine Kurven sofort. Wieder einschalten verbindet sie sofort.
+- Wechsel zwischen interner und externer Clock im Lauf setzt die Kurven neu auf.
+- Vor dem Einfrieren bekommen eben ausgeschaltete Kurven ihren Handwert, bevor der Klang gesichert wird.
+- Wach bleiben nur Instrumente mit wirksamer Kurve.
+
+## [1.20.252] — 2026-12-08
+
+Nachbesserung Automation von Plug-in-Reglern nach Codex-Prüfung 26:
+- Der Eingang je Plug-in liest einen Wert vollständig, bevor er den Platz freigibt. Werte verschiedener Regler konnten sich vorher bei vollem Speicher vermischen.
+- Wird ein Plug-in neu geladen oder getauscht, bekommt das neue keinen Wert mehr, der für das alte geplant war.
+- Jede Kurve behält ihren festen Platz am Plug-in. Das Bearbeiten einer Kurve verschiebt keine andere mehr.
+- Schaltest du eine Kurve aus, löschst sie oder übernimmt eine CC-Spur den Regler, endet die Kurve sofort. Der Regler kehrt auf deinen Wert zurück.
+- Beim Stopp kehrt der Regler genau an der Stoppkante zurück, auch bei externer Clock. Das erledigt der Audio-Thread selbst, ohne auf das Programm zu warten.
+- Gehen Werte verloren, weil zu viele auf einmal anstehen, sendet FoF die Kurve ab dort neu.
+- Bei externer Clock folgt die Kurve dem Takt der eingehenden Clock, ohne geschätzte Zwischenzeiten.
+- Kommt ein Block zu spät, setzt eine laufende Rampe an ihrem richtigen Zwischenwert fort.
+- Nach dem Laden eines Projekts bekommt der Regler deinen Wert, sobald das Plug-in bereit ist. Vorher konnte der zuletzt von der Kurve gespielte Wert hängen bleiben.
+- Zur Auswahl stehen nur Regler, deren Wert FoF lesen kann.
+- Eine zweite Kurve auf demselben Regler wirkt nicht. Am Kopf steht „CC-Spur oder andere Kurve steuert ihn“. Ein überbrückter Effekt zeigt „Plug-in überbrückt“.
+- Ein Instrument mit Kurve geht nicht in den Ruhezustand, solange der Song spielt.
+- Einfrieren prüft nur noch Kurven, die wirklich wirken. Überbrückte Effekte und Kurven im Konflikt halten es nicht mehr auf.
+- Learn bricht ab, wenn sich die Kurven seines Kanals ändern.
+- Regler ohne Gleiten zeigen ihre Kurve als Stufen, ohne Auswahl „Linear“. Plug-in-Kurven zeigen immer „Read“.
+
+## [1.20.251] — 2026-12-08
+
+Automation von Plug-in-Reglern (Etappe 6, Teil 4):
+- Im Arrangement bietet das „+“ der Automation je Kanal „Plug-in-Regler …“ an. Du wählst Instrument oder Effekt und suchst den Regler wie bei den CC-Spuren. Die Kurve läuft von 0 bis 100 % des Reglers.
+- Die neue Kurve startet beim aktuellen Wert des Reglers. Diesen Wert merkt sich FoF als deinen eigenen. Beim Stopp und am Song-Ende kehrt der Regler dorthin zurück. Der Wert wird im Projekt gespeichert.
+- Kann ein Regler nicht gleiten, springt er an den Punkten. Gleiten kann er nur, wenn das Plug-in es erlaubt.
+- Steuert schon eine CC-Spur denselben Regler, wirkt die Kurve dort nicht. Die CC-Spur bleibt, und am Kurvenkopf steht „CC-Spur steuert ihn“. Ebenso gekennzeichnet: Plug-in fehlt, eingefroren, zu viele Kurven an einem Plug-in (höchstens 8).
+- Ein Kanal mit aktiver Kurve auf einem Plug-in, das beim Einfrieren eingerechnet würde, wird nicht eingefroren. Ein Hinweis nennt den Grund. „Nur Instrument“ blockieren nur Kurven auf dem Instrument.
+- „Learn“ an einer CC-Spur lernt keinen Regler, den eine Kurve bewegt.
+- Lineare Spuren anlegen: Im Arrangement gibt es oben neben der Lupe ein „+“ für lineare Audio- und MIDI-Spuren. Legst du eine lineare Audiospur in der Step-Ansicht an, wechselt FoF ins Arrangement, wo sie zu sehen ist (vorher blieb sie scheinbar weg).
+- Modi für Plug-in-Regler zunächst nur Aus und Read. Touch, Latch und Write folgen, sobald die Griffe am Plug-in-Fenster sauber erkannt werden.
+
+Technik: eigener Eingang je Plug-in (`ParamAutomationInput`) neben Noten und CC-Parametern, Werte mit Hostzeit, in Zeitordnung je Ziel, verspätete zum jüngsten zusammengefasst, Schnittkante bei Einstieg/Sprung/neuer Kurve, Stoppkante von Main mit Handwert. Neuer optionaler Presetschlüssel `hand` in der Hüllkurve (0 … 1); ältere Versionen ignorieren ihn.
+
+## [1.20.250] — 2026-12-08
+
+Nachbesserung Send-Automation nach Codex-Prüfung 25:
+- Entfernst du während der Wiedergabe einen Send mit Kurve, plant die Clock bis zum Stopp mit dem bisherigen Vorlauf weiter. Vorher konnten die Zeitstempel im EXT-Betrieb einen Moment zurückspringen.
+- Geht die Verbindung einer Send-Kurve verloren, endet ein gehaltener Griff sofort. Der Schreibdurchgang endet genau an diesem Zeitpunkt.
+- Eine Send-Kurvenstufe wird nur noch abgebaut, wenn sicher feststeht, dass nichts mehr in sie hineinspielt. Bis dahin behält sie ihren Platz, kein anderer Send bekommt ihn.
+- Rückt im Mixer ein Send auf den freien Platz nach, bleibt seine Zeile dieselbe. Ein gehaltener Zug läuft weiter.
+
+## [1.20.249] — 2026-12-08
+
+Nachbesserung Send-Automation nach Codex-Prüfung 24:
+- Die Clock plant um die Verzögerung eines Busses mit Send-Kurve weiter voraus. Der erste Kurvenpunkt kommt damit auch bei langen Bus-Effekten rechtzeitig. Das gilt auch für eingefrorene Kanäle und Kanäle mit Aux-Ausgängen.
+- Kann die Send-Kurve nicht an den Bus angeschlossen werden, läuft der Send ohne Unterbrechung mit seinem eigenen Pegel weiter. Ein laufender Schreibdurchgang endet dann wie beim Entfernen des Sends.
+- Ein Send, der seinen Bus nicht mehr erreicht, behält keine stumme Kurvenstufe mehr.
+- Wird ein Kanal gelöscht, entsteht kein zusätzlicher Rückgängig-Schritt für seine Kurve.
+- Rückt nach dem Entfernen eines Sends der nächste auf, läuft ein gerade gehaltener Zug an ihm weiter.
+- VoiceOver liest am Send-Regler den eigenen Pegel vor, den es verstellt, und den Kurvenwert dazu.
+
+## [1.20.248] — 2026-12-08
+
+Nachbesserung Send-Automation nach Codex-Prüfung 23:
+- Send-Kurven sind jetzt tatsächlich zu hören. Vorher kamen ihre Punkte nicht bei der Send-Stufe an, der Send blieb auf seinem eingestellten Pegel.
+- Nach dem Laden eines Projekts oder dem Duplizieren eines Kanals wirkt die Send-Kurve auch auf Kanälen mit Effekten sofort.
+- Wird während der Wiedergabe ein Send entfernt, ein Bus oder ein Kanal gelöscht, endet ein laufender Schreibdurchgang an dieser Stelle. Er wird bis dahin in die Kurve übernommen, der Zeitraum ohne Send nicht.
+- Ein Zug am Send-Regler bleibt bei seinem Bus. Rückt nach dem Entfernen ein anderer Send auf den Platz, verstellt die alte Geste ihn nicht.
+- Fällt eine Send-Kurve weg, zeigt der Regler sofort wieder den eigenen Pegel statt eines alten Kurvenwerts.
+- Die Send-Kurve kommt um die Latenz des Busses früher, so dass ihre Änderung zur Musik hörbar wird.
+- Ein Send-Pegel aus einer Datei wird wie am Regler auf 0 dB begrenzt.
+- Der Send-Regler nennt für VoiceOver seinen Bus und Pre/Post und lässt sich mit VoiceOver verstellen.
+
+## [1.20.247] — 2026-12-08
+
+Automation der Sends:
+- Im Arrangement bietet „+“ unter „Automation“ jetzt auch die Sends eines Kanals an („Kanal · Send Bus 1“). Die Hüllkurve steuert den Sendpegel samplegenau, mit denselben Modi wie Lautstärke und Panorama (Aus, Read, Touch, Latch, Write).
+- Der kleine Send-Regler im Mixer zeigt während der Wiedergabe den Pegel der Hüllkurve und nimmt Griffe wie der Fader auf.
+- Pre und Post bleiben erhalten: Ein Pre-Send folgt der Hüllkurve vor dem Fader, ein Post-Send danach.
+- Wird ein Send entfernt, bleibt seine Hüllkurve sichtbar, wirkt aber nicht. Ein neuer Send auf denselben Bus nimmt sie wieder auf.
+
+## [1.20.246] — 2026-12-08
+
+Nachbesserung Automation nach Codex-Prüfung 22:
+- Ein gehaltener Fader oder Panoramaknopf bleibt über einen Szenenwechsel bei der Automation. Vorher konnte ein Zug genau dort den eigenen Faderwert verstellen.
+- Esc während eines Automationsgriffs schreibt keinen fremden Wert mehr als eigenen Faderwert. Ohne Automation setzt Esc den Fader wie bisher zurück. Hat FoF den Griff beendet (Stopp, Moduswechsel, Song aus), verpuffen weitere Bewegungen bis zum Loslassen.
+- Einen Punkt setzen oder verschieben, während Latch oder Write schreibt, überschreibt den Durchgang nicht mehr. Beides bleibt erhalten.
+- Auch ein kurzer Sprung im Arrangement trennt die geschriebenen Abschnitte. Write → Read → Write am Anfang schreibt nicht mehr rückwirkend.
+- Nahe der Punktgrenze dünnt FoF einen Durchgang gröber aus, statt ihn abzulehnen.
+- „Aus“ verwirft auch schon geplante Punkte der Kurve; Punkte eines früher belegten Kanals halten einen neuen Start nicht mehr auf.
+
+## [1.20.245] — 2026-12-08
+
+Nachbesserung Automation nach Codex-Prüfung 21:
+- Latch und Write schreiben über einen normalen Szenenwechsel durch. Vorher konnte der Durchgang dort vorzeitig enden und der Griff verloren gehen.
+- Ein Wechsel des Modus (z. B. Latch → Touch oder Read) beendet die hörbare Übersteuerung auch ohne laufenden Durchgang. Der alte Latch-Wert bleibt nicht mehr stehen. Übernahme des Takes und Moduswechsel sind zusammen ein Undo-Schritt.
+- Aus → Song aus → Read lässt keinen alten Kurvenwert im weiterlaufenden Pattern hörbar werden.
+- Speichern übernimmt genau einmal je Speichergrenze; das Projekt gilt danach als gespeichert. Am Punktlimit bleibt beim Speichern der ganze Take erhalten (Hinweis in der Statusleiste); er wird beim Stopp noch einmal versucht. Die Rückwegsicherung beim Wiederherstellen einer Version bricht nicht mehr an der eigenen Sicherung ab.
+- Abbruch der Speicherfrage, der Dateiauswahl oder einer KI-Übernahme gibt das Schreiben sofort wieder frei.
+- Nur Hüllkurven, die beim Start schon in Write standen, beginnen rückwirkend am Laufeinstieg; ein späterer Wechsel auf Write schreibt ab dem Wechsel.
+- Esc und Doppelklick beenden einen Griff am Fader oder Panoramaknopf im selben Moment.
+- Ein neu eingebauter Automationsschritt übernimmt bereits fällige Punkte, statt sie zu verwerfen.
+
+## [1.20.244] — 2026-12-08
+
+Nachbesserung Automation nach Codex-Prüfung 20:
+- ⌘S während eines Schreibdurchgangs behält das bisher Geschriebene (vorher ging es verloren). Der Durchgang schreibt danach nahtlos weiter, und das Projekt gilt nach dem Speichern als gespeichert.
+- Write und Latch enden genau an der Stoppkante, auch am Songende. Write ist vom ersten Puls an mit dem Faderwert zu hören und beginnt beim Einstieg mitten im Stück an der richtigen Stelle.
+- Ein Sprung im Arrangement beginnt einen neuen geschriebenen Abschnitt, auch ein Sprung um wenige Pulse.
+- Moduswechsel (z. B. Latch → Read) übernimmt zuerst den laufenden Durchgang in die Kurve und ist dann ein eigener Undo-Schritt. Ein gehaltener Griff endet beim Wechsel. Undo einer anderen Änderung während eines Durchgangs mit Moduswechsel beendet den Durchgang.
+- Nach der Speicherfrage bei Neu, Öffnen, Beenden oder Übernahme eines KI-Projekts beginnt bis zum nächsten Start kein neuer Schreibdurchgang mehr.
+- Die Übernahme ersetzt nur den wirklich geschriebenen Bereich. Punkte direkt davor oder dahinter bleiben, langsame Bewegungen werden nicht mehr zu einer Rampe über eine vorherige Ruhephase verschliffen.
+- Eine Änderung am Panorama schneidet nicht mehr in eine laufende Lautstärkerampe desselben Kanals.
+- Esc beim Ziehen und Schließen des Mixers beenden den Griff genau einmal. Scrollrad, Pfeiltasten und VoiceOver verstellen während der Automation den eigenen Fader- bzw. Panoramawert, nicht den angezeigten.
+- Ein Neustart des Audiogeräts behält den laufenden Automationswert.
+
+## [1.20.243] — 2026-12-08
+
+Automation des Panoramas:
+- Im Arrangement unter „Automation“ bietet „+“ je Kanal jetzt Lautstärke und Panorama an. Die Panoramaspur ist türkis, oben ist rechts, die gestrichelte Linie ist die Mitte.
+- Alle Modi wie bei der Lautstärke: Aus, Read, Touch, Latch, Write. Geschrieben wird mit dem Panoramaknopf im Mixer (greifen und drehen). Der Knopf dreht sich während der Wiedergabe mit der Automation mit.
+- Hat ein Kanal eine Hüllkurve für Lautstärke oder Panorama, sitzen beide im Kanal in der Automationsstufe. Das Panorama wirkt dort als Balance: Die Gegenseite wird abgesenkt, wie bei Stereospuren in Logic. Pre-Sends bleiben vor Lautstärke und Panorama.
+- Dateischlüssel unverändert (`automation` mit Ziel `pan` war schon vorgesehen).
+
+## [1.20.242] — 2026-12-08
+
+Nachbesserung Automation nach Codex-Prüfung 19:
+- Nur ein Griff am Fader (Ziehen) übersteuert und schreibt. Scrollrad, Pfeiltasten und Doppelklick ändern während der Automation den eigenen Faderwert, ohne die Kurve zu stören. Beim bloßen Greifen gilt sofort der gerade gehörte Wert, ohne Sprung. Schließen des Mixers oder Esc beendet den Griff.
+- Song aus, Moduswechsel, Ausschalten oder Entfernen der Hüllkurve und ⌘Z beenden einen laufenden Schreibdurchgang. Das bisher Geschriebene wird übernommen; danach schreibt nichts mehr weiter. Song aus und Songende geben auch einen gehaltenen Latch-Wert frei.
+- Write beginnt am Einstieg des Laufs und endet genau an der Stoppkante. Sprünge vor und zurück, Cycle und Song-Loop trennen die geschriebenen Abschnitte, übersprungene Takte bleiben unverändert.
+- Die Übernahme lässt die alte Kurve außerhalb des geschriebenen Bereichs in Wert und Art unverändert (Haltestufen bleiben Stufen). Stufen im geschriebenen Verlauf bleiben an ihrer Stelle.
+- Würde eine Übernahme die Punktgrenze überschreiten, wird sie mit Hinweis abgelehnt.
+- Neu, Öffnen, Beenden und Speichern während eines Schreibdurchgangs nehmen das Geschriebene mit; die Speicherfrage sieht es.
+- Beim Laden eines Projekts gilt der gespeicherte Aus/Read-Zustand der Hüllkurve (vorher konnte der des vorigen Projekts hängen bleiben).
+- Eine Rampe läuft bis an die Cycle-Kante weiter. Die Änderung einer Kurve wirkt nur auf deren Kanal als Schnitt. Rückgabe beim Stopp zeitgleich mit dem Busausgleich. Neustart des Audiogeräts verwirft keine geplanten Punkte mehr. Sehr dichte Kurven belasten den Takt-Thread nicht mehr.
+- Mehrere Kanäle, die beim selben Stopp geschrieben haben, sind zusammen ein Undo-Schritt.
+
+## [1.20.241] — 2026-12-08
+
+Automation wie in Logic: Touch, Latch, Write; Nachbesserung nach Codex-Prüfung 18:
+- Modus je Hüllkurve im Kopf der Automationsspur: Aus, Read, Touch, Latch, Write. Read spielt die Kurve, Anfassen des Faders übersteuert bis zum Loslassen, ohne zu schreiben. Touch schreibt, solange der Fader gehalten wird, danach gilt wieder die Kurve. Latch schreibt nach dem Loslassen mit dem letzten Wert weiter bis zum Stopp. Write schreibt ab Play bis Stopp den Faderwert. Jeder geschriebene Durchgang ist ein Undo-Schritt; ein Cycle-Rücksprung beginnt einen neuen Abschnitt. Der Handwert des Faders bleibt dabei unverändert.
+- Der Fader im Mixer läuft während der Wiedergabe mit der Automation mit.
+- Genauer: Bei Cycle, Sprung und Song-Loop beginnt eine Rampe erst an der Kante (vorher bis zu einem Puls zu früh). Song aus, Songende und Stopp geben den Fader auf ihrer hörbaren Kante zurück. Ein schneller Neustart verliert keinen Startpunkt mehr, und ein neu belegter Kanal übernimmt keine alten Punkte.
+- Read/Aus schalten ohne Aussetzer (die Lautstärkestufe bleibt eingebaut, solange die Hüllkurve besteht). Eine Hüllkurve, die während der Wiedergabe neu angelegt oder entfernt wird, greift ab dem nächsten Stopp.
+- Die Linie der Hüllkurve zeigt den tatsächlich gespielten Verlauf; senkrechtes Ziehen verschiebt einen Punkt nicht mehr zeitlich; beim Ziehen auf einen anderen Punkt gewinnt der gezogene. Dateischlüssel `mode` je Hüllkurve (fehlt = Read).
+
+## [1.20.240] — 2026-12-08
+
+Automation der Lautstärke, Modus Read (Etappe 6):
+- Im Arrangement gibt es unter den Spuren den Bereich „Automation“. Über „+“ bekommt ein Kanal (auch Bus oder Aux) eine Lautstärke-Hüllkurve. Klick setzt einen Punkt, Ziehen verschiebt ihn (Raster eine Sechzehntel, mit ⌥ frei), Doppelklick löscht ihn, Rechtsklick wählt „Linear“ oder „Halten“. Jede Geste ist ein Undo-Schritt, auch während der Wiedergabe.
+- Read: Während das Arrangement spielt, folgt die Lautstärke des Kanals der Hüllkurve, samplegenau und ohne Knackser (Sprünge und Halte-Stufen werden in höchstens 5 ms übergeblendet). Vor dem ersten Punkt gilt dessen Wert. In der Pattern-Schleife und im Stillstand gilt der Fader; beim Stopp kehrt der Kanal zum Fader zurück. „Aus“ schaltet die Hüllkurve ab, ohne sie zu löschen.
+- Pre-Fader-Sends folgen der Hüllkurve nicht (wie der Fader), Post-Sends schon. Stumm und Solo wirken weiter.
+- Dateiformat: optionaler Schlüssel `automation` je Kanal. Ältere Versionen öffnen solche Projekte, verlieren die Hüllkurven aber beim Speichern.
+- Noch nicht: Panorama, Sends und Plug-in-Parameter; Touch, Latch und Write; der Fader im Mixer bewegt sich noch nicht mit.
+
+## [1.20.239] — 2026-12-08
+
+Nachbesserung Busausgleich nach Codex-Prüfung 17:
+- Send setzen und gleich Play drücken spielt schon mit dem neuen Ausgleich (vorher erst nach dem nächsten Stopp).
+- Externe Clock: Im Stillstand wird ein neuer Ausgleich nur am Stopp eingesetzt; ein Start vom Master spielt sonst mit dem bisherigen. Der Vorlauf der Clock wird zusammen mit dem Ausgleich gesetzt, der erste Schlag geht nicht verloren.
+- Wechsel der Abtastrate (z. B. 48 → 96 kHz) rechnet die Verzögerungen auf die neue Rate um; die Verzögerungsstufe wird im neuen Format angeschlossen.
+- Ein aufgetauter Kanal nimmt wieder am Ausgleich teil.
+- Scheitert das Einsetzen oder Entfernen der Verzögerungsstufe, wird der direkte Weg wiederhergestellt, bevor etwas abgelöst wird; beim Löschen eines Busses zeigt keine Verbindung mehr auf ihn.
+- Eine nicht mehr gebrauchte Verzögerungsstufe bleibt auf null stehen statt nach dem Stopp einen weiteren Aussetzer zu verursachen. Der Bus zeigt „Ausgleich nach Stopp“, sobald sich irgendetwas am Ausgleich geändert hat.
+
+## [1.20.238] — 2026-12-08
+
+Latenzausgleich für Busse (wie Logic):
+- Hat ein Effekt auf einem Bus Verzögerung (z. B. ein Hall oder Kompressor mit Vorausschau), kommt sein Signal jetzt gleichzeitig mit dem trockenen Signal der Kanäle an, die auf ihn senden — für Pre- und Post-Fader-Sends. FoF spielt die sendenden Kanäle um die Verzögerung des langsamsten Busses früher und hält ihr trockenes Signal entsprechend zurück; schnellere Busse warten auf den langsamsten. Kanäle ohne Send bleiben unverändert, ebenso Busse, die nichts miteinander zu tun haben.
+- Wie in Logic gilt der Ausgleich auch beim Live-Spielen: ein Kanal, der auf einen Bus mit Verzögerung sendet, klingt beim Spielen auf dem Keyboard um diese Verzögerung später.
+- Ein neuer Ausgleich wird nur im Stillstand eingesetzt. Ändert man während der Wiedergabe Sends oder Bus-Effekte, bleibt der bisherige Ausgleich bis zum Stopp; der Bus zeigt „Ausgleich nach Stopp“. Beim ersten Send eines Kanals oder beim Entfernen des letzten setzt der Ton kurz aus (der Kanal bekommt bzw. verliert eine Verzögerungsstufe).
+- Noch nicht ausgeglichen (am Bus angezeigt): Busse, auf die ein Instrument mit mehreren Ausgängen (Aux) oder ein eingefrorener Kanal sendet, und Fälle über 250 ms Gesamtvorlauf.
+
+## [1.20.237] — 2026-12-08
+
+Automation, Grundbaustein (Etappe 6, noch ohne hörbare Wirkung):
+- Neues Datenmodell für Hüllkurven über das Stück: Ziel (Fader, Panorama, Send-Pegel, Plug-in-Parameter), Punkte mit Lage in Song-Pulsen und Wert in der Einheit des Ziels, je Punkt „Linear“ oder „Halten“. Punkte werden beim Setzen und Laden geordnet, auf den Bereich ihres Ziels begrenzt und je Lage eindeutig; fehlerhafte Angaben in einer Datei werden abgelehnt statt still geändert. Wiedergabe, Bedienung und Dateischlüssel folgen nach der Abstimmung 18 (eigene Gain-Stufe je Kanal, gemeinsamer Schreiber für Automation und CC-Spur).
+
+## [1.20.236] — 2026-12-08
+
+Nachbesserung nach Codex-Prüfung 16:
+- DAWproject-Import: FoF liest die Datei erst ganz und fragt danach, ob das offene Projekt gespeichert werden soll; ein später fertiger Import überschreibt nichts mehr ungefragt, und von zwei Importen zählt nur der zuletzt begonnene. Clips ohne Längenangabe (Ende über „playStop“), ausgeschaltete Clips und verknüpfte Clips werden richtig gelesen. Nicht darstellbare Taktarten (z. B. 17/8) werden mit Stelle abgelehnt statt still verkürzt. Gleichbleibende Tempo- und Taktpunkte stören nicht mehr. Stumm und Solo von Ordnern gelten für ihre Spuren. Anfang und Ende jedes Clips werden gemeinsam gerundet, kein Ton am Clipende geht verloren. Zu viele Noten werden schon beim Lesen erkannt.
+- Wellenformen: Nach dem Kürzen erscheint keine abgeschnittene Spitze mehr am Regionsrand; über Blenden zeigt die Wellenform den Pegel ihrer lautesten Stelle wie beim Abspielen. Eine im Finder ersetzte oder gelöschte Datei wird innerhalb von zwei Sekunden erkannt. Jede fertig gelesene Datei zeichnet nur ihre eigenen Regionen neu; sehr lange Aufnahmen bekommen eine weitere, gröbere Stufe.
+
+## [1.20.235] — 2026-12-08
+
+- DAWproject importieren (Ablage-Menü): Projekte aus Cubase, Bitwig oder Studio One (Format DAWproject) öffnen sich als neues Projekt. Jede MIDI-Spur wird eine lineare MIDI-Spur mit ihren Clips als Regionen an derselben Stelle; Schleifen in Clips, Clip-Anfänge, verschachtelte Clips und Spuren in Ordnern werden ausgerollt. Tempo und Taktart kommen mit, Taktartwechsel werden Abschnitte im Arrangement. Name, Farbe, Stumm und Solo der Spuren bleiben.
+- Grenzen dieser ersten Fassung: Ein Projekt mit Tempowechseln wird abgelehnt (die Töne lägen sonst falsch), ebenso ein Taktartwechsel neben dem Taktstrich. Instrumente, Effekte, Audiospuren, Automation und Controller-Kurven kommen noch nicht mit; FoF sagt nach dem Import, was fehlt.
+
+## [1.20.234] — 2026-12-08
+
+Nachbesserung nach Codex-Prüfung 15 (Abschluss Etappe 5):
+- Große Plug-in-Latenz (200–250 ms, CHIMERA): Die interne Uhr läuft jetzt weit genug voraus (bis 400 ms statt 200 ms), damit auch mit negativem Spuroffset jeder Anschlag rechtzeitig beim Plug-in ist. Die Warteschlange je Instrument fasst viermal so viele Ereignisse, damit schnelle Spuren auf latenzfreien Kanälen bei langem Vorlauf keine Töne verlieren.
+- Region als Zyklus: nur im Stillstand und nicht während einer Aufnahme (sonst konnte ein Ton doppelt klingen bzw. Rückgängig durcheinandergeraten); Rückgängig/Wiederholen ebenso nur im Stillstand. Regionen, die über ihren Abschnitt hinausragen, werden abgewiesen statt Töne zu verlieren. Der neue Zyklus beginnt im Abschnitt immer am Anfang („Ab Clip“), auch wenn der Song „Durchlaufend“ vorgibt. Stumm und Solo der Spur werden übernommen.
+- Abschnitt duplizieren übernimmt die Zeilenbelegung einschließlich „Leer“.
+- Piano Roll: Quantisieren schiebt keine Note mehr hinter das Regionsende. Das Taktraster frischt sich nach Song-Änderungen auf; ohne Abschnitte gilt 4/4 wie im Arrangement.
+
+## [1.20.233] — 2026-12-07
+
+- Wellenformen auf der linearen Audiospur: Jede Region im Arrangement zeigt ihren Klangverlauf, mit Pegel und Blenden. Beim Kürzen, Verschieben und Blenden folgt die Wellenform sofort. FoF liest jede Datei einmal im Hintergrund und merkt sich eine Zusammenfassung in drei Feinheitsstufen; auch stundenlange Aufnahmen zeichnen dadurch flüssig, und die Wiedergabe wird davon nicht berührt.
+
+## [1.20.232] — 2026-12-07
+
+- Piano Roll mit richtigem Taktraster bei wechselnden Taktarten: Auf einer linearen MIDI-Spur folgen Taktstriche, Taktnummern und Schläge den Abschnitten des Songs (z. B. zwei Takte 4/4, dann drei Takte 7/8), genau wie im Arrangement. Auf einer Spur im Pattern gilt die Taktart ihres eigenen Patterns statt des gerade gewählten. Das Raster (1/4, 1/8 …) beginnt an jedem Taktstrich neu; „1/1“, Quantisieren, neue Noten und die Längenwahl „Takte“ rasten auf die echten Taktstriche.
+
+## [1.20.231] — 2026-12-06
+
+- Region als Zyklus: Rechtsklick auf eine Region der linearen MIDI-Spur → „Als Zyklus ins Arrangement“. Die Region wird zu einer neuen Pattern-MIDI-Spur, die im Abschnitt, an dessen Anfang sie liegt, als Schleife spielt. Ein Schritt Rückgängig. Im selben Menü: Region entfernen.
+- Latenzausgleich bis 250 ms statt 100 ms: CHIMERA meldet im Beatbox-Modus 180 ms, damit jeder Schlag mit seinem Anlauf auf dem Raster landet; FoF gleicht das jetzt ganz aus (vorher fehlten 80 ms). Die Clock nach außen läuft entsprechend weiter voraus.
+
+## [1.20.230] — 2026-12-06
+
+- Eigener Rechenkern nach zweiter Prüfung durch Codex: jeder Bruch (Sprung, anderer Puffer, Rechenfehler, Rückstau) legt den Kern sofort still, statt mit unsicherem Plug-in-Zustand weiterzuspielen; der Zeitvertrag für den Einbau ins Mischpult steht fest. Im Mixer noch nicht eingeschaltet.
+
+## [1.20.229] — 2026-12-06
+
+- Eigener Rechenkern nach Prüfung durch Codex überarbeitet: Blöcke werden streng der Reihe nach gerechnet, Sprünge und Wiederholungen spielen nie alten Klang, das Beenden meldet erst Erfolg, wenn das Plug-in wirklich frei ist. Im Mixer noch nicht eingeschaltet.
+
+## [1.20.228] — 2026-12-06
+
+- Eigener Rechenkern für schwere Instrumente, zweite Stufe: robust gegen hängende Plug-ins, Puffergrößenwechsel und Sprünge. Gemessen: vier Instrumente auf eigenen Kernen brauchen je Block so lange wie eines (vorher viermal so lange). Im Mixer noch nicht eingeschaltet.
+
+## [1.20.227] — 2026-12-06
+
+- Die Einstellungen (Zahnrad, ⌘,) sind ein eigenes Fenster: liegen über den Plug-in-Fenstern, lassen sich verschieben und merken sich ihre Lage. Vorher verschwanden sie hinter den Plug-in-Fenstern, der MIDI-Ausgang war dann nicht wählbar.
+
+## [1.20.226] — 2026-12-06
+
+- Das Bearbeiten-Fenster für markierte Steps liegt jetzt über den Plug-in-Fenstern (lag vorher dahinter).
+- Vorbereitung für schwere Instrumente auf eigenem Rechenkern (z. B. zwei CHIMERA): der Rechenkern ist gebaut und geprüft, aber noch nicht im Mixer eingeschaltet.
+
+## [1.20.225] — 2026-12-06
+
+- **Transponieren mit zwei Klicks:** Rechtsklick auf den Spurkopf einer Step-Spur ▸ „Alle Steps transponieren“ (oder „Markierte Steps transponieren“) ▸ ±1 Oktave, ±7, ±5, ±2, ±1 Halbtöne. Ohne Markierung wandert auch ein fester Ton der Spur mit. Ein Schritt mit ⌘Z zurück.
+- **Bearbeiten-Fenster** (⌘I, Rechtsklick auf markierte Steps) ist jetzt ein eigenes Fenster: kommt nach vorn wie die Einstellungen, lässt sich verschieben und merkt sich seine Lage. Neu darin: +OKT/−OKT neben dem Transponier-Knopf.
+- **Clip ausrollen:** im Arrangement einen Clip anklicken ▸ „Auf lineare MIDI-Spur ausrollen“. Genau die Noten, die der Clip dort spielt (Zufall einmal festgelegt), landen als Region auf einer linearen MIDI-Spur mit demselben Ausgang; der Clip wird leer. Ein Schritt mit ⌘Z zurück.
+- Aufnahme auf lineare Spuren: Wiederholen nach einer Aufnahme mit Positionieren bringt die Aufnahmen einzeln zurück; eine zweite über den Taktstrich gehaltene Note klingt voll; die Piano Roll zeigt ohne Song keine Position mehr.
+
+## [1.20.224] — 2026-12-06
+
+- Aufnahme auf lineare MIDI-Spuren, Nachbesserung: eine über den Taktstrich gehaltene Note klingt in voller Länge (gilt für alle MIDI-Aufnahmen); Positionieren auf den nächsten Takt beginnt eine eigene Aufnahme; Aufnahme mit Positionieren hängt nicht mehr; Taste R schaltet die Aufnahme der linearen Spur im Fokus; Verschieben einer Region während einer Aufnahme geht nicht mehr verloren.
+- Lineare Spuren: Änderungen kurz vor einem Start der externen Clock gelten sicher; Song aus und sofort wieder an spielt erst ab dem neuen Einstieg; Solo einer stummen Spur wirkt im Export wie beim Abspielen; die Position in der Piano Roll folgt Tempowechseln und verschwindet, wenn der Song aus ist.
+
+## [1.20.223] — 2026-12-06
+
+- Lineare MIDI-Spuren, zweite Nachbesserung: Solo auf einer linearen Spur wirkt erst, wenn der Song tatsächlich läuft — das Pattern davor bleibt hörbar; Song aus und gleich wieder an spielt die linearen Spuren erst ab dem neuen Einstieg; nach dem Löschen eines Kanals im Stillstand startet die externe Clock mit dem richtigen Stand; der Export behandelt Solo für alle Spuren gleich; die Piano Roll zeigt die Position genau dort, wo die Wiedergabe gerade ist.
+
+## [1.20.222] — 2026-12-06
+
+- **Aufnahme auf lineare MIDI-Spuren** (Etappe 5b): die Taste R im Spurkopf schaltet die Aufnahme ein, das Keyboard spielt dann diese Spur. Was du spielst, während der Song läuft, landet an seiner Stelle im Stück — auch ab einer Startposition mitten im Song. Jeder Durchgang (nach Positionieren, im Cycle, bei der Schleife) wird eine eigene Aufnahme mit eigenem Rückgängig-Schritt.
+
+## [1.20.221] — 2026-12-06
+
+- Lineare MIDI-Spuren nachgebessert (Codex-Prüfung): ein Instrument, das nur eine lineare Spur spielt, schläft nicht mehr ein; Änderungen im Stillstand gelten bei externer Clock schon beim ersten Takt; Solo auf einer linearen Spur macht ohne Song nicht mehr alles stumm; Song aus wirkt sofort; ein Einfrieren, während dessen eine lineare Spur dazukommt, wird nicht eingesetzt; der Export folgt Solo je Abschnitt und gibt eingefrorene Ziele mit aus; Rückgängig wartet, bis eine Geste in der Piano Roll fertig ist; die Piano Roll schließt, wenn ihre Spur entfernt wird, und zeigt die Wiedergabeposition; neue Regionen sind über Menü und Doppelklick gleich lang; lange Stücke in großen Taktarten sind ganz erreichbar.
+
+## [1.20.220] — 2026-12-06
+
+- **Lineare MIDI-Spuren** (Etappe 5, erster Teil): „+“ ▸ „Lineare MIDI-Spur“ legt eine MIDI-Spur über das ganze Stück an. Ihre Regionen liegen an fester Stelle im Arrangement, nicht in einer Schleife. Doppelklick in die Zeile legt eine Region von vier Takten an, Ziehen verschiebt sie (⌥ ohne Raster), die rechte Kante ändert die Länge, Doppelklick auf die Region öffnet die Piano Roll, ⌫ entfernt sie. Rechtsklick auf den Spurkopf wählt den Ausgang (Instrument oder externes MIDI mit Kanal), legt eine Region an, benennt um oder entfernt die Spur; M und S schalten Stumm und Solo. Die Spuren spielen, wenn der Song läuft, auch nach Positionieren, im Cycle und in der Schleife. Sie werden im Projekt gespeichert (ältere FoF-Versionen öffnen das Projekt ohne sie) und gehen in den Logic- und den DAWproject-Export ein. Einen Kanal, den eine lineare Spur spielt, kann man vorerst nicht einfrieren. Aufnahme auf die lineare Spur folgt.
+
+## [1.20.219] — 2026-12-06
+
+- DAWproject-Export, zweite Nachbesserung: Patterns nur mit Reglerbewegungen kommen jetzt wirklich mit; gleiche Töne zeitversetzter Spuren auf demselben Ausgang enden wie beim Abspielen (gilt auch für den Logic-Export); Solo auf einem Bus oder einer Audiospur wird als Stumm der übrigen Kanäle übertragen; zwei kurz nacheinander gestartete Exporte schreiben in der Reihenfolge, in der sie bestätigt wurden.
+
+## [1.20.218] — 2026-12-06
+
+- DAWproject-Export nachgebessert (Codex-Prüfung): Spuren, die je Abschnitt woandershin spielen, landen auf dem richtigen Kanal; Loop- und Aux-Kanäle erscheinen nicht mehr als leere Notenspuren; gleiche Töne mehrerer Spuren auf demselben Instrument enden wie beim Abspielen; sehr kurze Noten haben die Mindestlänge der Wiedergabe; Patterns nur mit Reglerbewegungen kommen mit; Solo und Summenpegel werden übernommen; ungewöhnliche Zeichen in Namen machen die Datei nicht mehr unlesbar; eine vorhandene Datei bleibt bei einem Fehler erhalten; der Export läuft im Hintergrund, FoF bleibt bedienbar. CC-Spuren auf Plug-in-Regler werden vorerst nicht übertragen.
+
+## [1.20.217] — 2026-12-06
+
+- **Export als DAWproject** (Menü Datei): eine `.dawproject`-Datei für Cubase (ab 14), Bitwig und Studio One mit allen Noten, wie FoF sie spielen würde, je Instrumentenkanal einer Spur mit Instrument und Effekten samt Einstellungen, Fader, Panorama und Stumm, CC-Spuren als Controller-Kurven, Tempo, Taktart(-wechseln) und den Abschnitten als Marker. Cubase lädt keine AU-Plug-ins; dort kommen Noten, Spuren und Mischung an, die Geräte erscheinen als fehlend. Audio-Loops, lineare Audiospuren und Busse folgen später, ebenso der Import.
+- „Clip ausrollen“ und „Region als Zyklus“ kommen mit den linearen MIDI-Spuren (Etappe 5), weil sie diese brauchen.
+
+## [1.20.216] — 2026-12-06
+
+Abschluss Etappe 4a nach Codex-Prüfung 9zm.
+
+- **Externe Clock:** Eine wartende eingefrorene Aufnahme wird erst eine halbe Sekunde nach dem Stopp eingesetzt. Startet der MIDI-Master direkt nach dem Stopp neu, beginnt FoF dadurch pünktlich mit dem ersten Puls.
+
+## [1.20.215] — 2026-12-06
+
+Nachbesserung nach Codex-Prüfung 9zl.
+
+- **Einfrieren beim Stopp:** Die wartende Aufnahme wird erst eingesetzt, wenn der Stopp hörbar vollzogen ist (Hallfahnen klingen live aus), und so, dass kein Neustart dazwischenkommt — auch nicht vom externen MIDI-Master. Beim Beenden wird nichts mehr umgeschaltet.
+
+## [1.20.214] — 2026-12-06
+
+Nachbesserung nach Codex-Prüfung 9zk.
+
+- **Einfrieren während der Wiedergabe:** Die Aufnahme wird im Hintergrund fertig gerechnet und erst beim nächsten Stopp eingesetzt (wie in Logic); bis dahin spielt der Kanal live weiter, die Statusleiste sagt das. Beim Umschalten im Lauf gingen sonst Töne verloren, die schon unterwegs zum Instrument waren.
+
+## [1.20.213] — 2026-12-06
+
+Nachbesserung nach Codex-Prüfung 9zj.
+
+- **Eingefrorene Kanäle:** Beim Wechsel zwischen zwei eingefrorenen Abschnitten bleibt das Ende des alten Abschnitts bis zur Taktgrenze voll hörbar (vorher fehlten bei vorgezogenen Spuren die letzten Millisekunden). Beim Einfrieren während der Wiedergabe gehen die Töne, die schon unterwegs zum Instrument waren, nicht mehr verloren — die Aufnahme übernimmt sie.
+- Festgelegt wie in Logic: Ein eingefrorener Kanal ist Audio. Startet man mitten in der Schleife, klingt, was die Aufnahme dort enthält, auch ein schon gehaltener Ton. Gewürfelte Spuren wiederholen eingefroren ihren gerechneten Durchlauf.
+
+## [1.20.212] — 2026-12-06
+
+Nachbesserung nach Codex-Prüfung 9zi.
+
+- **Eingefrorene Kanäle:** Beim Wechsel zwischen zwei eingefrorenen Patterns mit Vorlauf setzt die neue Aufnahme nicht mehr kurz aus. Beim Sprung in einen stummen Abschnitt endet die vorige Aufnahme auch bei gleichem Pattern und voller Warteschlange. CC-Automation zählt bei der Lage mit; leere Spuren verlängern die eingefrorene Schleife nicht mehr und verhindern das Einfrieren nicht. Nach einem gerade vollzogenen Szenenwechsel wird freier Spurplatz richtig erkannt.
+
+## [1.20.211] — 2026-12-06
+
+Nachbesserung nach Codex-Prüfung 9zh.
+
+- **Eingefrorene Kanäle:** Ist im laufenden Song kein Spurplatz frei, bleibt der Kanal von vornherein live (mit Hinweis), statt kurz einzufrieren. Beim Sprung in einen Abschnitt, dessen Aufnahme per Solo stumm ist, klingt die vorige Aufnahme nicht weiter. Leere Spuren eines eingefrorenen Kanals stören die Lage nicht mehr.
+
+## [1.20.210] — 2026-12-06
+
+Nachbesserung nach Codex-Prüfung 9zg.
+
+- **Eingefrorene Kanäle:** Im Pattern ohne eingefrorene Aufnahme klingt der Rest der vorigen Aufnahme nicht mehr nach. Stumme oder nicht-solo Spuren eines eingefrorenen Kanals stören die Lage nicht mehr. Ist im laufenden Song kein Spurplatz frei, taut der Kanal mit Hinweis auf, statt stumm zu bleiben. Ein später neu angelegter Kanal auf demselben Platz wird nicht mehr versehentlich aufgetaut.
+
+## [1.20.209] — 2026-12-06
+
+Umbau nach Codex-Prüfung 9zf.
+
+- **Eingefrorene Kanäle folgen ihren Spuren:** Die eingefrorene Aufnahme richtet sich jetzt bei jedem Puls nach der Lage, in der ihre Spuren tatsächlich laufen, statt sie vorauszuberechnen. Sie bleibt dadurch auch nach Änderungen am Song während der Wiedergabe, nach Rückgängig, bei externer Clock und beim Auftauen im Takt. Die Sperre aus 1.20.208 („erst nach dem nächsten Start einfrieren“) entfällt.
+- Laufen die Spuren eines eingefrorenen Kanals in verschiedener Lage, taut der Kanal mit Hinweis auf und spielt live.
+- Eingefrorene Spuren laufen immer stumm mit (Lauflichter); bei 128 Spuren im Pattern bleibt deshalb kein Platz für eine eingefrorene Aufnahme.
+- **Positionieren mit externer Clock:** Ein Klick ins Lineal im Stillstand gilt jetzt auch für den nächsten Start vom MIDI-Master.
+
+## [1.20.208] — 2026-12-06
+
+Nachbesserung nach Codex-Prüfung 9ze.
+
+- **Einfrieren nach einer Song-Änderung während der Wiedergabe:** Wurde der Song (Phase, Szenen, Zellen) während der Wiedergabe geändert, friert FoF erst nach dem nächsten Start ein und sagt das in der Statusleiste. Die laufenden Spuren spielen bis dahin in ihrer bisherigen Lage weiter, eine jetzt eingesetzte Aufnahme könnte daneben liegen.
+- **Modus „Nur Instrument“** wird erst gespeichert, wenn das Einfrieren vollständig gelungen ist.
+
+## [1.20.207] — 2026-12-06
+
+Nachbesserung nach Codex-Prüfung 9zd.
+
+- **Einfrieren während der Wiedergabe:** Die neue Aufnahme übernimmt die Lage ihrer laufenden Spur und bleibt auch nach einer Phasenänderung im Takt.
+- **Abgelehntes Einfrieren:** Die Einstellung „Nur Instrument“ wird erst gespeichert, wenn das Einfrieren gelingt. Die Spurgrenze wird schon vor dem Rechnen geprüft.
+
+## [1.20.206] — 2026-12-06
+
+Nachbesserung nach Codex-Prüfung 9zc.
+
+- **Eingefrorene Kanäle im Arrangement:** Die eingefrorene Aufnahme läuft über Abschnittsgrenzen genauso weiter wie ihre Spuren — kein kurzes Doppeltklingen mehr auf der Grenze, kein Versatz nach einer Phasenänderung während der Wiedergabe. Verschieben von Spuren kann keine Solo-Spur mehr verdrängen. Ein abgelehntes Einfrieren ändert das Projekt in keinem Fall.
+
+## [1.20.205] — 2026-12-06
+
+Nachbesserung nach Codex-Prüfung 9zb.
+
+- **Eingefrorene Kanäle im Arrangement:** Die eingefrorene Aufnahme folgt jetzt der Clip-Phase ihrer Spuren. Sie stimmt dadurch auch, wenn man mitten im Stück startet oder ein Cycle zurückspringt, und der Kanal kann öfter eingefroren bleiben. Mehrere eingefrorene Kanäle an der Spurgrenze verdrängen keine Solo-Spur mehr. Ein abgelehntes Einfrieren markiert das Projekt nicht mehr als geändert.
+
+## [1.20.204] — 2026-12-06
+
+Nachbesserung nach Codex-Prüfung 9za.
+
+- **Einfrieren im Arrangement:** Ein Kanal bleibt auch dann live, wenn seine Spuren in einem Abschnitt an einer anderen Stelle ihres Zyklus stehen als die eingefrorene Aufnahme, oder wenn der Abschnitt mit der Aufnahme zu viele Spuren hätte. „Nur Instrument einfrieren“ wird mit der richtigen Einstellung geprüft. Ändert sich das Arrangement während des Rechnens, wird die Aufnahme nicht eingesetzt.
+- **Export:** kein vorgezogener Anschlag mehr beim Taktartwechsel; stumme Spuren verändern den Zufall anderer Spuren nicht mehr.
+- **Patternwechsel „Ende Spur 1“:** stimmt auch im Moment des Umschaltens auf „FEST“.
+
+## [1.20.203] — 2026-12-06
+
+- **Eingefrorene Kanäle im Arrangement:** Spielt ein Abschnitt auf einem eingefrorenen Kanal andere Spuren als sein Pattern (eine Zeile aus einem anderen Pattern oder stumm gesetzt), passt die eingefrorene Aufnahme dort nicht. Der Kanal taut dann auf und spielt live; die Statusleiste nennt den Abschnitt. Einfrieren wird in diesem Fall mit demselben Hinweis abgelehnt.
+
+## [1.20.202] — 2026-12-06
+
+Nachbesserung nach Codex-Prüfung 9z (feste Würfelart).
+
+- **Export:** Der Logic-Export rechnet Steps jetzt Puls für Puls genau wie die Wiedergabe. Auch in sehr langen Clips fehlt kein Anschlag mehr.
+- **Einfrieren:** Ein vorgezogener Step bekommt bei fester Zufallsrichtung genug Vorlauf und behält seine volle Länge.
+- **Umschalten im Lauf:** Wer während der Wiedergabe auf „FEST“ schaltet, hört ab sofort genau die feste Folge.
+
+## [1.20.201] — 2026-12-06
+
+Nachbesserung nach Codex-Prüfung 9y (feste Würfelart).
+
+- **Export:** Eine MIDI-Spur, die erst in einem späteren Abschnitt einsetzt, bekommt im Logic-Export keine Noten mehr davor.
+- **Grenzen:** Abspielen, Einstieg mitten im Stück und Export entscheiden bei sehr ungeraden Steplängen gleich, in welchem Abschnitt ein Step liegt.
+- **Patternwechsel „Ende Spur 1“:** Bei fester Zufallsrichtung mit Gruppen wechselt das Pattern am richtigen Rücksprung.
+
+## [1.20.200] — 2026-12-06
+
+Nachbesserung nach Codex-Prüfung 9x (feste Würfelart).
+
+- **Logic-Export im Arrangement:** Der Export spielt jetzt je Abschnitt genau die Spuren, die dort klingen, auch eine Zeile aus einem anderen Pattern oder eine stumm gesetzte, und berücksichtigt die Clip-Phase (Ab Clip, Durchlaufend, Fortsetzen). Feste Spuren klingen im Export wie beim Abspielen.
+- **Zufallsrichtung mit Gruppen:** Bei „FEST“ bleibt der Rhythmus der Gruppen (z. B. 3/8–4/8), nur welcher Step dort klingt, wird gewürfelt. Dadurch stimmt jeder Einstieg mitten im Stück genau.
+- **Gebrochene Steplängen:** Der Einstieg mitten im Zyklus trifft die richtige Stelle auch bei sehr ungeraden Längen.
+- **Abschnittsende im Export:** kein zusätzlicher Step mehr genau an der Grenze zum nächsten Abschnitt.
+- **CC-Spuren:** In Zufallsrichtung gibt es neben der Richtungswahl den Schalter „LEB./FEST“, Rechtsklick „Neu würfeln“.
+- Der Rückgängig-Eintrag heißt auf Deutsch „Würfelart“.
+
+## [1.20.199] — 2026-12-06
+
+Feste Würfelart (Etappe 4, erster Teil).
+
+- **Würfelart je Spur:** Im FEEL-Fenster einer Spur gibt es jetzt „LEBENDIG“ (wie bisher: jedes Abspielen neu gewürfelt) und „FEST“. Bei „FEST“ klingen Zufallsrichtung, Wahrscheinlichkeit und Humanize an derselben Stelle immer gleich, auch nach einem Sprung im Arrangement und beim nächsten Start. Jeder Durchlauf ist trotzdem anders gewürfelt.
+- **Neu würfeln:** wechselt bei „FEST“ das Ergebnis; lässt sich rückgängig machen.
+- **Export:** Der Logic-Export einer Spur mit „FEST“ enthält genau die Noten, die beim Abspielen klingen.
+- **Dateiformat:** neuer optionaler Schlüssel `dice` je Spur. Ältere Versionen ignorieren ihn und spielen lebendig.
+
+## [1.20.198] — 2026-12-06
+
+Nachbesserung nach Codex-Prüfung 9w.
+
+- **Anzeige und VoiceOver:** Sehr kurze Blenden werden mit Nachkommastellen genannt (z. B. „0.33 ms“), eine stumme Region heißt „stumm“, sehr leise Pegel werden genau angezeigt.
+
+## [1.20.197] — 2026-12-06
+
+Nachbesserung nach Codex-Prüfung 9v.
+
+- **Pegel:** Eine Region mit umgekehrter Polarität (negativer Pegel aus älteren Projekten) zeigt ihren Pegel richtig an (mit „Ø“), und „+1 dB“/„−1 dB“ bleiben in den Grenzen. Bei stummer Region (Pegel 0) führt „+1 dB“ auf −60 dB.
+- **Kürzen:** Wird eine Region beim Kürzen schmal, verschwinden die Blendgriffe, statt übereinanderzuliegen.
+- **VoiceOver:** Eine Region nennt ihre Ein- und Ausblendung in Millisekunden und ihren Pegel.
+
+## [1.20.196] — 2026-12-06
+
+Nachbesserung nach Codex-Prüfung 9u (Blenden und Pegel).
+
+- **Überdeckung:** Liegt eine andere Region über einem Teil einer Region mit Blenden, bleiben deren Blenden an Anfang und Ende der ganzen Region; die freien Teile spielen in voller Lautstärke.
+- **Griffe:** Die beiden Blendgriffe bleiben jeder in seiner Hälfte der Region und lassen sich immer getrennt greifen.
+- **Kürzen:** Die Vorschau zeigt beim Kürzen schon die Blenden, die danach gespeichert werden.
+- **Pegel:** Ein aus einer Datei geladener Pegel außerhalb von −60 … +12 dB bleibt erhalten; „+1 dB“ macht nie leiser, „−1 dB“ nie lauter.
+- **Tastatur und VoiceOver:** „Einblendung länger/kürzer“ und „Ausblendung länger/kürzer“ (je eine Sechzehntel) im Rechtsklickmenü und als VoiceOver-Aktionen.
+
+## [1.20.195] — 2026-12-06
+
+Blenden und Pegel für Regionen der linearen Audiospur (Etappe 3b-4).
+
+- **Ein- und Ausblenden:** An den oberen Ecken einer Region sitzt je ein kleiner Griff. Ziehen nach innen blendet ein bzw. aus; die Blende ist als abgedunkeltes Dreieck zu sehen. „Blenden entfernen“ im Rechtsklickmenü setzt beide zurück.
+- **Pegel:** Im Rechtsklickmenü „Pegel +1 dB“, „Pegel −1 dB“ und „Pegel 0 dB“; ein geänderter Pegel steht neben dem Namen.
+- Alles ist ein Rückgängig-Schritt. Wird eine Region gekürzt, passen sich die Blenden an.
+- **Dateiformat:** neue optionale Schlüssel `fadeIn` und `fadeOut` je Region (in Frames). Ältere Versionen öffnen solche Projekte weiter und spielen die Regionen ohne Blenden.
+
+## [1.20.194] — 2026-12-06
+
+Nachbesserung nach Codex-Prüfung 9s.
+
+- **Externe Clock:** Treffen Songende und externer Stopp zusammen, bleibt kein Audioblock mehr unnötig still; die letzten gültigen Frames werden gespielt und aufgenommen.
+
+## [1.20.193] — 2026-12-06
+
+Nachbesserung nach Codex-Prüfung 9r.
+
+- **Externe Clock:** Letzte Lücke in der Reihenfolge geschlossen, in der Wiedergabe und Aufnahme den Endpunkt eines externen Stopps prüfen.
+
+## [1.20.192] — 2026-12-06
+
+Nachbesserung nach Codex-Prüfung 9q.
+
+- **Externe Clock:** Der Endpunkt eines externen Stopps bleibt auch dann durchgehend gültig, wenn gleichzeitig auf Stopp geklickt wird oder genau in diesem Moment ein neuer Takt beginnt.
+
+## [1.20.191] — 2026-12-06
+
+Nachbesserung nach Codex-Prüfung 9p.
+
+- **Externe Clock:** Der Endpunkt eines externen Stopps gilt für die linearen Spuren in dem Augenblick, in dem der Stopp wirksam wird — Wiedergabe und Aufnahme lesen ihn selbst aus dem Transportzustand.
+
+## [1.20.190] — 2026-12-06
+
+Nachbesserung nach Codex-Prüfung 9o.
+
+- **Externe Clock:** Auch wenn ein externer Stopp genau zwischen zwei Prüfschritten beim Start des ersten Takts eintrifft, enden lineare Wiedergabe und Aufnahme an seinem Zeitpunkt.
+- **Tests:** Bei einer wiederholten Lastmessung enthält der Bericht beide Messungen.
+
+## [1.20.189] — 2026-12-06
+
+Nachbesserung nach Codex-Prüfung 9n.
+
+- **Externe Clock:** Ob ein Stopp von außen kam, steht jetzt im Transportzustand selbst. Lineare Wiedergabe und Aufnahme enden dadurch immer am Zeitpunkt des externen Stopps — auch wenn gleichzeitig auf Stopp geklickt wird oder der Stopp genau beim ersten Takt eintrifft.
+- **Tests:** Die Lastmessung der Loop-Spuren wiederholt sich nur im unoptimierten Build; beide Messungen bleiben im Bericht sichtbar.
+
+## [1.20.188] — 2026-12-06
+
+Nachbesserung nach Codex-Prüfung 9m.
+
+- **Externe Clock:** Nur ein tatsächlich wirksamer externer Stopp setzt den Endpunkt der linearen Spuren; ein Stopp, den ein eigener Stopp überholt hat, bleibt ohne Wirkung. Ein gerade gesetzter Endpunkt gilt auch für den ersten Block der Wiedergabe.
+- **Regionen kürzen:** Beim Loslassen wird mit genau der Dateilänge gerechnet, die auch geprüft wird.
+- **Wiedergabe:** Die in 1.20.187 eingeführte Eintrittssperre des Wiedergabeknotens ist wieder entfernt; sie konnte im seltenen Fall einen zusätzlichen stillen Block erzeugen.
+
+## [1.20.187] — 2026-12-06
+
+Nachbesserung nach Codex-Prüfung 9l.
+
+- **Externe Clock:** Ein Stopp, der genau beim Start der Wiedergabe eintrifft, beendet lineare Wiedergabe und Aufnahme an seinem Zeitpunkt, auch bevor das Programm den Stopp nachbereitet.
+- **Regionen kürzen:** Beim Loslassen wird die Audiodatei erneut gelesen; ein Austausch während des Ziehens führt zur richtigen Länge.
+- **Stabilität:** Der Wiedergabeknoten der linearen Spur verträgt einen gleichzeitigen zweiten Aufruf beim Umbau der Audioverbindungen.
+
+## [1.20.186] — 2026-12-06
+
+Nachbesserung nach Codex-Prüfung 9k.
+
+- **Externe Clock:** Der Endpunkt eines externen Stopps gehört fest zu der Wiedergabe, die er beendet — auch wenn zwischen Eintreffen und Wirkung ein Neustart liegt.
+- **Regionen kürzen:** Die Länge der Audiodatei wird zu Beginn jedes Ziehens frisch gelesen; Vorschau und Ergebnis stimmen auch nach einem Austausch der Datei überein.
+
+## [1.20.185] — 2026-12-06
+
+Nachbesserung nach Codex-Prüfung 9j.
+
+- **Regionen kürzen:** Wird eine Region beim Ziehen schmaler als die Grenze für Kantengriffe, bleibt der benutzte Griff bis zum Loslassen erhalten. Beim Loslassen wird die tatsächliche Länge der Audiodatei frisch gelesen.
+- **Externe Clock:** Ein verspäteter Stopp trifft keine spätere Wiedergabe, auch nicht nach mehreren Neustarts; ein zweiter Stopp kurz hinter dem ersten verschiebt dessen Endpunkt nicht.
+- **„Neu“ während einer Aufnahme:** Wird inzwischen ein anderes Projekt geöffnet, ersetzt das wartende „Neu“ es nicht mehr.
+- **Tempo:** Auch eine Tempoänderung, die nur die interne Zeitrechnung berührt, beginnt eine neue Fassung der Spur.
+
+## [1.20.184] — 2026-12-06
+
+Nachbesserung nach Codex-Prüfung 9i (Regionen bearbeiten, externe Clock, Projektwechsel).
+
+- **Regionen bearbeiten:** Ein abgebrochenes Ziehen springt zurück und gibt Rückgängig wieder frei. Wird während des Ziehens ein anderes Projekt oder eine Version geladen, ändert das Loslassen nichts. Sehr kurze Regionen lassen sich verschieben; zum Kürzen heranzoomen. ← und → gehen zum nächsten Rasterpunkt in diese Richtung. Eine am selben Ort ersetzte Audiodatei wird mit ihrer neuen Länge berücksichtigt.
+- **Externe Clock:** Ein verspäteter Stopp trifft die nächste Wiedergabe auch nicht für einen Augenblick; ein Stopp, der genau beim Start eintrifft, endet am richtigen Zeitpunkt.
+- **Projektwechsel während einer Aufnahme:** Laden, Neu, Assistent und Beenden prüfen selbst, ob eine nicht bestätigte Aufnahme läuft — auch wenn sie erst im Dateidialog begann. Version wiederherstellen gilt für das Projekt, in dem sie angestoßen wurde.
+- **Tempo:** Auch zwei Tempi, die sich nur minimal unterscheiden, werden nie verwechselt.
+
+## [1.20.183] — 2026-12-06
+
+Regionen der linearen Audiospur bearbeiten; Nachbesserung nach Codex-Prüfung 9h.
+
+- **Verschieben und Kürzen:** Regionen im Arrangement lassen sich ziehen (rastet auf Sechzehntel, mit ⌥ frei) und an der linken oder rechten Kante kürzen oder wieder verlängern, höchstens bis zum Ende der Datei. Klick wählt eine Region aus; ⌫ entfernt sie, ← und → verschieben sie um eine Sechzehntel. Dasselbe im Kontextmenü und für VoiceOver. Jede Bearbeitung ist ein Rückgängig-Schritt nur für diese Region; andere Regionen und die Eingangswahl bleiben unberührt.
+- **Wiedergabe beim Bearbeiten:** Ändern von Regionen bei gleichem Tempo unterbricht die laufende Wiedergabe nicht mehr.
+- **Reihenfolge der Aufnahmen:** Ein Take wird nie mehr hinter einem später begonnenen eingesetzt.
+- **Version wiederherstellen:** Ändert sich das Projekt während des Sicherns (auch durch eine eben fertige Aufnahme), wird nichts ersetzt und FoF sagt es.
+- **„Trotzdem fortfahren“** gilt einheitlich für Öffnen, Neu, Version und Beenden: der bestätigte offene Take hält nicht mehr auf, eine danach begonnene Aufnahme schon.
+- **Externe Clock:** Ein Stopp von außen trifft nie die nächste Wiedergabe, auch wenn FoF dazwischen die Quelle wechselt.
+- **Tempo:** Zwei Tempi, die sich nur in der Länge eines Pulses in Frames unterscheiden, werden nicht mehr verwechselt.
+- **Eingang:** Ist die Spur scharf und der Eingang als gestoppt gemeldet, startet FoF ihn wieder.
+
+## [1.20.182] — 2026-12-06
+
+Lineare Audiospur nach Codex-Prüfung 9g.
+
+- **Aufnahmen:** Jede Aufnahmedatei wird sofort nach dem Ende geschlossen; eine hängende Datei blockiert keine anderen Spuren mehr. Takes erscheinen lückenlos in der Reihenfolge, in der sie begonnen wurden.
+- **Version wiederherstellen und Beenden:** Beginnt während der Sicherung bzw. des Speicherns eine neue Aufnahme, ersetzt bzw. beendet FoF nichts. Das Versionsfenster bleibt nicht mehr hängen, wenn schon ein Abschluss läuft.
+- **Externe Clock:** Ein abgewiesener Stopp von außen beeinflusst die laufende lineare Spur nicht mehr.
+- **Tempo:** Auch eine Tempoänderung, die nur die Länge eines Pulses in Frames ändert, gilt als neue Fassung — in Wiedergabe und Aufnahme.
+- **Eingang:** Ein stehengebliebener Eingang wird auch bei scharfer Spur vor der ersten Aufnahme erkannt.
+- **Sicherheit beim Abbau:** Lässt sich die Audio-Engine nicht nachweislich anhalten, gibt FoF keinen Speicher frei, den sie noch benutzen könnte.
+- **Diagnose:** auch stille Blöcke ohne Zeitstempel in der Wiedergabe.
+
+## [1.20.181] — 2026-12-06
+
+Lineare Audiospur nach Codex-Prüfung 9f.
+
+- **Projektwechsel auf allen Wegen:** Auch „Zuletzt geöffnet“, das Wiederherstellen einer Version und der KI-Assistent warten auf eine laufende Aufnahme bzw. lehnen den Wechsel ab, bis sie beendet ist. „Zuletzt geöffnet“ fragt jetzt auch bei ungesicherten Änderungen nach, wie ⌘O.
+- **Reihenfolge der Aufnahmen:** Ein Take erscheint erst, wenn alle früher begonnenen fertig sind; nachgereichte Takes laufen in dieselbe Reihenfolge. Ein klemmender Dateischluss hält die anderen nicht mehr auf.
+- **Eingang:** Nach dem Entschärfen bleibt der Audioeingang nicht mehr an, nur weil noch eine Datei geschrieben wird. Auch bei scharfer Spur erkennt FoF einen stehengebliebenen Eingang. Ein Wechsel des Eingangs gilt sicher für den nächsten Take.
+- **Tempo:** Auch bei einem winzigen Tempowechsel klingt kein Stück der alten Fassung nach.
+- **Externe Clock:** Die Stoppkante steht fest, bevor FoF den Stopp weiterverarbeitet.
+- **Diagnose:** auch Lesefehler, Ratenkonflikte und Blöcke ohne Zeitstempel.
+
+## [1.20.180] — 2026-12-06
+
+Lineare Audiospur nach Codex-Prüfung 9e.
+
+- **Aufnahme im richtigen Projekt und in der richtigen Reihenfolge:** Auch ein Take, der beim Wiedereinsetzen einer Spur nachgereicht wird, landet nie in einem inzwischen geladenen anderen Projekt. Takes verschiedener Spuren erscheinen in der Reihenfolge, in der sie aufgenommen wurden.
+- **Eingang:** Ein Take nimmt immer den Eingang auf, der beim Vorbereiten seiner Datei eingestellt war — nie kurz den vorherigen. Steht der Audioeingang still, ohne einen Fehler zu melden, startet FoF ihn neu und schließt den Take ab.
+- **Tempo:** Passt keine Fassung der Regionen zum aktuellen Tempo, bleibt die Spur kurz still, statt eine Fassung in anderem Tempo zu spielen. Bei gleichbleibendem Tempo wird eine Aufnahme nicht mehr grundlos geteilt.
+- **Externe Clock:** Ein Stopp von außen beendet die lineare Spur auf dem Zeitpunkt des Befehls, auch wenn FoF den Stopp schneller verarbeitet.
+- **Öffnen, Neu, Beenden, Rückgängig:** FoF schließt eine laufende Aufnahme vorher ab, damit die Frage nach dem Speichern die neue Region kennt. Gelingt das nicht rechtzeitig, fragt FoF einmal nach. Rückgängig wartet, bis ein Take geschrieben ist.
+- **Regionen:** Rückgängig einer Region lässt die Eingangswahl der Spur in Ruhe; doppelte Regionskennungen aus einer Datei werden beim Laden eindeutig.
+- **Diagnose:** Verluste der linearen Spur nach Ursache im Diagnoseprotokoll.
+
+## [1.20.179] — 2026-12-06
+
+Lineare Audiospur nach Codex-Prüfung 9d: Lebenslauf der Takes, Tempo, externe Clock.
+
+- **Takes gehören zu ihrer Aufnahme:** Eine vorbereitete Aufnahmedatei wird nur von der Scharfschaltung benutzt, für die sie geöffnet wurde — nie von einer späteren oder einer anderen Spur. Ein Take, der nach dem Laden eines anderen Projekts fertig wird, landet nicht mehr im neuen Projekt (die Datei bleibt im Ordner). Takes erscheinen immer in der Reihenfolge, in der sie aufgenommen wurden, auch wenn die Spur zwischendurch einen anderen Platz bekommt.
+- **Beenden während der Aufnahme:** FoF schließt zuerst alle Takes ab und fragt danach wie gewohnt nach dem Speichern — keine halb geschriebene Aufnahme mehr ohne Region.
+- **Audioeingang fällt aus:** Offene Takes werden sauber abgeschlossen, auch wenn der Eingang sofort neu startet oder keine Zeitstempel mehr liefert.
+- **Tempowechsel:** Die Spur spielt nie eine Regionenfassung in einem anderen Tempo als dem, mit dem sie rechnet; kleine Schwankungen des Tempos einer externen Clock lassen sie nicht mehr verstummen.
+- **Externe Clock:** Stopp und Neustart von außen beenden die lineare Spur genau auf dem Zeitpunkt des Befehls.
+- **Neustart an fast gleicher Stelle:** Die Spur setzt sauber neu an.
+- **Bedienung:** Löschen im Mixer geht immer über Rückgängig; eine Region wird über ihre Kennung entfernt (eine gleichzeitig eingetroffene Aufnahme bleibt erhalten); Hinweis bei einem Cycle unter 0,25 s; ein abgebrochener Import hinterlässt keine leere Datei; eigene Fehlermeldung, wenn eine Projektdatei eine Spur auf eine lineare Audiospur legt.
+
+## [1.20.178] — 2026-12-06
+
+Vorladen der linearen Audiospur nach Codex-Prüfung 9c.
+
+- **Rückwärtssprung ohne Vorbereitung:** Nach einem Sprung zurück ist nur noch der erste Block still; vorher konnte der Lese-Thread die ersten Pakete der neuen Stelle für veraltet halten und wegwerfen.
+- **Kleine Gangkorrekturen:** Pakete, die bei einem Rückschritt um wenige Frames noch gebraucht werden, verfallen nicht mehr zu früh. Von einem fast abgelaufenen Paket liest FoF nur noch die letzten Frames, sodass die Wiedergabe bei knapper Lesezeit nicht dauerhaft ein Paket zurückhängt.
+- **Regionenfassungen:** Eine Fassung, die gerade von „neu“ zu „läuft“ wechselt oder gerade gelesen wird, wird nie mehr zu früh freigegeben (auch bei sehr schnellen Änderungen).
+- **Lese-Thread:** feste Obergrenze an Aufträgen je Durchgang, auch wenn nur veraltete warten; ein Bereich, der schon geladen ist, wird nicht noch einmal gelesen.
+- **Lesefehler:** Nach einem Fehler beim Lesen einer Datei wartet FoF wieder, bevor es sie erneut öffnet, und zählt Fehler nur bis zum Dateiende.
+
+## [1.20.177] — 2026-12-06
+
+Lineare Audiospur nach Codex-Prüfung 9b: genaue Kanten, sichere Takes, Tempo.
+
+- **Start und Stopp auf den Frame genau:** Wiedergabe und Aufnahme der linearen Spur beginnen und enden genau dort, wo der Song beginnt bzw. anhält, auch mitten in einem Audioblock. Am Songende hört die Spur auf demselben Zeitpunkt auf wie MIDI und Plug-ins, statt kurz am Songanfang neu anzusetzen.
+- **Takes gehen nicht mehr verloren:** Der Eingang bleibt an, bis jeder Take fertig geschrieben ist. Ein Take gehört immer der Spur, auf der er aufgenommen wurde; wird sie entfernt und mit Rückgängig zurückgeholt, kommt auch der Take zurück. Spätere Durchgänge liegen immer oben. Vier Schreiber je Spur, auch der dritte und vierte Cycle-Durchgang schließen lückenlos an. Scheitert der Audioeingang, wird die Spur entschärft und es erscheint ein Hinweis.
+- **Tempowechsel während der Wiedergabe:** Die Regionen bleiben an ihrem Takt. Bis die Spur das neue Tempo übernommen hat (höchstens bis zum nächsten Taktstrich nach etwa 0,1 s), bleibt sie still, statt an falscher Stelle zu spielen; danach setzt sie genau an.
+- **Positionieren in den Cycle:** Die laufende Wiedergabe spielt bis zum Taktstrich weiter, statt vorher zu verstummen.
+- **Gleichlauf:** Gangunterschiede des Audiogeräts bis etwa 1000 ppm gleicht die Spur bei jeder Puffergröße aus; ein Aussetzer des Geräts lässt sie sauber neu ansetzen.
+- **Import:** Zwei Importe mit gleichem Dateinamen überschreiben sich nicht mehr; ein Import, der nach einem Projektwechsel oder Ratenwechsel fertig wird, landet nicht mehr in der falschen Spur. Bei erreichter Höchstzahl an Regionen gibt es einen Hinweis.
+- **Hinweise:** Dateien in anderer Abtastrate als das Audiogerät bleiben still, mit Hinweis. Fehlender Eingang, falsche Rate und zu kurze Durchgänge werden getrennt gemeldet.
+- **Mixer:** Eine lineare Spur im Mixer zu löschen lässt sich rückgängig machen. Lineare Kanäle sind kein Ziel für Step- und MIDI-Spuren, auch nicht über eine Projektdatei.
+- **VoiceOver:** Regionen nennen Name, Lage und Länge und lassen sich per Aktion entfernen.
+
+## [1.20.176] — 2026-12-06
+
+Aufnahme auf die lineare Audiospur; Vorladen nach Codex-Prüfung 9a.
+
+- **Aufnahme:** Taste „R“ im Kopf der linearen Spur schaltet sie scharf. Solange der Song im Arrangement läuft, nimmt sie vom gewählten Eingang auf (Rechtsklick ▸ Eingang: Mono 1–8 oder Stereo-Paare). Jeder Durchgang wird eine eigene Region an seiner Lage im Stück, im Cycle liegt jeder Durchgang obenauf; jeder Take ist ein Rückgängig-Schritt. Die Dateien landen als CAF im FoF-Ordner „Audiodateien“, benannt nach der Spur mit Datum und Uhrzeit. Die Ein-/Ausgangslatenz wird wie bei der Loop-Aufnahme ausgeglichen. Am Rücksprung des Cycles endet der Take auf den Frame genau, der nächste schließt lückenlos an. Noch ohne Mithören.
+- **Hinweise:** Läuft der Eingang mit anderer Abtastrate als der Ausgang, fehlt ein Ordner oder ist die Platte zu langsam, erscheint ein Hinweis in der Statusleiste statt einer stillen Lücke.
+- **Vorladen (Codex 9a):** Abmelden und Anmelden derselben Dateien schließen sich jetzt aus; Aufträge einer neuen Folge sind sichtbar, bevor der Lese-Thread sie sieht, nicht gefüllte Pakete werden nie als Klang angenommen und neu angefordert; nach einem Kaltstart klingt schon der zweite Block, auch wenn der Lese-Thread nur ein Paket je Durchgang schafft; abgelaufene Aufträge kosten keine Lesezeit; höchstens acht Regionenfassungen bleiben gehalten, auch bei schnellen Änderungen und im Stillstand; ein kurzer Read kennzeichnet nur den fehlenden Teil bis zum Dateiende; die Wartezeit nach einem Lesefehler endet, wenn die Dateien abgemeldet werden.
+
+## [1.20.175] — 2026-12-06
+
+Lineare Audiospur im Programm: anlegen, Audiodatei importieren, im Arrangement abspielen.
+
+- **Neue Spurart „Lineare Audiospur“** (Menü „Spur hinzufügen“): ein eigener Kanal im Mixer, eine eigene Zeile im Arrangement. Rechtsklick auf die Zeile: „Audiodatei importieren…“ legt die Datei als Region an die Startposition; Rechtsklick auf eine Region entfernt sie. Alles mit Rückgängig.
+- **Import:** Die Datei wird in der Abtastrate des Audiogeräts als Kopie im FoF-Ordner „Audiodateien“ abgelegt; das Original bleibt unberührt.
+- **Wiedergabe:** Die Spur spielt, während der Song im Arrangement läuft, samplegenau an ihrer Lage im Stück — auch nach Positionieren, im Cycle und wenn der Song von vorn beginnt. Der Start an der Startposition, der Cycle-Anfang und der Song-Anfang werden vorab von der Platte geladen. Kleine Gangunterschiede zwischen Audiogerät und Taktgeber gleicht die Spur unhörbar aus.
+- **Vorladen nach der Codex-Prüfung 8:** Fassungen der Regionen bleiben erhalten, solange sie noch gespielt werden; Dateinummern gehören fest zu ihrer Spur; nach einem Sprung werden die Pakete der Wiedergabe vor den Vorbereitungen gelesen; der Lese-Thread wechselt sich zwischen den Spuren ab; Fehler werden Frame für Frame genau gezählt.
+- Noch nicht: Aufnahme auf die lineare Spur, Regionen ziehen und kürzen (folgen).
+
+---
+
+## [1.20.174] — 2026-12-06
+
+Vorladen der linearen Audiospur nach der Codex-Prüfung 7 umgebaut (noch nicht im Programm angeschlossen).
+
+- **Die Wiedergabe entscheidet allein:** Sie bestellt jedes Paket mit Lage, Länge und Kartenfassung beim Lese-Thread, der nur noch von der Platte liest. Lese-Thread und Wiedergabe können damit nicht mehr aus dem Tritt geraten (z. B. nach einem weiten Rückwärtssprung).
+- **Regionen ändern während der Wiedergabe:** Die alte Fassung spielt weiter, bis die neue ab der Kante vollständig vorliegt; kommt sie zu spät, rückt die Kante nach hinten. Nie eine Lücke, nie ein Gemisch zweier Fassungen in einem Paket.
+- **Sprungziele:** Ein teilweise vorbereitetes Ziel wird übernommen und sein Rest nachgeliefert; ein nicht vorbereitetes Ziel kostet genau den einen Sprungaufruf Stille. Ankündigungen sind in sich stimmig, auch während sie sich ändern.
+- **Fehlerzähler** zählen, was wirklich still ausgegeben wurde (Lesefehler, falsche Abtastrate), nicht was nur vorbereitet war.
+- **Größe:** Pakete sind immer voll, der Vorrat reicht nachgemessen bei 44,1–192 kHz für Vorlauf, neue Fassung und vier Ziele. Je Spur und je Dateisatz genau ein Lese-Thread.
+- Entscheidungen: Kaltstart ohne Vorrat = kurze Stille, neue Regionen nach 100 ms hörbar, bis 64 lineare Spuren bei 44,1–192 kHz.
+
+---
+
+## [1.20.173] — 2026-12-06
+
+Vorladen der linearen Audiospur neu gebaut (noch nicht im Programm angeschlossen).
+
+- **Pakete statt Blockvorrat:** Ein Lese-Thread schreibt den fertigen Klang jeder Spur in Abspielreihenfolge in Pakete fester Größe; die Wiedergabe liest nur Pakete, die ihr gehören. Jedes Paket hat zu jedem Zeitpunkt genau einen Besitzer, übergeben wird über zwei Warteschlangen. Damit kann nichts mehr verschwinden, was die Wiedergabe schon gefunden hat.
+- **Sprünge:** Sprungziele (Start, Cycle, Positionieren) werden vorab gefüllt; übernommen wird genau das Ziel, das der Transport ausführt. Ein Ziel, auf das schon gesprungen wurde, wird zu Ende gefüllt. Über das Ende eines Cycles hinaus wird nicht vorgeladen.
+- **Regionen ändern während der Wiedergabe:** Die neue Fassung gilt ab einer festen Stelle (100 ms nach der Spielstelle), lückenlos.
+- **Größe je Abtastrate:** Der Vorrat wächst mit der Abtastrate, Vorlauf 0,5 s. Dateien mit anderer Abtastrate bleiben still und werden gezählt.
+
+---
+
+## [1.20.172] — 2026-12-06
+
+Nachbesserung Arrangement nach Codex-Prüfung 6a.
+
+- **Songende:** Spielt die Wiedergabe noch einen Abschnitt aus einem eben abgelösten Plan, beendet der neue Plan das Stück nicht vorzeitig; der ausstehende Sprung spielt vollständig, danach endet das Stück genau einmal.
+- **Positionieren nach dem Ende:** Ist das Songende schon ausgegeben, verschiebt ein Klick ins Lineal nur die Startlage für den nächsten Start — keine neuen Noten, kein zweites Stoppsignal.
+- **Neustart:** Ein noch wartender Auftrag aus der vorigen Wiedergabe blockiert den der neuen nicht mehr.
+- **Taktart:** Ein Sprung, der während eines Wechsels in einen Abschnitt anderer Taktart ansteht, setzt auf dessen Taktstrich ein, nicht mitten im Takt. Der Countdown zeigt bei verspätetem Wechsel den tatsächlichen nächsten Taktstrich.
+
+---
+
+## [1.20.171] — 2026-12-05
+
+Fünfte Nachbesserung nach der Codex-Nachprüfung.
+
+- **Vorladen:** Der Lese-Thread kennt die Regionenkarte des laufenden Wiedergabedurchgangs jetzt über einen eigenen, sicher lesbaren Platz für die vorige Karte statt über den Eintrag der Wiedergabe. Ist die Karte der Wiedergabe gerade unbekannt oder älter als die vorige, ersetzt er in diesem Durchgang keinen Block. Der Schutz des begonnenen Durchgangs hat keine Obergrenze mehr, auch bei sehr dichten Regionen. Ein Sprungziel mit kurzer Lücke vor seiner ersten Region bekommt seinen Startblock wie die anderen.
+- **Arrangement:** Setzt ein Abschnitt verspätet ein, rücken die folgenden Wechsel und das Songende um dieselbe Zeit nach — der Abschnitt spielt vollständig, das Stück endet danach genau einmal. Solange der Plan wegen fehlender Wiedergabeplätze gekürzt ist, gibt es kein Songende. Das Warten auf freie Plätze läuft, solange der Transport läuft (erst alle 5 ms, nach einer Sekunde alle 100 ms), und endet mit dem Stopp.
+
+---
+
+## [1.20.170] — 2026-12-05
+
+Vierte Nachbesserung nach der Codex-Nachprüfung.
+
+- **Arrangement:** Ein Abschnitt wird erst dann zum Abspielen freigegeben, wenn alle seine Spuren einen Wiedergabeplatz haben. Halten ein eben abgelöster Plan diese Plätze noch, spielt der laufende Abschnitt am Taktstrich weiter, und der neue setzt einen Takt später vollständig ein — nie mit fehlenden Spuren. Ein abgelöster Plan gilt erst ab seiner tatsächlichen Übergabe an die Wiedergabe als abgelöst; Pläne, die die Wiedergabe noch erreichen kann, gehen auch bei vielen schnellen Änderungen nicht mehr verloren.
+- **Vorladen:** Wird die Regionenkarte getauscht, während die Wiedergabe noch einen Block der alten Karte spielt, bleibt dieser Block bis zum Ende des Durchgangs. Mehrere Sprungziele bekommen reihum zuerst ihren Startblock; im Stillstand dürfen Sprungziele alle Plätze nutzen.
+
+---
+
+## [1.20.169] — 2026-12-05
+
+Dritte Nachbesserung nach der Codex-Nachprüfung.
+
+- **Arrangement:** Wird kurz vor einem Wechsel umpositioniert, halten abgelöste Pläne nur noch ihren nächsten Schritt und nur so lange, bis die Wiedergabe sie sicher nicht mehr erreicht; danach bekommt das neue Ziel sofort alle Spuren (neu veröffentlicht nach wenigen Millisekunden). Die Wiedergabe findet einen schon erreichten Abschnitt auch über mehrere schnelle Änderungen und wiederholte Veröffentlichungen. Mit eingefrorener erster Spur zählt die Abschnittsgrenze jetzt genau wie die Bindung. Zwei Sprünge auf denselben Taktstrich: der spätere Wunsch gilt am folgenden Taktstrich statt verloren zu gehen.
+- **Vorladen:** Jedes angekündigte Sprungziel bekommt zuerst seinen ersten Block, erst dann wird weiter vorgeladen. Die Schutzprüfung vor dem Ersetzen eines Blocks verwendet die aktuelle Regionenkarte.
+
+---
+
+## [1.20.168] — 2026-12-05
+
+Zweite Nachbesserung nach der Codex-Nachprüfung.
+
+- **Aufnahme auf die Platte:** Jede Aufnahme hat eine eigene Sitzungsnummer; ein später Eingangsaufruf aus der vorigen Aufnahme schreibt nie in die nächste. Nach dem Beenden ist sofort eine neue Aufnahme möglich, egal wer zuerst wartet. Schreibfehler melden genau das geschriebene Anfangsstück.
+- **Vorladen:** Unmittelbar vor dem Einbau eines Blocks prüft der Lese-Thread die aktuelle Spielstelle und die Sprungziele neu; ein Block, auf den währenddessen gesprungen wird, bleibt. Doppelte Bedarfe zählen nicht mehr gegen die Plätze. Viele kurze Regionen klingen unabhängig von der Puffergröße gleich (keine feste Obergrenze mehr). Regionen mit unmöglichen Lagen oder Längen werden beim Laden verworfen.
+- **Arrangement:** Ein Abschnitt belegt höchstens so viele Spuren wie ein Pattern; zwei Abschnitte passen damit immer gemeinsam in die Wiedergabe. Ändert sich die Quelle einer Zeile, während der Wechsel schon ansteht, behält die laufende Wiedergabe die Spuren, mit denen sie geplant war. Ein schon geplanter späterer Sprung geht beim Nachziehen eines früheren nicht mehr verloren. Song ein während der Wiedergabe startet immer am nächsten Taktstrich mit Abschnitt 1; Song aus beendet die Lage im Stück sofort.
+
+---
+
+## [1.20.167] — 2026-12-05
+
+Nachbesserung nach der Codex-Prüfung von 1.20.165/1.20.166, dazu Vorarbeit für die Audiospur.
+
+- **Aufnahme auf die Platte:** Beim Beenden geht kein schon angenommener Block mehr verloren; danach schreibt kein später Eingangsaufruf mehr in die Datei. Läuft der Zwischenspeicher über, endet die Aufnahme dort sauber (die Datei bleibt lückenlos, die Lage im Stück stimmt) statt still Stücke auszulassen. Schreibfehler (Platte voll) werden gemeldet, die Datei ist beim Abschluss geschlossen. Doppeltes Beenden und Beginnen während einer Aufnahme sind abgesichert.
+- **Vorladen:** Es gibt immer nur einen Lese-Thread, auch bei schnellem Stopp und Neustart. Der Block, der gerade spielt, wird nie verdrängt. Sprungziele (Cycle, Positionieren) haben reservierte Plätze. Überlappende Regionen: die zuletzt gelegte deckt ab (wie in Logic); die Arbeit je Audioblock ist begrenzt. Dateiende gilt als Stille, eine fehlende Datei wird nur in Abständen neu versucht.
+- **Arrangement:** Zwei Sprünge vor demselben Taktstrich spielen bis dahin den richtigen Abschnitt. Einschalten des Songs mit abweichenden Zeilen im ersten Abschnitt wirkt erst am Taktstrich. Die Vorausplanung zählt die Spuren, die ein Abschnitt wirklich belegt (abweichende Zeilen, Freeze), statt nur seiner Patterns — keine stummen Spuren mehr bei großen Abschnitten. Lauflichter und Notenanzeige folgen den Spuren des Abschnitts. Ein Clip endet am Taktartwechsel; Striche, Einstieg und Wiedergabe rechnen in der Taktart des Abschnitts. Ein geänderter Einstieg auf demselben Puls gilt als neuer Plan.
+- **Vorarbeit Audiospur:** Die Taktanker tragen jetzt die Lage im Stück (auch über Cycle-Sprünge). Kanalquelle „lineare Audiospur“ und Regionen im Projektformat (eigener Schlüssel `linearChannels`, ältere Versionen ignorieren ihn); noch ohne Bedienung.
+
+---
+
+## [1.20.166] — 2026-12-05
+
+- **Grundbaustein der linearen Audiospur (Etappe 3a).** Lange Aufnahmen passen nicht in den Speicher wie die Loops. Neu ist ein Lese-Thread, der Blöcke der Audiodateien von der Platte vorlädt: ab der Stelle, die gerade spielt (2 Sekunden voraus), und ab jeder Stelle, an die ein geplanter Sprung führt (Cycle, Positionieren). Die Wiedergabe liest nur aus diesem Vorrat; fehlt ein Block, bleibt es still statt zu stocken, und der Fehlgriff wird gezählt. Umgekehrt schreibt die Aufnahme über einen Ring auf die Platte (CAF, 32 Bit). Noch ohne Bedienung; die Spur selbst folgt in 1.20.167.
+- Tests für frame-genaue Wiedergabe, leeren Vorrat, Sprünge, Verdrängung, gleichzeitiges Umbauen und Lesen, Last mit vier Spuren in fünffacher Echtzeit und verlustfreie Aufnahme.
+
+---
+
+## [1.20.165] — 2026-12-05
+
+- **Arrangement: Clips je Spur bearbeiten (Etappe 2b).** Klick in eine Spurzeile öffnet für diesen Abschnitt die Wahl, was die Spur dort spielt: ein anderes Pattern (A–P, soweit es diese Spur hat), „Leer“ (die Spur schweigt) oder „Wie Abschnitt“. So läuft zum Beispiel der Bass aus Pattern B über den ganzen Song, während die Drums von Abschnitt zu Abschnitt wechseln. Ein Clip dauert, solange die Spur in aufeinanderfolgenden Abschnitten dasselbe Pattern spielt; er läuft über Abschnittswechsel ohne Neubeginn durch. Abweichende Clips haben einen gestrichelten Rand. Doppelklick öffnet das klingende Pattern.
+- **Phase je Clip** (Entscheidung 1: wählbar). „Ab Clip“: der Zyklus beginnt am Clipanfang. „Durchlaufend“: er rechnet ab Takt 1 des Stücks, als liefe die Spur immer — Phasing bleibt über Lücken und Abschnitte erhalten. „Fortsetzen“: er läuft über direkt folgende Clips der Spur weiter, auch wenn das Pattern wechselt. Die Projektvorgabe steht oben links („PHASE“, ab Werk „Ab Clip“), jeder Clip kann abweichen. Die Striche im Clip zeigen die Durchläufe ab der jeweiligen Phase.
+- Neue optionale Schlüssel im Song: `rows` je Szene (Zeile, Pattern oder −1 für leer, Phase) und `phase` (Vorgabe). Ältere Versionen ignorieren sie und spielen die Szenen wie bisher. Eingefrorene Kanäle spielen im Abschnitt den Take seines Patterns.
+- Korrektur aus 1.20.164: Bei einem Cycle-Sprung auf dasselbe Pattern blieben die Slots weiterer geplanter Patterns nicht reserviert.
+
+---
+
+## [1.20.164] — 2026-12-05
+
+- **Arrangement: Abspielen ab jedem Takt, Positionieren und Cycle (Etappe 2a).** Klick ins Lineal setzt den Startpunkt (gelbes Dreieck); Play spielt den Song ab diesem Takt. Während der Wiedergabe springt ein Klick am nächsten Taktstrich dorthin. Ziehen im Lineal legt einen Cycle-Bereich fest (gelbes Band), die Taste mit den zwei Pfeilen schaltet ihn ein und aus: die Wiedergabe wiederholt den Bereich wie in Logic. Startet man hinter dem Cycle, spielt der Song normal weiter.
+- **Spuren steigen an ihrer Lage ein.** Beginnt die Wiedergabe mitten in einer Szene (Startpunkt, Sprung, Cycle-Anfang), spielt jede Spur so, als liefe sie seit dem Szenenanfang: eine 5er-Spur, die in Takt 2 einsetzt, trifft dieselben Stellen wie beim Durchspielen. Das gilt für Step-, CC- und MIDI-Spuren und eingefrorene Kanäle. Audio-Loops folgen wie bisher den Takten.
+- Ein Sprung auf dasselbe Pattern (Cycle innerhalb einer Szene) ist ein echter Wechsel: alle Spuren beginnen an der Lage neu.
+- Neuer optionaler Schlüssel `cycle` im Song (`startBar`, `endBar`, `enabled`); ältere Versionen ignorieren ihn. Der Startpunkt wird nicht gespeichert.
+
+---
+
+## [1.20.163] — 2026-12-05
+
+- **Arrangement: das Stück auf einem Zeitstrahl (Etappe 1 der FoF-DAW)** (Stephan: „FoF soll mittelfristig eine eigene DAW werden“; Konzept `Docs/KONZEPT_LOOP_UND_LINEAR_2026-12-04.md`). Neue Taste in der Transportleiste schaltet zwischen Pattern-Ansicht und Arrangement um. Das Arrangement zeigt oben ein Taktlineal, darunter die Abschnitte (die Szenen des Songs) und je Spur eine Zeile mit Clips: Jede Spur des Abschnitts-Patterns ist ein zyklischer Clip, Striche zeigen, wo ihr Zyklus neu beginnt (eine 5er-Spur zeigt ihre eigenen Durchläufe gegen den Takt). Folgen gleiche Patterns direkt aufeinander, läuft der Clip durch, wie beim Abspielen. Abschnitte bearbeiten wie in der Song-Spur: + hängt einen an, Klick wählt Pattern und Länge, Rechtsklick dupliziert, verschiebt und löscht (mit Undo). ON spielt das Arrangement, ein gelber Abspielpunkt läuft mit. Lupen vergrößern und verkleinern. Doppelklick auf einen Clip öffnet sein Pattern in der Pattern-Ansicht.
+- **Neue Projekte starten im Arrangement** (Entscheidung 3). Die Ansicht wird im Projekt gespeichert, neuer optionaler Schlüssel `view` (`arrangement`/`pattern`). Dateien ohne Schlüssel öffnen in der Pattern-Ansicht; ältere FoF-Versionen ignorieren ihn.
+- Abspielen und Song-Planer bleiben unverändert; der Zeitstrahl wird aus Song und Patterns abgeleitet und nicht gespeichert.
+
+---
+
+## [1.20.162] — 2026-11-30
+
+- **Kein Tremolo mehr auf Audio-Spuren mit Send** (Stephan: „wenn ich Busse mit einer Audio-Spur verwende, gibt's einen Tremolo-Effekt, Post und Pre-Fader“). Ein Bus, der bei laufender Wiedergabe angelegt wurde, hing mit 44,1 kHz statt mit der Frequenz des Audiogeräts an der Summe: macOS übernimmt beim Anschluss an mehrere Ziele (Summe und Sends) das angegebene Format nicht. Die Summe rechnete den Bus um und fragte dabei die Quellen davor rund 35 % öfter ab, als das Gerät spielt. Der Loop-Spieler rückte bei jeder Abfrage weiter, sprang also ständig ein Stück vor — das klang wie Tremolo. Instrumente rechneten ebenso 35 % zu viel (mehr Last, gleiches Hörbild). Jetzt bekommt ein neu angeschlossener Kanal zuerst einen einfachen Anschluss im richtigen Format, danach die Sends. Die Pegelanzeige eines Kanals setzt erst nach dem Anschluss an.
+- **Kopierter Kanal sendet sofort mit:** Die Kopie eines Kanals ohne Instrument (etwa einer Audio-Spur) schloss ihre Sends erst nach einem Neuaufbau an, weil sie angeschlossen wurde, bevor sie in der Kanalliste stand.
+- Prüfung der Epic-Hall-Meldung: Entfernen eines Halls aus dem Effektplatz schaltet ihn in FoF sofort stumm, live, im Hilfsprozess und eingefroren (neue Tests).
+
+---
+
+## [1.20.161] — 2026-11-30
+
+- **KI-Assistent baut Cardinal-Patches** (Stephan: „KI-Assistent auch für Cardinal — wer soll da durchblicken?“). Im Wunsch etwa „ein warmer Sägezahn-Bass in Cardinal mit Filterhüllkurve“: die KI beschreibt den Patch mit Modulen, Reglern und Kabeln, FoF baut daraus den Cardinal-Patch und lädt ihn in den Kanal. Dazu schreibt die KI eine kurze Erklärung, was der Patch tut und welche Regler wichtig sind; sie steht in der Vorschau im Chat. Verfügbar sind die gängigen Module: Oszillator (VCO), Filter (VCF), Hüllkurve (ADSR), Verstärker (VCA-1, VCA), LFO, Delay, Mixer, VCMixer, Rauschen, Oktave und der Hall Plateau, dazu fest die Noten von FoF und der Ausgang. Mehrstimmig bis 16 Stimmen. Filter in Hz, Hüllkurven und Delay in Sekunden, Tonhöhe in Halbtönen. FoF prüft jedes Kabel und jeden Regler gegen eine Tabelle aus dem Quellcode der Module, die Cardinal mitbringt; falsche Namen gehen mit der Liste der richtigen an die KI zurück. Nur mit installiertem „Cardinal Synth“. Rezeptschlüssel `cardinal` im Instrumenteneintrag (`voices`, `modules`, `cables`, `about`). Anleitung der KI Version 14.
+
+---
+
+## [1.20.160] — 2026-11-30
+
+- **KI-Assistent legt Busse und Sends an** (Stephan: „KI und Sends bitte umsetzen“). Im Wunsch reicht etwa „Pad und Lead mit etwas Hall“: die KI legt einen Bus mit einem installierten Hall an (oder nimmt einen vorhandenen) und schickt die Kanäle mit einem Pegel in dB darauf, wahlweise Pre-Fader. Die KI sieht die Busse des Projekts samt Effekten und die Sends jedes Kanals. Die Vorschau im Chat zeigt Busse und Sends, bevor du übernimmst. Gilt für neue Projekte, ein Pattern und das Erweitern eines Patterns; im neuen Projekt bleiben vorhandene Busse wie bisher. Rezeptschlüssel `busses` (Name, Effekte; ein neuer Bus braucht seine Effekte) und `sends` (`from`, `to`, `level` −60 … 0 dB, `pre`); höchstens zwei Sends je Kanal, vorhandene eingerechnet, ein Send auf denselben Bus ersetzt den alten. Anleitung der KI Version 13.
+
+---
+
+## [1.20.159] — 2026-11-29
+
+- **Pre-Fader-Sends** (Stephan: „bau mal ein, bevor uns noch jemand Unprofessionalität vorwirft“). Im Menü jedes Sends „Post-Fader (folgt dem Fader)“ und „Pre-Fader (unabhängig vom Fader)“, wie Logic. Ein Pre-Send greift vor Fader und Panorama ab: Fader ganz zu, der Bus bekommt trotzdem das volle Signal (nur Hall, Kopfhörermix, Parallelbearbeitung). Mute und Solo wirken weiter auf ihn. Der Ring am Sendregler ist gelb statt rot. Technisch eine zusätzliche Stufe zwischen Gain und Kanalmixer, nur solange der Kanal einen Pre-Send hat. Logic-Export schreibt „(Pre Fader)“ dazu.
+- **Plug-ins ziehen auf dem iMac** (Stephan: geht nicht, weder auf einen anderen Kanal noch im selben; das Namensschild hing an der Maus, Loslassen tat nichts). Unter macOS 12 kam das Ablegen beim SwiftUI-Ablageziel unter der AppKit-Ansicht des Platzes nie an. Ziehen und Ablegen laufen jetzt beide in AppKit; während eines Ziehens nimmt jeder Effektplatz Treffer an, auch ein leerer. Verschieben, Tauschen und Kopieren mit ⌥ wie bisher.
+- **Fehler beim Löschen eines Busses behoben (aus 1.20.158):** Die Sends auf den Bus wurden nicht gelöst, weil FoF den Bus schon aus seiner Liste genommen hatte, bevor es sie suchte. Der Bus wurde abgebaut, während Kanäle noch auf ihn zeigten; danach warf jede Abfrage der Verbindungen dieser Kanäle (macOS fing das still ab, der Vorgang brach mittendrin ab — etwa ein späterer Send am selben Kanal). Jetzt bekommt das Lösen den Bus direkt mit. Alle Abfragen der Verbindungen laufen zusätzlich über eine Fehlergrenze und werden gezählt.
+- Presetformat: optionaler Schlüssel `pre` je Send (`{"bus":"<uuid>","level":0.5,"pre":true}`, nur geschrieben, wenn wahr). Ältere Versionen lesen ihn als Post-Send.
+
+---
+
+## [1.20.158] — 2026-11-29
+
+- **Bus-Kanäle mit Sends** (Send/Return wie in Logic; Stephan: „Busspuren wären gut, dann müsste man nicht überall einen Hall reinladen“). Neuer Knopf „BUS“ links im Mixer legt einen Bus-Kanal an; er hat vier Effektplätze, EQ, Panorama, Fader, Mute/Solo wie jeder Kanal, sein Eingang ist die Summe der Sends („2 Sends“, das Menü nennt die Quellen). Jeder andere Kanal hat zwei Send-Plätze unter den Effekten: Regler für den Pegel (ziehen, ⌥ fein, Doppelklick 0 dB, bis 0 dB) und Bus-Wahl („Kein Send“, alle Busse, „Neuer Bus“). Sends liegen nach Fader und Panorama (Logic „Post“); Stummschalten nimmt sie mit. Solo wie Logic: Solo auf einem Kanal lässt seine Busse klingen, Solo auf einem Bus seine Quellen. Keine Spur spielt auf einen Bus. Pegeländerungen bauen nichts um; neue Ziele werden verdrahtet (bei Plug-ins im Hilfsprozess mit kurzer Pause wie beim Aux). Löschen eines Busses entfernt die Sends darauf. Duplizieren übernimmt die Sends. KI-Projekte behalten die Busse. Logic-Export nennt Busse und Sends in der Übersicht.
+- **Farben der Kanalzüge:** Bus tiefrot eloxiert, Aux orange (auch ihr Eingangsplatz), Master golden, eingefroren weiter hellblau. Der Auswahlrahmen ist auf eingefärbten Zügen weiß.
+- **Absturzschutz:** AVAudioEngine stürzte ab, wenn ein Knoten mit mehreren Zielen ganz getrennt und danach ein früheres Ziel abgelöst wurde (gemessen). FoF nimmt Mehrfachziele vor dem Trennen auf eines zurück und löst die Sends eines Busses, bevor er abgelöst wird.
+- Presetformat: Quelle `{"bus":{}}` und optionaler Schlüssel `sends` je Kanal (`[{"bus":"<uuid>","level":0.5}]`, nur geschrieben, wenn belegt). Ältere Projekte laden unverändert; Projekte mit Bussen laden in älteren Versionen nicht (unbekannte Quelle).
+
+---
+
+## [1.20.157] — 2026-11-28
+
+- **FoF-Ordner** (Stephan: „Standard-Ordner für FoF-Dateien, gerade ein riesiges Durcheinander“). Ein Ordner für alles, was FoF schreibt, voreingestellt `Dokumente/FIRSTofFIFTH`, in den Einstellungen unter „FoF-Ordner“ änderbar (Ändern…, Im Finder zeigen, Standard). Speichern und Öffnen beginnen im Unterordner „Projekte“ (liegt das offene Projekt schon im FoF-Ordner, in dessen Ordner), Loop-Import und WAV-Export in „Loops“, der Logic-Export in „Logic-Export“. Unterordner entstehen erst bei Bedarf; ein Unterordner in der anderen Sprache (Projects, Logic Export) gilt weiter. Vorhandene Dateien werden nicht verschoben. Einstellung `fofFolderPath` (nur gespeichert, wenn vom Standard abweichend).
+
+---
+
+## [1.20.156] — 2026-11-28
+
+- **Einfrieren „nur Instrument“** (wie Logic „Source Only“). Stephan: Xenia mit UADx Galaxy Tape Echo und Pure Plate klang eingefroren stark übersteuert; ohne die Effekte sauber. Neuer Menüpunkt „Einfrieren (nur Instrument)“ am Instrumentenfeld (bei Kanälen mit eingeschalteten Effekten): offline gerechnet wird nur das Instrument, die Effekte bleiben live hinter der Freeze-Quelle — sie klingen wie vorher, ihre Editoren und Regler lassen sich öffnen, ohne aufzutauen, CC-Spuren auf Effekte spielen weiter. Die Effektlatenz gleicht FoF aus (der Take startet um sie früher). Kanäle mit UADx-Effekten frieren über „Einfrieren“ automatisch so ein. Optionaler Schlüssel `freezeSource` je Kanal (nur bei eingefrorenem Kanal geschrieben); ältere Projekte laden unverändert.
+
+---
+
+## [1.20.155] — 2026-11-28
+
+- **Absturz beim Laden eines Projekts behoben** (iMac, macOS 12). Seit dem Laden der Reihe nach (1.20.151) spielten die Instrumente schon, während ihre Effekte nachluden; das Einhängen eines Effekts trennte dabei kurz eine rechnende Kette, und macOS stürzte ab (`AUAudioUnit_XPC internalDeallocateRenderResources`, wie beim „+“ in 1.20.149). Jetzt hängt ein Kanal beim Laden und Duplizieren erst an der Summe, wenn sein Instrument und alle seine Effekte geladen (oder als fehlend erkannt) sind — vorher läuft durch seine Kette kein Ton. Geladen wird wieder Kanal für Kanal (Instrument, dann seine Effekte), so wird jeder Kanal möglichst früh vollständig.
+- **Pin statt Schloss** an der Song-Spur; „verriegeln“ heißt jetzt „anpinnen“.
+
+---
+
+## [1.20.154] — 2026-11-28
+
+- **Lauflichter auf eingefrorenen Kanälen:** Spuren eines eingefrorenen Kanals behielten keinen Runtime-Platz (R29-08) und liefen deshalb nicht mehr mit — ihre Lauflichter blieben stehen. Jetzt laufen sie stumm mit, solange das Pattern samt Freeze-Spuren in die Grenze von 128 Spuren passt (sonst wie bisher ohne Platz).
+- **Einfrieren der Reihe nach:** Mehrere Kanäle frieren nacheinander ein statt gleichzeitig (Ankunftsreihenfolge); wartende Kanäle beginnen erst, wenn der vorige fertig ist. Auftauen eines wartenden Kanals bricht ihn ohne Laden ab.
+- **Song während der Wiedergabe einschalten:** Bisher übernahm FoF den Song-Modus nur beim Start, das laufende Pattern spielte weiter in Schleife. Jetzt steigt der Song am nächsten Taktstrich (mindestens 100 ms Abstand, sonst am übernächsten) mit Szene 1 ein und läuft dann wie gewohnt weiter.
+- Ladeprotokoll: Zeitgrenzen-Meldungen nur noch, wenn ein Ladeauftrag wirklich nicht antwortet.
+- Angepinnte Song-Spur behält ihre Höhe (vorher nahm sie den ganzen freien Platz).
+- **Einfrieren der TUS-Synths in Echtzeit-Tempo:** Osirus, OsTIrus, Xenia, Vavra und JE8086 (Hersteller „TusP“) betreiben den nachgebildeten Chip auf eigenem Strang; schneller als Echtzeit (und unter Last) klang der eingefrorene Kanal verzerrt (Xenia mit UADx-Effekten). Ist ein solches Plug-in in der Kette, rechnet FoF nie schneller als die Wanduhr; das Einfrieren dauert dann so lange wie die Schleife.
+
+---
+
+## [1.20.153] — 2026-11-28
+
+- **Eingefrorene Kanalzüge hellblau eloxiert:** Der ganze Kanalzug bekommt eine hellblaue Eloxalschicht über dem gebürsteten Aluminium (Bürstung sichtbar, Schrift dunkel). Beim Einfrieren steigt das Blau von unten nach oben als Fortschrittsbalken; der Prozent-Text im Instrumentplatz entfällt (VoiceOver nennt Zustand und Fortschritt weiter). Grundlage `AnodizedLayer` mit den Farben für die kommenden Bus- (rot) und Master-Kanalzüge (gold).
+
+---
+
+## [1.20.152] — 2026-11-28
+
+- **Einfrieren verliert die ersten Töne nicht mehr.** Zum Einfrieren legt FoF eine eigene Instanz des Plug-ins an und rendert schneller als Echtzeit. Viele Plug-ins laden nach dem Setzen ihres Klangs in Echtzeit nach (Decent Sampler die Samples, die TUS-Synths ihre Firmware); das kurze Einschwingen (0,25 s Audio) war im Offline-Rendern sofort vorbei, die ersten Noten trafen ein noch stummes Plug-in. Jetzt spielt FoF vor jedem Pattern die erste Note zur Probe, bis sie klingt (höchstens 10 s), lässt sie ausklingen, setzt zurück und friert dann ein.
+- **Eingefrorene Kanäle ohne Schriftzusatz:** „· eingefroren“ hinter dem Plug-in-Namen entfällt (im schmalen Platz unlesbar); das Eisblau zeigt den Zustand. Der Fortschritt beim Einfrieren bleibt als Text.
+
+---
+
+## [1.20.151] — 2026-11-28
+
+- **Projekte mit vielen Plug-ins laden ohne Hänger.** Gemessen auf dem iMac (9 Instrumente, 16 Effekte, 13 s): macOS legt Plug-ins im Hilfsprozess nacheinander an; FoF stieß alle zugleich an, und das Setzen jedes gespeicherten Klangs wartete, während der Hilfsprozess schon das nächste Plug-in anlegte, die Zeitgrenze von 1 s ab — zehnmal hintereinander, FoF war so lange eingefroren. Jetzt lädt FoF Plug-ins im Hilfsprozess der Reihe nach (anlegen, Klang setzen, einhängen, dann das nächste), Instrumente vor den Effekten. Das Setzen des Klangs dauert so Millisekunden, FoF bleibt bedienbar, Instrumente spielen früher. Antwortet ein Plug-in nicht, geht es nach 30 s mit dem nächsten weiter. Plug-ins im eigenen Prozess laden wie bisher sofort.
+
+---
+
+## [1.20.150] — 2026-11-28
+
+- **Eingefrorene Kanäle in Eisblau:** Instrument- und Effektplätze eines eingefrorenen Kanals sind hellblau statt lila/blau; der Kanal ist auf einen Blick als eingefroren erkennbar. Während des Einfrierens bleiben die Farben, der Text zeigt den Fortschritt.
+- **Song-Spur verriegeln:** Schloss im Kopf der Song-Spur. Verriegelt steht sie fest unter der Transportleiste, die Spuren scrollen darunter. Einstellung je Rechner (`songLanePinned`), nicht im Projekt.
+- **Schmalere Steps:** Die Step-Breite reicht jetzt von 16 bis 120 Punkt (bisher ab 30). Eine Spur mit 64 Steps passt damit auch auf dem iMac ganz ins Fenster. Der Schieber startet weiter in der Mitte (jetzt 68 statt 75).
+
+---
+
+## [1.20.149] — 2026-11-28
+
+- **Absturz beim „+“ am Kanalzug behoben** (iMac, macOS 12). „+“ legt bei Instrumenten mit mehreren Ausgängen einen Aux-Kanal an; der erste Aux baut den Hauptzweig um. Dabei trennte FoF bei laufender Audio-Engine ein Plug-in im Hilfsprozess kurz vom Ausgang; rechnete der stark ausgelastete Hilfsprozess gerade, stürzte FoF in macOS ab (`AUAudioUnit_XPC internalDeallocateRenderResources`). Jetzt hält FoF für einen solchen Umbau den Renderweg kurz an (ohne Ressourcen freizugeben) und startet ihn danach wieder. Gilt für jeden Umbau eines Kanals, der ein rechnendes Plug-in im Hilfsprozess trennen würde (Aux anlegen, entfernen, anderen Ausgang wählen); hörbar höchstens als kurzer Aussetzer. Effekte einfügen und Instrumente laden bleiben ohne Aussetzer.
+- **Ladezeiten im Systemprotokoll:** Je Plug-in Anlegen im Hilfsprozess, Wartezeit bis zum Hauptthread, Zustand, Einhängen und Parameter (Kategorie `load`). Grundlage für die Messung der langen Ladezeiten auf dem iMac.
+
 ---
 
 ## [1.20.148] — 2026-11-28

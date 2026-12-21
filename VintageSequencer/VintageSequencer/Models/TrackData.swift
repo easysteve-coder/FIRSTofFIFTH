@@ -255,6 +255,11 @@ final class TrackData: Identifiable {
     /// Humanize (v1.20.114, Human Feel): zufällige Abweichung je Anschlag — Zeit in Sekunden
     /// (0 … 30 ms, beide Richtungen) und Anschlag (0 … 40). Optionaler Schlüssel `humanize`.
     var humanize = Humanize()
+    /// Würfelart (v1.20.199): 0 = lebendig (jedes Abspielen neu), sonst fest mit diesem Startwert — Zufallsrichtung,
+    /// Wahrscheinlichkeit und Humanize ergeben an derselben Stelle dasselbe. Optionaler Schlüssel `dice`.
+    var diceSeed: UInt64 = 0
+    /// Startwerte bleiben unter 2^52 (in JSON-Zahlen exakt).
+    static func newDiceSeed() -> UInt64 { UInt64.random(in: 1...(1 << 52)) }
     var scaleRoot:     Int           = 0    // 0=C … 11=B
     var scaleIndex:    Int           = 0    // 0=Chromatic (off)
     /// Persistenter Index in `VintageTheme.trackColors` (v1.9.1, Slice A).
@@ -308,7 +313,8 @@ final class TrackData: Identifiable {
         laneCopy.ccLabel   = lane.ccLabel
         laneCopy.ccIsMuted = lane.ccIsMuted
         laneCopy.ccParameter = lane.ccParameter
-        laneCopy.regions = MIDIRegion.clamped(lane.regions)   // MIDI-Spur (v1.20.93), Grenzen R28b-05
+        laneCopy.isLinear = lane.isLinear
+        laneCopy.regions = MIDIRegion.clamped(lane.regions, maxTicks: lane.maxRegionTicks)   // MIDI-Spur (v1.20.93), Grenzen R28b-05
 
         let copy = TrackData(
             name:        name,
@@ -324,6 +330,7 @@ final class TrackData: Identifiable {
         copy.isExpanded   = isExpanded
         copy.timingOffset = timingOffset
         copy.humanize     = humanize
+        copy.diceSeed     = diceSeed
         copy.scaleRoot    = scaleRoot
         copy.scaleIndex   = scaleIndex
         copy.colorIndex   = colorIndex
@@ -358,6 +365,7 @@ extension TrackData: Codable {
         case isCollapsed = "collapsed"
         case row
         case humanize
+        case dice
     }
 
     func encode(to encoder: Encoder) throws {
@@ -379,6 +387,7 @@ extension TrackData: Codable {
         if isCollapsed { try c.encode(true, forKey: .isCollapsed) }   // optional, nur wenn gesetzt
         try c.encode(row,          forKey: .row)                        // optional beim Lesen (v1.18.6)
         if !humanize.isOff { try c.encode(humanize, forKey: .humanize) }
+        if diceSeed != 0 { try c.encode(diceSeed, forKey: .dice) }
     }
 
     convenience init(from decoder: Decoder) throws {
@@ -412,6 +421,9 @@ extension TrackData: Codable {
         self.isCollapsed  = (try? c.decodeIfPresent(Bool.self, forKey: .isCollapsed)) ?? false
         if let r = try c.decodeIfPresent(UUID.self, forKey: .row) { self.row = r; self.rowFromFile = true }
         self.humanize     = ((try? c.decodeIfPresent(Humanize.self, forKey: .humanize)) ?? nil)?.clamped ?? Humanize()
+        // Ungültig oder zu groß: lebendig (Vorwärts-Bereinigung).
+        let dice = ((try? c.decodeIfPresent(UInt64.self, forKey: .dice)) ?? nil) ?? 0
+        self.diceSeed     = dice <= (1 << 52) ? dice : 0
     }
 }
 

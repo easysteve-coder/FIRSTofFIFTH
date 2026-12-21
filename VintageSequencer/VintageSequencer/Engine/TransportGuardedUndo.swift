@@ -46,6 +46,8 @@ final class DocumentUndoManager: UndoManager {
         observers.append(nc.addObserver(forName: .NSUndoManagerDidOpenUndoGroup, object: self, queue: nil) { [weak self] _ in
             guard let self, self.groupingLevel <= 1 else { return }
             self.groupNeedsQuiet = false
+            self.groupHasActions = false
+            self.sealed = false
         })
         // Menütitel nie synchron aus einer Mitteilung (R21-02: `canRedo` postet selbst einen
         // Checkpoint): zusammengefasst im nächsten Main-Durchlauf.
@@ -77,6 +79,8 @@ final class DocumentUndoManager: UndoManager {
     override func removeAllActions() {
         super.removeAllActions()
         groupNeedsQuiet = false
+        groupHasActions = false
+        sealed = false
         scheduleMenuRefresh()
     }
 
@@ -85,6 +89,36 @@ final class DocumentUndoManager: UndoManager {
     /// Die offene Gruppe braucht den Transportvertrag (aus `registerReversibleUndo`).
     /// Gilt bis zum Schließen der obersten Gruppe (Mitteilung, auch bei Gruppen nach Ereignis).
     func noteNeedsQuiet() { groupNeedsQuiet = true }
+
+    /// Die offene Ereignisgruppe hat schon einen benannten Schritt (jede Registrierung über `registerReversibleUndo`
+    /// setzt einen Namen).
+    private var groupHasActions = false
+    /// Schließt eine schon belegte Ereignisgruppe, damit der nächste Schritt eine eigene bekommt (Performance-Übernahme
+    /// im Stoppabschluss nach einem MIDI-Take, R36-05). Leere Gruppen blieben als leerer Undo-Schritt stehen: daher nur
+    /// bei belegter Gruppe.
+    func closeUsedEventGroup() {
+        guard groupingLevel == 1, groupHasActions else { return }
+        super.endUndoGrouping(); super.beginUndoGrouping()
+    }
+
+    /// Die offene Gruppe ist abgeschlossen (Performance-Übernahme, R37-04): der nächste Schritt im selben Ereignis
+    /// bekommt eine eigene Gruppe. Erst dann wird geteilt — ein sofortiges Neuöffnen hinterließe eine leere Gruppe,
+    /// die als wirkungsloser Undo-Schritt stehen bliebe (gemessen).
+    private var sealed = false
+    func sealGroup() { sealed = groupingLevel == 1 }
+    /// Vor jeder Registrierung (`registerReversibleUndo`) und vor jeder Untergruppe (`beginUndoGrouping`, R38-02):
+    /// teilt nur auf Ebene 1; sonst bleibt die Versiegelung bestehen.
+    func openIfSealed() {
+        guard sealed, groupingLevel == 1 else { return }
+        sealed = false
+        super.endUndoGrouping(); super.beginUndoGrouping()
+    }
+    override func beginUndoGrouping() {
+        openIfSealed()
+        super.beginUndoGrouping()
+    }
+    /// Eintrag in der offenen Gruppe (aus `registerReversibleUndo`; ein Name allein ist keiner, R38).
+    func noteRegistered() { groupHasActions = true }
 
     override func setActionName(_ actionName: String) {
         super.setActionName(groupNeedsQuiet ? TransportUndoTag.mark(actionName) : TransportUndoTag.plain(actionName))

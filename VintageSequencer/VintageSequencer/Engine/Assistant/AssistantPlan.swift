@@ -164,9 +164,18 @@ struct AssistantPlan: Equatable, Sendable {
         - "questions": ask only when something important is really unclear (at most 3 short questions); otherwise [].
         - Every track keeps its name in all patterns where it plays; different instruments get different names.
         - "chords" per pattern as chord symbols per bar, or "" for patterns without harmony.
+        - Plan song sections like a band (intro, verse, chorus, bridge, outro) with rising and falling energy; say in
+          "idea" how the drums change per section (e.g. "side stick and closed hat", "ride, more kick, fill into the
+          chorus"). A pattern can hold a 4- or 8-bar phrase with its own fill in the last bar, so fills need no extra
+          patterns.
+        - For band-like styles the drums can come from real drummers in the groove library (track role "groove",
+          instrument the drum channel): name the library style and whether verse and chorus use different variants.
+        \(GrooveLibrary.guideText)
         - Keep it short: no notes or steps yet.
 
         \(PadChords.guideText)
+        \(AssistantHarmony.text)
+        \(ChordChain.guideText)
         """
     }
 
@@ -186,13 +195,13 @@ struct AssistantPlan: Equatable, Sendable {
         if index == 0 {
             return """
             Step 1 of \(n). Write a new-project recipe with "name", "tempo", "swing" (and "timeSignature" in the pattern),
-            ALL "instruments" the plan needs for every pattern, and ONLY pattern 1 ("\(p.name)") in "patterns".
+            ALL "instruments" (and any "busses" and "sends") the plan needs for every pattern, and ONLY pattern 1 ("\(p.name)") in "patterns".
             Leave out "song" — FIRSTofFIFTH adds it from the plan at the end.
             """
         }
         return """
         Step \(index + 1) of \(n). Patterns 1–\(index) are written already. Write a recipe with "version" and ONLY pattern
-        \(index + 1) ("\(p.name)") in "patterns". Leave out "name", "tempo", "swing", "song" and "instruments": the channels
+        \(index + 1) ("\(p.name)") in "patterns". Leave out "name", "tempo", "swing", "song", "instruments", "busses" and "sends": the channels
         exist already (\(channels.isEmpty ? "none, use \"midi\"" : channels.map { "\"\($0)\"" }.joined(separator: ", "))). Use the
         track names of the plan; a track that plays in several patterns has the same name, type and output everywhere.
         """

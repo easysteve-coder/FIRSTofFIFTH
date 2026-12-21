@@ -1,6 +1,6 @@
 # FIRSTofFIFTH — Lizenz und Drittkomponenten / License and third-party notices
 
-Stand: v1.20.148 (28.11.2026). Diese Datei liegt im Quellcode und im App-Bundle
+Stand: v1.20.330 (12.12.2026). Diese Datei liegt im Quellcode und im App-Bundle
 (`FIRSTofFIFTH.app/Contents/Resources/`). Sie dokumentiert die Lizenzlage nach bestem Wissen; sie
 ist keine Rechtsberatung und keine rechtliche Freigabe.
 
@@ -50,6 +50,38 @@ bundle). Source code: https://github.com/easysteve-coder/FIRSTofFIFTH
 - Copyright (c) 2025 Signalsmith Audio
 - License: MIT. Full text: `ThirdParty/signalsmith-linear/LICENSE-signalsmith-linear.txt`
   (Quellcode) bzw. `LICENSE-signalsmith-linear.txt` (App-Bundle).
+
+### Groove MIDI Dataset
+
+- Version 1.0.0 — echte Schlagzeug-Grooves und Fills für den KI-Assistenten (seit v1.20.327).
+- https://magenta.tensorflow.org/datasets/groove
+- Copyright Google LLC.
+- License: Creative Commons Attribution 4.0 International (CC BY 4.0),
+  http://creativecommons.org/licenses/by/4.0/. Hinweis und Angabe der Änderungen:
+  `ThirdParty/groove-midi-dataset/LICENSE-groove-midi-dataset.txt` (Quellcode) bzw.
+  `LICENSE-groove-midi-dataset.txt` (App-Bundle).
+- Einbindung: umgewandelt in `Grooves.json` (Raster, Nudge, General-MIDI-Noten, Auswahl von Takten); das
+  Werkzeug liegt in `Tools/grooves/`. Quelle: Gillick, Roberts, Engel, Eck, Bamman, „Learning to Groove with
+  Inverse Sequence Transformations“, ICML 2019.
+
+### McGill Billboard Project (Statistik)
+
+- Akkord-Annotationen von 739 US-Chart-Hits 1958–1991, als Zählungen in Stufen (seit v1.20.329):
+  `ThirdParty/billboard-statistics/ChartHarmony.json` und `ChartHarmony.txt`. Keine Songs, nur Häufigkeiten.
+- https://ddmal.music.mcgill.ca — veröffentlicht unter CC0 1.0 (gemeinfrei). Auf Wunsch der Autoren zitiert:
+  John Ashley Burgoyne, Jonathan Wild, Ichiro Fujinaga, „An Expert Ground-Truth Set for Audio Chord Recognition and
+  Music Analysis“, ISMIR 2011. Werkzeug: `Tools/harmony/`.
+
+### ChoCo — Chord Corpus (Statistik)
+
+- Version 1.0.0, Teile iReal Pro und Real Book — Harmonie je Stil als Zählungen in Stufen (seit v1.20.330):
+  `ThirdParty/choco-statistics/StyleHarmony.json` und `StyleHarmony.txt`. Keine Stücke, nur Häufigkeiten.
+- https://github.com/smashub/choco — License: Creative Commons Attribution 4.0 International (CC BY 4.0),
+  http://creativecommons.org/licenses/by/4.0/. Die Teile unter CC BY-NC-SA 4.0 (Chordify, Mozart Piano Sonatas,
+  JAAH) werden nicht verwendet.
+- Änderungen: aus den Charts wurden nur Häufigkeiten von Stufen, Übergängen und Folgen je Stil und Tonart gezählt
+  (Werkzeug `Tools/harmony/choco_stats.py`). Quelle: Jacopo de Berardinis et al., „ChoCo: a Chord Corpus and a Data
+  Transformation Workflow for Musical Harmony Knowledge Graphs“, Scientific Data 10, 641 (2023).
 
 ### Systembibliotheken
 

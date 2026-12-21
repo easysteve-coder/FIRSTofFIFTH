@@ -48,9 +48,6 @@ enum AudioDevices {
         return ioBufferChoices.contains(v) ? v : 0
     }
 
-    /// Ursprungswert eines Geräts (für „Gerät“), nil = FoF hat nichts verändert.
-    static func originalIOBuffer(_ id: AudioDeviceID) -> Int? { original(id) }
-
     /// Ursprüngliche Puffergröße je Gerät (nach stabiler Geräte-UID, über Neustarts von FoF
     /// hinweg), bevor FoF sie änderte — „Gerät“ stellt sie wieder her (v1.20.46, Codex R6-05).
     private static func originalKey(_ id: AudioDeviceID) -> String? { uid(id).map { "audioIOBufferOriginal." + $0 } }
@@ -95,6 +92,30 @@ enum AudioDevices {
         return rate
     }
 
+    /// Übliche Abtastraten, die das Gerät anbietet (v1.20.482, Einstellungen wie in Logic).
+    static func availableRates(_ id: AudioDeviceID) -> [Double] {
+        var ra = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyAvailableNominalSampleRates,
+                                            mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        var size = UInt32(0)
+        guard AudioObjectGetPropertyDataSize(id, &ra, 0, nil, &size) == noErr, size > 0 else { return [] }
+        var ranges = [AudioValueRange](repeating: AudioValueRange(), count: Int(size) / MemoryLayout<AudioValueRange>.size)
+        guard AudioObjectGetPropertyData(id, &ra, 0, nil, &size, &ranges) == noErr else { return [] }
+        return [44_100.0, 48_000, 88_200, 96_000, 176_400, 192_000].filter { r in
+            ranges.contains { $0.mMinimum - 0.5 <= r && r <= $0.mMaximum + 0.5 }
+        }
+    }
+
+    /// Setzt die Abtastrate des Geräts (systemweit, wie Logic). Main, im Stillstand. Das Gerät meldet die Änderung
+    /// danach als Konfigurationswechsel; der Graph verdrahtet sich dann neu.
+    @discardableResult
+    static func setNominalRate(_ rate: Double, on id: AudioDeviceID) -> Bool {
+        if let cur = nominalRate(id), abs(cur - rate) < 0.5 { return true }
+        var ra = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyNominalSampleRate,
+                                            mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        var want = Float64(rate)
+        return AudioObjectSetPropertyData(id, &ra, 0, nil, UInt32(MemoryLayout<Float64>.size), &want) == noErr
+    }
+
     /// Setzt die Puffergröße eines Geräts für dieses Programm, innerhalb des vom Gerät
     /// erlaubten Bereichs; `frames == 0` stellt den Wert vor der ersten Änderung durch FoF
     /// wieder her. Rückgabe: Größe laut Gerät danach (nil = keine Angabe). Main, im Stillstand.
@@ -122,21 +143,6 @@ enum AudioDevices {
         let got = ioBufferFrames(id)
         lastIOBufferResult = IOBufferResult(wanted: Int(want), status: status, confirmed: got)
         return got
-    }
-
-    /// Größe, die `applyIOBuffer(frames)` für dieses Gerät anstrebt (Gerätebereich, „Gerät“ =
-    /// Ursprungswert), nil = keine Änderung.
-    static func targetIOBuffer(_ frames: Int, for id: AudioDeviceID) -> Int? {
-        let f = frames > 0 ? frames : (original(id) ?? 0)
-        guard f > 0 else { return nil }
-        var range = AudioValueRange()
-        var rs = UInt32(MemoryLayout<AudioValueRange>.size)
-        var ra = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyBufferFrameSizeRange,
-                                            mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-        if AudioObjectGetPropertyData(id, &ra, 0, nil, &rs, &range) == noErr, range.mMaximum > 0 {
-            return Int(min(range.mMaximum, max(range.mMinimum, Double(f))))
-        }
-        return f
     }
 
     static func systemDefault(input: Bool) -> AudioDeviceID? {
@@ -244,8 +250,8 @@ final class AudioDeviceState: ObservableObject {
                     kAudioHardwarePropertyDevices] {
             var addr = AudioObjectPropertyAddress(mSelector: sel, mScope: kAudioObjectPropertyScopeGlobal,
                                                   mElement: kAudioObjectPropertyElementMain)
-            let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in self?.refresh() }
-            if AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, .main, block) == noErr {
+            let block = CoreAudioListener.onMain { [weak self] in self?.refresh() }
+            if AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, CoreAudioListener.queue, block) == noErr {
                 listeners.append((addr, block))
             }
         }
@@ -254,7 +260,7 @@ final class AudioDeviceState: ObservableObject {
     deinit {
         for (a, b) in listeners {
             var addr = a
-            AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, .main, b)
+            AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, CoreAudioListener.queue, b)
         }
     }
 
@@ -288,6 +294,19 @@ final class AudioDeviceState: ObservableObject {
     }
 }
 
+// MARK: - CoreAudioListener (v1.20.435)
+
+/// Zustellung der CoreAudio-Eigenschaftsmeldungen. CoreAudio ruft einen Listener-Block synchron auf seiner Warteschlange
+/// auf und wartet aus dem HAL-IO-Thread darauf. Läge der Block auf Main, während Main eine Audio-Einheit freigibt
+/// (`AVAudioEngine`-Deinit wartet auf denselben HAL-Thread), stünden beide still. Daher: eigene serielle Warteschlange,
+/// die nur asynchron an Main weiterreicht; die Argumente des Blocks werden nicht benutzt (gelten nur während des Aufrufs).
+enum CoreAudioListener {
+    static let queue = DispatchQueue(label: "fof.coreaudio-listeners")
+    static func onMain(_ f: @escaping () -> Void) -> AudioObjectPropertyListenerBlock {
+        { _, _ in DispatchQueue.main.async(execute: f) }
+    }
+}
+
 // MARK: - IOBufferWatch (v1.20.53)
 
 /// Beobachtet die tatsächliche Puffergröße der aktiven Geräte (Ausgang, Eingang). Jede Änderung —
@@ -296,7 +315,7 @@ final class AudioDeviceState: ObservableObject {
 final class IOBufferWatch {
     var onChange: (() -> Void)?
     private var watched: [AudioDeviceID] = []
-    private lazy var listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+    private lazy var listener: AudioObjectPropertyListenerBlock = CoreAudioListener.onMain { [weak self] in
         self?.onChange?()
     }
     private static var address = AudioObjectPropertyAddress(
@@ -309,11 +328,11 @@ final class IOBufferWatch {
         for case let id? in ids where !want.contains(id) { want.append(id) }
         guard want != watched else { return }
         for id in watched {
-            AudioObjectRemovePropertyListenerBlock(id, &Self.address, .main, listener)
+            AudioObjectRemovePropertyListenerBlock(id, &Self.address, CoreAudioListener.queue, listener)
         }
         watched = want
         for id in want {
-            AudioObjectAddPropertyListenerBlock(id, &Self.address, .main, listener)
+            AudioObjectAddPropertyListenerBlock(id, &Self.address, CoreAudioListener.queue, listener)
         }
     }
     deinit { watch([]) }

@@ -622,7 +622,7 @@ private actor SentLog {
         #expect(engine.bpm == 124)
         #expect(engine.patterns.count == Pattern.slotNames.count)
         #expect(engine.patterns[0].tracks.map(\.name) == ["Kick", "Clap", "Hat", "Bass", "Cutoff"])
-        #expect(engine.song.isActive)
+        #expect(engine.arrangementModel?.clips.isEmpty == false && engine.playSong.isActive)
         #expect(engine.hasUnsavedChanges)
         #expect(engine.currentPresetURL == nil)
     }

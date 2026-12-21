@@ -72,6 +72,8 @@ enum ModelCommand {
 
     /// Humanize der Spur (v1.20.114) — mit Undo (Gesten: live ohne, Abschluss mit).
     case setHumanize(trackID: UUID, old: Humanize, new: Humanize)
+    /// Würfelart (v1.20.199): 0 = lebendig, sonst fester Startwert; neuer Startwert = „Neu würfeln“.
+    case setDiceSeed(trackID: UUID, old: UInt64, new: UInt64)
 
     /// Tonart-Root ändern — heute ohne Undo, bleibt ohne.
     case setScaleRoot(trackID: UUID, old: Int, new: Int)
@@ -143,6 +145,7 @@ enum ModelCommand {
         case .setInstrument:                 return "Track Output"
         case .setTimingOffset:               return "Feel"
         case .setHumanize:                   return "Humanize"
+        case .setDiceSeed:                   return Str(UserDefaults.standard.string(forKey: "appLanguage") ?? "en").undoDice
         case .setScaleRoot:                  return "Scale Root"
         case .setScaleIndex:                 return "Scale Mode"
         case .setTrackColorIndex, .setTrackColor: return "Change Track Color"

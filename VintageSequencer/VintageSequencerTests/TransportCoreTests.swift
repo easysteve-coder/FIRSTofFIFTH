@@ -332,9 +332,9 @@ struct TransportCoreTests {
         #expect(m.midi(.start, armed) == W(phase: .running, source: .ext, activation: 5, session: 2))
         #expect(m.midi(.cont, armed) == W(phase: .running, source: .ext, activation: 5, session: 2))
         #expect(m.midi(.stop, armed) == nil)
-        #expect(m.midi(.start, run) == W(phase: .stopping, source: .ext, follow: true, activation: 5, session: 2))
+        #expect(m.midi(.start, run) == W(phase: .stopping, source: .ext, follow: true, activation: 5, session: 2, extStop: true))
         #expect(m.midi(.cont, run) == nil)
-        #expect(m.midi(.stop, run) == W(phase: .stopping, source: .ext, activation: 5, session: 2))
+        #expect(m.midi(.stop, run) == W(phase: .stopping, source: .ext, activation: 5, session: 2, extStop: true))
         let stopF = W(phase: .stopping, source: .ext, follow: true, activation: 5, session: 2)
         #expect(m.midi(.stop, stopF) == W(phase: .stopping, source: .ext, activation: 5, session: 2))
         #expect(m.midi(.start, stopF) == nil)
@@ -469,5 +469,23 @@ struct TransportCoreTests {
         #expect(!TransportCore.tickAllowed(m, source: .ext, activation: captured), "alter Puls nach EXT→INT→EXT")
         let i = W(phase: .running, source: .int, activation: 3, session: 4)
         for e in [TransportCore.MIDIEvent.start, .cont, .stop] { #expect(TransportCore.midi(e, i) == nil) }
+    }
+}
+
+/// Herkunft des Stopps im Transportwort (v1.20.189, Codex R9n-01/02).
+@Suite struct TransportStopOriginTests {
+    typealias W = TransportWord
+    @Test func extStopTravelsWithTheStopOnly() {
+        let run = W(phase: .running, source: .ext, activation: 7, session: 3)
+        let ext = TransportCore.midi(.stop, run)!
+        #expect(ext.extStop && W(packed: ext.packed) == ext)
+        let local = TransportCore.local(.stop, run)!
+        #expect(!local.extStop)
+        // Nach dem Abschluss und außerhalb von `stopping` nie gesetzt.
+        #expect(!TransportCore.finishStopping(ext)!.extStop)
+        #expect(!W(phase: .running, extStop: true).extStop)
+        // Größte Aktivierung bleibt neben dem Zeichen erhalten.
+        let big = W(phase: .stopping, activation: W.activationMask, session: .max, extStop: true)
+        #expect(W(packed: big.packed) == big)
     }
 }

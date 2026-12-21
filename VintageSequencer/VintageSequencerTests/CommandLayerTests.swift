@@ -93,12 +93,16 @@ private func makeEngine() -> (SequencerEngine, UndoManager) {
         #expect(engine.patterns.map { $0.tracks.map(\.id) } == expected)
     }
 
-    @Test func removeNeverEmptiesAPattern() {
-        let (engine, _) = makeEngine()
+    /// Seit v1.20.439 darf ein Pattern leer werden: die Zeile verschwindet aus allen Patterns, Undo bringt sie zurück.
+    @Test func removeMayEmptyAPatternAndUndoRestoresIt() {
+        let (engine, um) = makeEngine()
         engine.patterns[2].tracks.removeLast(3)   // Pattern C: 1 Track
-        engine.removeTrack(at: 0)
-        #expect(engine.patterns[2].tracks.count == 1)
+        let expected = engine.patterns.map { $0.tracks.map(\.id) }
+        action(um) { engine.removeTrackUndoable(at: 0, actionName: "Delete") }
+        #expect(engine.patterns[2].tracks.isEmpty)
         #expect(engine.patterns[0].tracks.count == 3)
+        um.undo()
+        #expect(engine.patterns.map { $0.tracks.map(\.id) } == expected)
     }
 
     @Test func structureChangeClearsLearnTarget() {

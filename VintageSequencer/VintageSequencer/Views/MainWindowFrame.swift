@@ -7,6 +7,8 @@ import AppKit
 /// kleine SwiftUI-Größe einmalig abgelöst wird. Vollbild bleibt unberührt.
 struct MainWindowFrame: NSViewRepresentable {
     static let autosaveName = "FoFMainWindow"
+    /// Das Hauptfenster (Zuordnung von Klicks und Scrollen, Plan A2); SwiftUIs eigene Kennung bleibt unberührt.
+    @MainActor static weak var mainWindow: NSWindow?
     static let screenFraction: CGFloat = 0.92
 
     func makeNSView(context: Context) -> NSView { Probe() }
@@ -26,6 +28,7 @@ struct MainWindowFrame: NSViewRepresentable {
             super.viewDidMoveToWindow()
             guard !applied, let window else { return }
             applied = true
+            MainWindowFrame.mainWindow = window
             // Nach SwiftUIs eigener Anfangsgröße setzen, sonst überschreibt sie unseren Rahmen.
             DispatchQueue.main.async {
                 defer { window.setFrameAutosaveName(MainWindowFrame.autosaveName) }

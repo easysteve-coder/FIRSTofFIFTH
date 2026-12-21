@@ -20,9 +20,47 @@ class MIDIManager: ObservableObject {
     /// Keyboard-Eingang (v1.20.23): hört auf alle Quellen, spielt das Instrument der Spur im
     /// Fokus (`LiveKeys`). Getrennt vom Clock-Eingang aus den Einstellungen.
     private var keysPort: MIDIPortRef = 0
-    private var keySources: Set<MIDIEndpointRef> = []
+    private(set) var keySources: Set<MIDIEndpointRef> = []
     /// Ziel des Live-Spiels; vor `setup()` gesetzt, danach unverändert (Empfangsthread liest).
     var liveKeys: LiveKeys?
+    /// Controller lernen (v1.20.453): Main schaltet mit einer Generation scharf (0 = aus), der Empfangsthread legt den
+    /// ersten Regler in die Zelle dieser Generation. Zelle: Generation (20 Bit) << 44 | belegt (Bit 43) | Quelle << 11 |
+    /// Kanal << 7 | Nummer. Ein Empfänger, der eine alte Generation las, findet ihre leere Zelle nicht mehr vor
+    /// (Codex 166-8).
+    let controllerCaptureArmed = ManagedAtomic<UInt64>(0)
+    /// Hostzeit des Scharfschaltens: ältere Pakete zählen nicht (Codex 168).
+    let controllerCaptureSince = ManagedAtomic<UInt64>(0)
+    let controllerCapture = ManagedAtomic<UInt64>(0)
+    private let capturePedal = ManagedAtomic<Bool>(false)
+    private var captureGeneration: UInt64 = 0
+    /// Main: Erfassung beginnen (neue Generation) bzw. beenden.
+    func armControllerCapture(_ on: Bool, pedal: Bool = false) {
+        guard on else { controllerCaptureArmed.store(0, ordering: .releasing); return }
+        capturePedal.store(pedal, ordering: .releasing)
+        captureGeneration = captureGeneration % 0xFFFFF + 1
+        controllerCaptureSince.store(mach_absolute_time(), ordering: .releasing)
+        controllerCapture.store(captureGeneration << 44, ordering: .releasing)
+        controllerCaptureArmed.store(captureGeneration, ordering: .releasing)
+    }
+    /// Empfangsthread: Regler in die leere Zelle der Generation `g`, gelesen VOR der Verarbeitung der Ereignisliste
+    /// (Codex 167: ein Regler, der vor dem Scharfschalten eintraf, gehört nicht zur neuen Erfassung).
+    @inline(__always)
+    private func captureController(_ g: UInt64, source: UInt32, channel: UInt8, cc: UInt8) -> Bool {
+        guard g != 0 else { return false }
+        let v = g << 44 | 1 << 43 | UInt64(source) << 11 | UInt64(channel & 0x0F) << 7 | UInt64(cc & 0x7F)
+        return controllerCapture.compareExchange(expected: g << 44, desired: v, ordering: .acquiringAndReleasing).exchanged
+    }
+    /// Main: erfasster Regler der laufenden Generation (Quelle, Kanal 0 … 15, Nummer), einmal.
+    func takeControllerCapture() -> (source: UInt32, channel: Int, cc: Int)? {
+        let g = controllerCaptureArmed.load(ordering: .acquiring)
+        let v = controllerCapture.load(ordering: .acquiring)
+        guard g != 0, v >> 44 == g, v & (1 << 43) != 0,
+              controllerCapture.compareExchange(expected: v, desired: g << 44, ordering: .acquiringAndReleasing).exchanged
+        else { return nil }
+        return (UInt32(truncatingIfNeeded: v >> 11), Int((v >> 7) & 0x0F), Int(v & 0x7F))
+    }
+    /// Main: nach jedem Abgleich der Keyboard-Quellen (Controller-Zuweisungen lösen ihre Quelle neu auf).
+    var onKeySourcesUpdated: (() -> Void)?
 
     // RT-4c: atomarer Endpoint-Snapshot statt Trylock-Drop. Ein einzelnes
     // 32-Bit-Wort kann nicht zerreißen — Store/Load sind wait-free und
@@ -57,6 +95,8 @@ class MIDIManager: ObservableObject {
     /// dem MIDI-Read-Thread als Übergang des Transportwerts (RT-Pflicht). true = der Befehl hat
     /// den Zustand geändert; dann folgt `onTransportChanged` auf Main (inhaltslose Nachbereitung).
     var onTransportRT:       ((TransportCore.MIDIEvent) -> Bool)?
+    /// Paketzeit eines 0xFA/0xFC, unmittelbar vor `onTransportRT` (MIDI-Thread, RT-sicher; R9d-06, R9f-04).
+    var onTransportEdgeRT:   ((UInt64) -> Void)?
     var onTransportChanged:  (() -> Void)?
     var onCC:                ((Int, Int, Int) -> Void)?   // (channel 1-16, ccNumber, value)
     var onNoteOn:            ((Int, Int, Int) -> Void)?   // (channel 1-16, note, velocity)
@@ -89,7 +129,7 @@ class MIDIManager: ObservableObject {
         // Receives UMP-wrapped MIDI 1.0 events via MIDIEventList.
         // kMIDIProtocol_1_0 = 1 — Swift-Bridging-Name variiert je Xcode-Version; rawValue sicher.
         MIDIInputPortCreateWithProtocol(client, "FIRSTofFIFTH In" as CFString, MIDIProtocolID(rawValue: 1)!, &inPort) { [weak self] evtList, _ in
-            self?.handleEventList(evtList)
+            self?.handleEventList(evtList, virtual: false)
         }
 
         if liveKeys != nil {
@@ -113,10 +153,16 @@ class MIDIManager: ObservableObject {
 
         // kMIDIProtocol_1_0 = 1
         MIDIDestinationCreateWithProtocol(client, Self.virtualName as CFString, MIDIProtocolID(rawValue: 1)!, &virtDst) { [weak self] evtList, _ in
-            self?.handleEventList(evtList)
+            self?.handleEventList(evtList, virtual: true)
         }
         Self.assignStableID(virtDst, key: "midiVirtualDestinationID")
 
+        // Clock-Eingang beim Start: der eigene virtuelle Eingang (wie bisher; R72-01).
+        if virtDst != 0 {
+            selectedInput = virtDst
+            connectedInput = virtDst
+            clockFromVirtual.store(true, ordering: .releasing)
+        }
         refreshPorts()
     }
 
@@ -169,6 +215,11 @@ class MIDIManager: ObservableObject {
             return endpointName(ep).map { (ref: ep, name: $0) }
         }
 
+        // Clock-Eingang (R72-03): verschwindet das gewählte Gerät, wird es getrennt (neue Messung); kehrt es zurück,
+        // wird es wieder angeschlossen. Der Wunsch in `selectedInput` bleibt.
+        let wantIn = selectedInput
+        applyInput(wantIn == 0 || wantIn == virtDst || inputs.contains(where: { $0.ref == wantIn }) ? wantIn : 0)
+
         // C1: Prüfen ob das gewählte Output-Device noch vorhanden ist.
         // Läuft auf dem Main-Thread (DispatchQueue.main.async im notify-Callback).
         // prevOutput == 0: kein Gerät gewählt — kein Disconnect möglich.
@@ -184,15 +235,18 @@ class MIDIManager: ObservableObject {
     /// Noten externer Spuren auf dem Instrument im Fokus.
     func connectKeySources() {
         guard keysPort != 0, !closed.load(ordering: .relaxed) else { return }
-        let wanted = Set(inputs.map(\.ref).filter { Self.keySourceAllowed($0, output: selectedOutput) })
+        var wanted = Set(inputs.map(\.ref).filter { Self.keySourceAllowed($0, output: selectedOutput) })
         let gone = !keySources.subtracting(wanted).isEmpty
         for ep in keySources.subtracting(wanted) { MIDIPortDisconnectSource(keysPort, ep) }
         // Quelle als Verbindungskontext: Learn unterscheidet Geräte (v1.20.38).
         for ep in wanted.subtracting(keySources) {
-            MIDIPortConnectSource(keysPort, ep, UnsafeMutableRawPointer(bitPattern: UInt(ep)))
+            if MIDIPortConnectSource(keysPort, ep, UnsafeMutableRawPointer(bitPattern: UInt(ep))) != noErr {
+                wanted.remove(ep)     // Beim nächsten Abgleich erneut versuchen.
+            }
         }
         keySources = wanted
         if gone { onKeySourcesChanged?() }
+        onKeySourcesUpdated?()
     }
 
     static func keySourceAllowed(_ source: MIDIEndpointRef, output: MIDIEndpointRef) -> Bool {
@@ -203,12 +257,55 @@ class MIDIManager: ObservableObject {
         return a != b
     }
 
+    /// Wirksamer Clock-Eingang (R71-01, R72-01/03, Main): 0, der eigene virtuelle Eingang (`virtualInput`) oder die
+    /// tatsächlich am Eingangsport angeschlossene Quelle. Der Picker schreibt `selectedInput` (Wunsch des Nutzers) schon
+    /// vor `connectInput`; getrennt wird daher immer diese Quelle, nicht der Wert der Property. Nur ein Eingang gibt
+    /// Takt und Start/Stopp: der virtuelle Eingang reicht Systemnachrichten nur weiter, wenn er gewählt ist.
+    private var connectedInput: MIDIEndpointRef = 0
+    /// Virtueller Eingang als Clock-Quelle gewählt (MIDI-Thread liest).
+    private let clockFromVirtual = ManagedAtomic<Bool>(false)
+    /// Main: Clock-Eingang gewechselt (neuer Master, R71-02/R72-02) — vor dem Anschluss der neuen Quelle.
+    var onInputChanged: (() -> Void)?
+
+    /// Kennung des eigenen virtuellen Eingangs in der Eingangswahl.
+    var virtualInput: MIDIEndpointRef { virtDst }
+
+    /// Main: Clock-Eingang wählen (Picker, Tests).
     func connectInput(_ ep: MIDIEndpointRef) {
         guard !closed.load(ordering: .relaxed) else { return }
-        if selectedInput != 0 { MIDIPortDisconnectSource(inPort, selectedInput) }
-        selectedInput = ep
-        if ep != 0 { MIDIPortConnectSource(inPort, ep, nil) }
+        if selectedInput != ep { selectedInput = ep }
+        applyInput(ep)
     }
+
+    /// Main: wirksamen Clock-Eingang herstellen, ohne den Wunsch zu ändern. Trennt die bisherige Quelle, meldet den
+    /// Wechsel (neue Messung) und schließt erst danach die neue an. Ein gescheiterter Anschluss hinterlässt 0, damit
+    /// ein späterer Versuch (Picker, Gerät kehrt zurück) erneut anschließt (R72-03).
+    private func applyInput(_ ep: MIDIEndpointRef) {
+        guard ep != connectedInput else { return }
+        if connectedInput != 0, connectedInput != virtDst {
+            let st = MIDIPortDisconnectSource(inPort, connectedInput)
+            if st != noErr { NSLog("FIRSTofFIFTH: Clock-Eingang trennen: Status %d", st) }
+        }
+        clockFromVirtual.store(false, ordering: .releasing)
+        connectedInput = 0
+        onInputChanged?()
+        if ep == virtDst, ep != 0 {
+            connectedInput = ep
+            clockFromVirtual.store(true, ordering: .releasing)
+        } else if ep != 0 {
+            let st = MIDIPortConnectSource(inPort, ep, nil)
+            if st == noErr { connectedInput = ep }
+            else { NSLog("FIRSTofFIFTH: Clock-Eingang anschließen: Status %d", st) }
+        }
+    }
+
+    #if DEBUG
+    var _connectedInput: MIDIEndpointRef { connectedInput }
+    /// Tests: Systemnachricht so, als käme sie vom virtuellen bzw. vom physischen Eingang.
+    func _receiveSystem(_ status: UInt8, time: UInt64, virtual: Bool) {
+        handleUMPWord(0x1000_0000 | UInt32(status) << 16, time: time, virtual: virtual)
+    }
+    #endif
 
     // MARK: - Send helpers
 
@@ -406,21 +503,30 @@ class MIDIManager: ObservableObject {
 
     /// Entry point for both the input port and virtual destination receive blocks.
     /// Called on CoreMIDI's internal read thread — must not block or allocate.
-    private func handleEventList(_ evList: UnsafePointer<MIDIEventList>) {
+    private func handleEventList(_ evList: UnsafePointer<MIDIEventList>, virtual: Bool) {
         guard !closed.load(ordering: .acquiring) else { return }
-        Self.forEachWord(evList) { word, time in handleUMPWord(word, time: time) }
+        Self.forEachWord(evList) { word, time in handleUMPWord(word, time: time, virtual: virtual) }
     }
 
     /// Keyboard-Eingang: Kanalnachrichten (MIDI 1.0) an `LiveKeys`, alles andere fällt weg.
-    private func handleKeys(_ evList: UnsafePointer<MIDIEventList>, source: UInt32) {
+    func handleKeys(_ evList: UnsafePointer<MIDIEventList>, source: UInt32) {
         guard !closed.load(ordering: .acquiring), let keys = liveKeys else { return }
         let learn = learnListening.load(ordering: .relaxed)
         let gen = learnGeneration.load(ordering: .relaxed)
+        let capture = controllerCaptureArmed.load(ordering: .acquiring)
+        let pedal = capture != 0 && capturePedal.load(ordering: .acquiring)
+        let captureSince = controllerCaptureSince.load(ordering: .acquiring)
         var queued = false
-        Self.forEachWord(evList) { word, _ in
+        Self.forEachWord(evList) { word, time in
             guard (word >> 28) & 0x0F == 0x2 else { return }
             let status = UInt8((word >> 16) & 0xFF), d1 = UInt8((word >> 8) & 0x7F), d2 = UInt8(word & 0x7F)
-            keys.receive(status, d1, d2)
+            keys.receive(status, d1, d2, source: source, time: time)
+            // Controller lernen (v1.20.453): der erste Regler nach dem Scharfschalten.
+            if status & 0xF0 == 0xB0, d1 < 120, time >= captureSince, !pedal || d2 >= 96 {
+                if captureController(capture, source: source, channel: status, cc: d1), pedal {
+                    keys.controls.markLearnedPress(source: source, channel: status & 0x0F, cc: d1, generation: UInt32(capture))
+                }
+            }
             // Learn (v1.20.37): bisher nur über den gewählten MIDI-Eingang — das Keyboard spielte,
             // lernte aber nichts, wenn es nicht genau dieser Eingang war.
             guard learn else { return }
@@ -471,17 +577,21 @@ class MIDIManager: ObservableObject {
 
     /// Parses one Universal MIDI Packet (UMP) word and dispatches to the appropriate callback.
     /// MIDI 1.0 protocol: all channel voice and real-time messages are single-word packets.
-    private func handleUMPWord(_ word: UInt32, time: UInt64) {
+    private func handleUMPWord(_ word: UInt32, time: UInt64, virtual: Bool) {
         // UMP message type occupies the top 4 bits.
         let msgType = UInt8((word >> 28) & 0x0F)
 
         switch msgType {
         case 0x1:   // System Real-Time / System Common — 1 word
+            // Takt und Start/Stopp nur vom gewählten Clock-Eingang (R72-01); der physische Port ist nur an ihn
+            // angeschlossen, der virtuelle Eingang empfängt immer und reicht sie nur weiter, wenn er gewählt ist.
+            if virtual, !clockFromVirtual.load(ordering: .acquiring) { return }
             let status = UInt8((word >> 16) & 0xFF)
             switch status {
             case 0xF8: onClockPulse?(time)   // direkt — Zeitbezug ist der Paketzeitstempel
             case 0xFA, 0xFB, 0xFC:
                 let e: TransportCore.MIDIEvent = status == 0xFA ? .start : status == 0xFB ? .cont : .stop
+                if e != .cont { onTransportEdgeRT?(time) }      // Zeit vor dem Übergang (R9f-04)
                 if onTransportRT?(e) == true {
                     DispatchQueue.main.async { [weak self] in guard let self, !self.isClosed else { return }; self.onTransportChanged?() }
                 }

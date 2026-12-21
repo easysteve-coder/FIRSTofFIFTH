@@ -172,16 +172,28 @@ struct AssistantServer: Sendable {
         let noteValue: [String: Any] = ["anyOf": [int, str]]
         let event: [String: Any] = ["type": "object", "required": ["step"],
                                     "properties": ["step": int, "notes": ["type": "array", "items": noteValue],
-                                                   "velocity": int, "gate": str, "probability": num, "ratchet": int]]
+                                                   "velocity": int, "gate": str, "probability": num, "ratchet": int,
+                                                   "nudge": num]]
+        let hitsText: [String: Any] = ["type": "string", "pattern": "^[xXg.\\- |]+$"]
+        let variation: [String: Any] = ["type": "object", "required": ["bar"],
+                                        "properties": ["bar": int, "hits": hitsText, "on": ["type": "array", "items": int],
+                                                       "accents": ["type": "array", "items": int],
+                                                       "ghosts": ["type": "array", "items": int],
+                                                       "events": ["type": "array", "items": event]]]
         let track: [String: Any] = [
-            "type": "object", "required": ["name", "type", "output", "steps"],
+            "type": "object", "required": ["type", "output"],
             "properties": [
-                "name": str, "type": ["type": "string", "enum": ["notes", "drums", "cc"]], "output": str,
+                "name": str, "type": ["type": "string", "enum": ["notes", "drums", "groove", "cc"]], "output": str,
+                "style": str, "tempo": num, "variant": int, "cymbal": str, "feel": str, "bars": int,
+                "fill": ["type": "object", "properties": ["variant": int, "style": str]], "crash": ["type": "boolean"],
+                "parts": ["type": "array", "items": str],
                 "midiChannel": int, "steps": ["type": "integer", "minimum": 1, "maximum": 64], "stepLength": str,
                 "direction": ["type": "string", "enum": ["forward", "reverse", "pingpong", "random"]],
-                "hits": ["type": "string", "pattern": "^[xX.\\- |]+$"],
+                "hits": hitsText, "repeat": int, "variations": ["type": "array", "items": variation],
                 "on": ["type": "array", "items": int], "accents": ["type": "array", "items": int],
-                "note": noteValue, "velocity": int, "gate": str,
+                "ghosts": ["type": "array", "items": int],
+                "note": noteValue, "velocity": int, "ghost": int, "gate": str,
+                "offsetMs": num, "humanizeMs": num, "humanizeVelocity": int,
                 "scale": ["type": "object", "properties": ["root": str, "mode": str]],
                 "events": ["type": "array", "items": event],
                 "controller": int, "parameter": str, "values": ["type": "array", "items": int],

@@ -48,6 +48,11 @@ struct CCLaneHeaderView: View {
         }
     }
 
+    private func setDice(_ seed: UInt64) {
+        writer.apply(.setDiceSeed(trackID: track.id, old: track.data.diceSeed, new: seed), to: track.data,
+                     undoManager: undoManager)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
 
@@ -83,6 +88,20 @@ struct CCLaneHeaderView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 4))
                 .overlay(RoundedRectangle(cornerRadius: 4)
                     .stroke(accentColor.opacity(0.4), lineWidth: 1))
+                // Würfelart der Zufallsrichtung (v1.20.200, R9x-05); Rechtsklick: neu würfeln.
+                if track.lane.direction == .random {
+                    let fixed = track.data.diceSeed != 0
+                    Button(fixed ? s.diceFixedShort : s.diceLiveShort) {
+                        setDice(fixed ? 0 : TrackData.newDiceSeed())
+                    }
+                    .font(VintageTheme.monoSmall)
+                    .buttonStyle(VintageSmallButtonStyle(isActive: fixed, accent: accentColor))
+                    .padding(.leading, 4)
+                    .help(tip(s.diceHelp))
+                    .contextMenu {
+                        Button(s.diceReroll) { setDice(TrackData.newDiceSeed()) }.disabled(!fixed)
+                    }
+                }
 
                 Spacer()
 
@@ -329,15 +348,19 @@ struct CCTargetPicker: View {
     let ccNumber: Int
     let s: Str
     let choose: (ParameterRef?) -> Void
+    /// Taste „MIDI-CC“ anbieten (CC-Spur); die Automation wählt nur Plug-in-Regler (v1.20.251).
+    var showMIDI = true
+    /// Nur lesbare Regler (Automation braucht einen Handwert, R26-07).
+    var readableOnly = false
     @EnvironmentObject private var engine: SequencerEngine
     @State private var sourceID: String
     @State private var query = ""
     @FocusState private var searchFocused: Bool
 
-    init(channelID: UUID, current: ParameterRef?, ccNumber: Int, initialSource: String, s: Str,
-         choose: @escaping (ParameterRef?) -> Void) {
+    init(channelID: UUID, current: ParameterRef?, ccNumber: Int, initialSource: String, s: Str, showMIDI: Bool = true,
+         readableOnly: Bool = false, choose: @escaping (ParameterRef?) -> Void) {
         self.channelID = channelID; self.current = current; self.ccNumber = ccNumber
-        self.s = s; self.choose = choose
+        self.s = s; self.choose = choose; self.showMIDI = showMIDI; self.readableOnly = readableOnly
         _sourceID = State(initialValue: initialSource)
     }
 
@@ -345,8 +368,10 @@ struct CCTargetPicker: View {
         let sources = engine.rack.parameterSources(for: channelID)
         let source = sources.first { $0.id == sourceID } ?? sources.first
         VStack(alignment: .leading, spacing: 8) {
-            Button(s.ccTargetMIDI(ccNumber)) { choose(nil) }
-                .buttonStyle(VintageSmallButtonStyle(isActive: current == nil))
+            if showMIDI {
+                Button(s.ccTargetMIDI(ccNumber)) { choose(nil) }
+                    .buttonStyle(VintageSmallButtonStyle(isActive: current == nil))
+            }
             if let source {
                 Picker(s.ccTargetPlugin, selection: $sourceID) {
                     ForEach(sources) { Text(title($0)).tag($0.id) }
@@ -373,7 +398,7 @@ struct CCTargetPicker: View {
 
     @ViewBuilder
     private func list(for source: InstrumentRack.ParameterSource) -> some View {
-        let all = engine.rack.parameters(for: channelID, source: source)
+        let all = engine.rack.parameters(for: channelID, source: source).filter { !readableOnly || ($0.readable && $0.independent) }
         let shown = Self.filtered(all, query: query)
         if !source.ready {
             note(s.ccTargetNotLoaded)

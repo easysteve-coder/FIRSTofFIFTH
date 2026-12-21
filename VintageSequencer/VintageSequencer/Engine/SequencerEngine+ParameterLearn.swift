@@ -13,15 +13,9 @@ extension SequencerEngine {
         guard let td = track(withID: trackID), td.lane.kind == .cc, let channel = td.instrumentID else { return }
         let sources = rack.learnSources(channel)
         guard !sources.isEmpty else { showTransportHint(strings.ccLearnNoPlugins); return }
-        // Ziele, die FoF selbst schreibt: alle CC-Spuren dieses Kanals.
-        var exclude: [(String, UInt64)] = []
-        for p in patterns {
-            for t in p.tracks where t.lane.kind == .cc && t.instrumentID == channel {
-                if let ref = t.lane.ccParameter, let src = rack.parameterSource(of: ref, in: channel) {
-                    exclude.append((src.id, ref.address))
-                }
-            }
-        }
+        // Ziele, die FoF selbst schreibt: CC-Spuren, Plug-in-Hüllkurven (v1.20.251), Controller-Zuweisungen (v1.20.453).
+        let exclude = selfWrittenParameters(in: channel)
+        if controllers.phase != .idle { cancelControllerLearn(announce: false) }
         if !rack.anyEditorOpen(channel) { rack.openInstrumentEditor(channel) }
         let document = documentEpoch
         let units = sources.map(\.unit)

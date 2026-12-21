@@ -12,7 +12,7 @@ final class AudioLoopAssets {
     /// Material je Audio-Loop-Kanal (an den Kern des Kanals gebunden).
     private(set) var storage: [UUID: AudioLoopStorage] = [:]
     /// Beim Laden nicht wiederhergestelltes Material, unverändert (Codex H8).
-    private var unrestored: [UUID: AudioLoopFile] = [:]
+    private(set) var unrestored: [UUID: AudioLoopFile] = [:]
 
     /// Vorkodiertes Material: gilt nur für genau diesen Speicher in genau dieser Version.
     /// Schwach auf den Speicher: der Zwischenspeicher hält kein abgelöstes PCM am Leben.
@@ -105,6 +105,8 @@ final class AudioLoopAssets {
     }
 
     /// Vor dem Wiederherstellen eines Projekts: alte Originaldaten verwerfen.
+    func retainUnrestored(_ file: AudioLoopFile) { unrestored[file.channel] = file }
+
     func beginRestore() { unrestored.removeAll() }
 
     /// Dekodiert eine Datei auf `sampleRate` — Größe aus den geprüften Metadaten, Budget

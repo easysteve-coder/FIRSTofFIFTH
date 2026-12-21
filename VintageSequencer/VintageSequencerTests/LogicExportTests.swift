@@ -74,4 +74,74 @@ import AVFoundation
         let again = try e.exportForLogic(into: parent, name: "Test")
         #expect(again.folder != r.folder, "vorhandener Ordner wird nicht überschrieben")
     }
+
+    // MARK: Abschnittstempi (Etappe 8a)
+
+    /// Vier Abschnitte à ein Takt: 120 (Projekt), 60, 60 (geerbt), 120.
+    private func tempoSong(_ e: SequencerEngine, enabled: Bool) {
+        e.sceneTemposEnabled = enabled
+        e.setBPM(120)
+        var b = SongScene(pattern: 0, bars: 1); b.bpm = 60
+        var d = SongScene(pattern: 0, bars: 1); d.bpm = 120
+        e.replaceSong(Song(scenes: [SongScene(pattern: 0, bars: 1), b, SongScene(pattern: 0, bars: 1), d], enabled: true))
+    }
+
+    @Test func sectionTemposGoIntoTheMIDIFileAndTheDAWproject() {
+        let e = engine()
+        tempoSong(e, enabled: true)
+        let x = e.renderForLogic()
+        #expect(x.tempos == [.init(tick: 0, bpm: 120), .init(tick: 3840, bpm: 60), .init(tick: 11520, bpm: 120)], "\(x.tempos)")
+        let d = x.midiFile()
+        // 500 000 µs (120) und 1 000 000 µs (60) je Viertel
+        #expect(d.range(of: Data([0xFF, 0x51, 0x03, 0x07, 0xA1, 0x20])) != nil)
+        #expect(d.range(of: Data([0xFF, 0x51, 0x03, 0x0F, 0x42, 0x40])) != nil)
+        let xml = e.dawProject(title: "T").build().project
+        let block = xml.components(separatedBy: "<TempoAutomation").dropFirst().first?.components(separatedBy: "</TempoAutomation>").first ?? ""
+        #expect(block.components(separatedBy: "<RealPoint").count - 1 == 3, "\(block)")
+        #expect(block.contains("time=\"4.000000\"") && block.contains("value=\"60.000000\""), "\(block)")
+    }
+
+    @Test func withoutTheSwitchTheExportKeepsOneTempo() {
+        let e = engine()
+        tempoSong(e, enabled: false)
+        let x = e.renderForLogic()
+        #expect(x.tempos == [.init(tick: 0, bpm: 120)])
+        #expect(!e.dawProject(title: "T").build().project.contains("TempoAutomation"))
+    }
+
+    /// Spurversatz in Sekunden rechnet je Abschnitt mit dessen Pulsdauer: 10 ms sind bei 120 BPM 19,2 Ticks, bei 60 BPM 9,6.
+    @Test func timingOffsetFollowsTheSectionTempo() {
+        let e = engine()
+        e.patterns[0].tracks[0].timingOffset = 0.010
+        tempoSong(e, enabled: true)
+        let n = e.renderForLogic().lanes[0].notes
+        #expect(n.first { $0.tick < 3840 }?.tick == 19, "\(n.map(\.tick))")
+        #expect(n.first { $0.tick >= 3840 }?.tick == 3840 + 10, "\(n.map(\.tick))")
+    }
+
+    /// Codex 73: Ein negativer Versatz am Anfang des 60-BPM-Abschnitts legt den Anschlag live 40 ms vor die Kante — im
+    /// 120-BPM-Abschnitt davor sind das 1,92 Pulse (76,8 Ticks), nicht 0,96 Pulse.
+    @Test func negativeOffsetCrossesTheTempoEdgeInTime() {
+        let e = engine()
+        e.patterns[0].tracks[0].timingOffset = -0.040
+        tempoSong(e, enabled: true)
+        let ticks = e.renderForLogic().lanes[0].notes.map(\.tick)
+        #expect(ticks.contains(3763), "\(ticks)")                 // 3840 − 76,8
+        #expect(!ticks.contains(3802), "\(ticks)")                // alte Rechnung: 3840 − 38,4
+    }
+
+    /// Eine Note, die über die Tempokante reicht, hält so lange, wie der Tick sie hält: die Dauer gilt als Zeit im Tempo
+    /// des Anschlags. Puls 90 bei 120 BPM, 12 Pulse = 250 ms; ab Puls 96 60 BPM: Ende bei Puls 99.
+    @Test func noteLengthAcrossTheTempoEdgeIsTime() {
+        let axis = LogicExport.TempoAxis([(pulses: 96, pulseSeconds: 1.0 / 48), (pulses: 96, pulseSeconds: 1.0 / 24)])
+        let p = axis.remap(LogicExport.Played(at: 90, dur: 12, pitch: 60, value: 100, emit: 90))
+        #expect(abs(p.at - 90) < 1e-9 && abs(p.dur - 9) < 1e-9, "\(p)")
+        // Versatz −40 ms ab Ausgabepuls 96 (Tempo 60) landet bei Puls 94,08 im Abschnitt davor.
+        let q = axis.remap(LogicExport.Played(at: 96 - 0.96, dur: 1, pitch: 60, value: 100, emit: 96))
+        // Dauer 1 Puls bei 60 BPM = 41,7 ms: 40 ms im Abschnitt davor (1,92 Pulse), 1,7 ms danach (0,04 Pulse).
+        #expect(abs(q.at - 94.08) < 1e-9 && abs(q.dur - 1.96) < 1e-9, "\(q)")
+        // Ohne Kante unverändert.
+        let r = axis.remap(LogicExport.Played(at: 10.5, dur: 3, pitch: 60, value: 100, emit: 10))
+        #expect(abs(r.at - 10.5) < 1e-9 && abs(r.dur - 3) < 1e-9)
+    }
 }

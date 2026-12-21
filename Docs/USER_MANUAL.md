@@ -8,12 +8,12 @@
 
 ### Was ist FIRSTofFIFTH?
 
-FIRSTofFIFTH ist ein MIDI-Step-Sequencer für macOS. Er erzeugt keine eigenen Klänge, sondern sendet MIDI-Daten an externe Synthesizer, Drum Machines oder Software-Instrumente in einer DAW.
+FIRSTofFIFTH verbindet einen MIDI-Step-Sequencer mit einem Arrangement, einem Mixer und Audiospuren. Du kannst externe MIDI-Geräte, Software in einer DAW oder Audio-Unit-Instrumente direkt im Rack spielen.
 
 ### Wofür ist es gedacht?
 
 - Melodische und rhythmische Patterns erstellen
-- Polyrhythmische Sequenzen bauen (unterschiedliche Taktarten pro Spur)
+- Polyrhythmische Sequenzen bauen (unterschiedliche Spurlängen und Unterteilungen)
 - Live-Performance mit Pattern-Wechsel
 - Experimentelles Arbeiten mit Zufall, Wahrscheinlichkeiten und Ratchets
 
@@ -22,8 +22,8 @@ FIRSTofFIFTH ist ein MIDI-Step-Sequencer für macOS. Er erzeugt keine eigenen Kl
 - **Polyrhythmus:** Jede Spur kann eine eigene Step-Länge haben. Eine Spur spielt Triolen, eine andere punktierte Sechzehntel — gleichzeitig, synchron.
 - **Akkorde pro Step:** Jeder Step kann mehrere Noten gleichzeitig spielen.
 - **Wahrscheinlichkeit & Ratchets:** Steps können zufällig aussetzen oder mehrfach pro Schritt triggern.
-- **16 Patterns (A–P):** Sofort umschaltbar, quantisiert am Ende von Track 1.
-- **Song-Lane:** Szenenfolge über allen Patterns, Wechsel exakt auf dem Taktstrich.
+- **16 Patterns (A–P)** mit einstellbarem Wechselzeitpunkt
+- **Arrangement** mit Pattern-Clips, linearem MIDI und Audio
 
 ---
 
@@ -37,7 +37,7 @@ FIRSTofFIFTH ist ein MIDI-Step-Sequencer für macOS. Er erzeugt keine eigenen Kl
 2. Wähle unter **MIDI Output** dein Gerät oder deine DAW.
 3. Schließe das Fenster.
 
-> Ohne MIDI-Ausgang sendet die App Daten, aber du hörst nichts.
+> Für diesen Einstieg brauchst du einen MIDI-Empfänger. Alternativ kannst du im Rack ein Instrument laden und es im Spurkopf als Ausgang wählen.
 
 ### Schritt 2: Steps setzen
 
@@ -63,7 +63,7 @@ Das war's. Ab hier kannst du experimentieren.
 
 ### Tracks (Spuren)
 
-Jede Spur ist eine eigene Sequenz mit eigenem MIDI-Kanal, eigener Richtung und eigener Geschwindigkeit. Du kannst beliebig viele Spuren haben.
+Eine Step-Spur hat ihre eigene Sequenz, Richtung und Geschwindigkeit. Im Spurkopf wählst du den Ausgang. Lineare MIDI- und Audiospuren laufen entlang der Zeitachse über Pattern-Grenzen hinweg.
 
 - **Track 1** könnte eine Basslinie auf Kanal 1 spielen.
 - **Track 2** könnte ein Drum-Pattern auf Kanal 10 spielen.
@@ -94,19 +94,20 @@ Jede Spur hat eine eigene Abspielrichtung:
 
 ### Patterns
 
-Es gibt 16 Patterns: **A bis P** (Transportleiste, zwei Reihen). Jedes Pattern enthält alle Spuren mit eigenen Step-Daten. ⌘1 … ⌘9 wählen A … I, die übrigen stehen im Menü *Sequencer*.
+Die Transportleiste bietet 16 Patterns **A bis P** in zwei Reihen. Ein Pattern enthält die Daten seiner Spuren. Ein Clip legt fest, wo das Pattern im Arrangement spielt.
 
-- Während des Abspielens: Pattern-Wechsel wird **am Ende von Track 1** (Track 1 erreicht Step 1) ausgeführt — kein abrupter Schnitt.
-- Im Stopp-Zustand: Pattern-Wechsel erfolgt sofort.
+- Im Stillstand wählst du das Pattern direkt.
+- Im laufenden Pattern-Betrieb wählst du im Wechselmenü **Am nächsten Taktstrich** oder **Am Ende von Spur 1**. Ohne Spuren gilt der Taktstrich. Ein Klick auf das spielende Pattern hebt eine Vormerkung auf.
+- Während das Arrangement läuft, öffnet die Pattern-Taste das Pattern zum Bearbeiten. Die Clips bestimmen weiter, was du hörst.
 
-### Song
+### Arrangement
 
-Die **Song-Lane** über den Spuren reiht Szenen aneinander. Eine Szene spielt ein Pattern für eine Anzahl Takte (4/4).
+Klicke in den Pattern-Editor oder ins Arrangement, um den Bereich für den nächsten Start zu wählen. Während der Wiedergabe wird ein Fokuswechsel erst beim Stopp wirksam.
 
-- **+** fügt eine Szene hinzu (Kopie der letzten). Klick auf eine Szene wählt Pattern und Länge (1–64 Takte); Rechtsklick: duplizieren, verschieben, löschen. Alles mit Undo.
-- **ON/OFF** schaltet den Song-Modus. Ist er an, beginnt Play mit der ersten Szene; die Patterns wechseln **exakt auf dem Taktstrich**, unabhängig davon, wie lang Track 1 ist. Folgen zwei Szenen mit demselben Pattern, läuft es ohne Neustart durch.
-- **LOOP/ENDE**: am Songende von vorn beginnen oder anhalten.
-- Während der Song läuft, bestimmen die Szenen das Pattern; die Pattern-Tasten sind dann ohne Wirkung. Änderungen am Song gelten ab dem nächsten Wechsel.
+Klicke mit der rechten Maustaste auf eine freie Stelle der Zeile **Patterns**. **Neues Pattern hier** setzt das erste freie Pattern für einen Takt ein und öffnet es. Über **Pattern hier einsetzen** verwendest du ein vorhandenes Pattern. **Pattern im Editor zeigen** öffnet es ohne neuen Clip.
+
+Ein Doppelklick auf einen Clip öffnet sein Pattern. Im Lineal setzt du den Cycle-Bereich für Wiederholungen. Position und Start findest du in der Positionsanzeige.
+
 
 ---
 
@@ -345,9 +346,9 @@ Wenn eine Skala aktiv ist, zeigt die Klaviatur im Step-Editor die skalen-fremden
 
 ---
 
-## 9. Drum-Modus (MIDI-Kanal 10)
+## 9. Drum-Modus
 
-Wenn eine Spur auf **MIDI-Kanal 10** steht, schaltet sie in den Drum-Modus:
+Klicke mit der rechten Maustaste auf den Kopf einer Step-Spur und aktiviere **Drum-Spur**. Den MIDI-Kanal wählst du unabhängig davon.
 
 - Step-Labels zeigen Drum-Namen statt Notennamen (z.B. „Kick", „Snare", „HH Cls")
 - Der Step-Editor zeigt ein **Drum-Auswahlgitter** statt einer Klaviatur
@@ -405,7 +406,7 @@ Wenn du während des Spielens ein MIDI-Gerät abziehst:
 - Der Ausgang wird auf „None" zurückgesetzt.
 - Du musst das Gerät manuell neu auswählen.
 
-Es gehen keine Noten verloren — sie werden nur nicht mehr gesendet.
+Die gespeicherten Steps bleiben erhalten. Während der Unterbrechung erreichen die Noten das getrennte Gerät nicht.
 
 ---
 
@@ -430,6 +431,159 @@ In den **Settings** kannst du CC-Nummern für Fernsteuerung zuweisen:
 
 Setze den Wert auf **−1**, um die Fernsteuerung zu deaktivieren.
 
+### Controller zuweisen (ab 1.20.453)
+
+Ein Pedal oder Regler deines Keyboards steuert live einen Parameter eines Plug-ins, auch eines Effekts (Effekte
+bekommen selbst kein MIDI). Beispiel: Sustainpedal löst den Kick eines Federhalls aus und schaltet den Rotor eines
+Leslie-Effekts um.
+
+1. Das Fenster des Plug-ins öffnen.
+2. **Fenster ▸ Controller-Zuweisungen …** (⌥⌘K) und **Lernen** klicken – oder im Kanalzug per Rechtsklick
+   **Regler zuweisen (Lernen)**.
+3. Den gewünschten Regler im Plug-in bewegen.
+4. Das Pedal treten oder den Regler am Keyboard bewegen. Die Zuweisung steht; Esc bricht ab.
+
+Ein Regler darf mehrere Ziele haben: einfach noch einmal lernen. In der Liste lässt sich je Zuweisung einstellen:
+
+- **Verhalten:** *Taster* (Pedal unten = Maximum, oben = Minimum; ein Tritt, ein Kick), *Umschalter* (jeder Tritt
+  wechselt zwischen A und B, z. B. Slow ↔ Fast), *Halten* (A, solange das Pedal unten ist, sonst B), *Stetig*
+  (0 … 127 auf A … B, für Fußschweller). Bei Auswahl-Parametern stehen A und B als Namen zur Wahl.
+- **Regler:** CC-Nummer, MIDI-Kanal und Eingang (oder alle).
+- **Auch ans Instrument:** aus (Standard) heißt „nur steuern“ – ein zugewiesenes Sustainpedal hält dann keine Noten
+  am gespielten Instrument.
+
+### Automation von Plug-in-Reglern
+
+1. Lade im Mixer ein Instrument und bei Bedarf Insert-Effekte. Blende im Arrangement die Automation der Spur ein.
+2. Klicke neben **Automation** auf **+**. Wähle **Instrument** oder **Effekt** und dann den Regler.
+   Mit **Parameter suchen** kannst du die Liste filtern. Der erste Punkt übernimmt die aktuelle Einstellung.
+3. Setze weitere Punkte durch Klicken und verschiebe sie durch Ziehen. Über das Kontextmenü eines Punkts
+   wählst du bei kontinuierlichen Reglern **Linear** oder **Halten**. **Read** spielt die Kurve im Arrangement.
+   **Aus** gibt den Regler zurück. Das Kontextmenü am Kurvenkopf entfernt die Kurve. Eine Änderung ist jeweils
+   ein Schritt für Rückgängig.
+
+**Vor dem Ändern des Plug-in-Klangs alle Read-Kurven dieses Plug-ins ausschalten.** Solange Read Regler
+belegt, speichert das Projekt den gesamten Klang von vor der Übernahme. Änderungen im Plug-in-Fenster
+während Read können beim erneuten Öffnen fehlen. Gib der Audioausgabe nach dem Ausschalten Zeit für
+die Rückgabe. Beim Austausch des Instruments übernimmt dieselbe Komponente die Kurve mit ihrem neuen Klang.
+
+Für die erste Auswahl sind Gain, Stimmung und Panorama im Apple Sampler sowie die Regler von
+AULowpass und AUDelay und die Band-Bypässe des AUNBandEQ vorgesehen. Andere Plug-ins und fehlende
+Effekte bleiben mit ihren gespeicherten Kurven sichtbar. **Pulsstufen** bedeutet 24 mögliche Änderungen
+je Viertelnote. Schalter springen direkt. Ältere Punkte zwischen Pulsen musst du auf ganze Pulse ziehen.
+Pro Kanal gibt es bis zu 32 Kurven, davon höchstens acht aktive Regler je Plug-in.
+
+Eine CC-Spur auf demselben Regler hat Vorrang, auch stumm oder in einem unbenutzten Pattern.
+Prüfe auch die Controller-Zuweisungen. Vor dem Einfrieren die betroffenen Kurven ausschalten.
+Bei **Nur Instrument** dürfen die Effekte weiter automatisiert werden. Ein bereits eingefrorenes
+Instrument bleibt eingefroren. Öffnest und speicherst du das Projekt in einer älteren Version,
+gehen die separat gespeicherten Plug-in-Kurven verloren.
+
+### Werkzeuge (ab 1.20.466)
+
+Wähle eine einzelne Audioregion und öffne **Region → Werkzeuge**. Dieselben Programme findest du per
+Rechtsklick auf die Region. **Werkzeuge einrichten …** zeigt erkannte Programme und fehlende Beispiele.
+Kopiere den Ordner eines vertrauenswürdigen Werkzeugs nach **Tools**. Prüfe die Installationsskripte, bevor
+du den kopierten Befehl im Terminal ausführst. Mit **Erneut suchen** prüfst du die Erkennung. Die App lädt
+nichts herunter. Ein erkanntes Programm kann noch zusätzliche Pakete oder Modelle benötigen.
+
+Ein Fenster zeigt den Fortschritt, **Abbrechen** beendet es. Das Ergebnis kommt als ein Schritt ins Projekt (Stems als
+neue Spuren, Tempo, Marker) und lässt sich mit Rückgängig zurücknehmen. **Werkzeugordner öffnen** im selben Menü zeigt,
+wo Werkzeuge hingehören. Wie man selbst eines baut, steht in `Docs/WERKZEUGE.md`.
+
+Vor jeder Übernahme zeigt FoF, was entsteht; **Verwerfen** lässt das Projekt unverändert. Erkennt ein Werkzeug das
+Tempo, enthält die Vorschau zusätzlich: **½×**/**2×** korrigiert ein halbes oder
+doppeltes Tempo, **◀︎ Schlag**/**Schlag ▶︎** verschiebt den erkannten Taktanfang, und auf Wunsch rückt FoF die Region so,
+dass ihr erster Taktanfang auf einem Takt liegt. Für Schlagzeug aus einem Song gehst du so vor.
+
+1. Bestimme zuerst Tempo und erste Eins. Spätere Tempoänderungen verschieben die MIDI-Noten gegenüber dem Audio.
+2. Trenne den Song mit Demucs und wähle auf der Schlagzeugregion **Schlagzeug zu MIDI**.
+3. Prüfe den Ausgang in der Vorschau. Auf Kanal 10 schlägt FoF nach Möglichkeit einen Drum-Kanal oder ein
+   installiertes Drum-Instrument vor. Prüfe das tatsächlich geladene Kit und seine Notenbelegung.
+   Alternativ wähle einen Mixerkanal, **Neues Instrument** nach Hersteller oder **Externes MIDI**.
+4. Übernimm das Ergebnis und schalte die Audioquelle zum Vergleich stumm. Pro Datei und MIDI-Kanal
+   entsteht eine eigene Spur. Rückgängig nimmt die Übernahme zusammen zurück.
+
+### MIDI-Spur mit Instrument
+
+Bei **+ → Lineare MIDI-Spur** und im Pattern-Editor bei **+ → Step-Spur** wählst du den Ausgang sofort.
+**Neues Instrument** legt Spur und Mixerkanal zusammen an. Die Ausgangstaste im linearen Spurkopf zeigt
+das Ziel. Klicke darauf, um den Instrumentenkanal zu wechseln oder einen externen MIDI-Kanal zu wählen.
+
+### Loops im Arrangement
+
+Wähle einen Clip in der Loop-Zeile und klicke auf den Lautsprecher oder öffne das Kontextmenü direkt
+auf dem Clip. Der Befehl nennt das Pattern und die Anzahl seiner Clips. Alle Verwendungen dieses Patterns
+werden gemeinsam stumm und erscheinen schraffiert. Andere Patterns behalten ihren Zustand.
+Bei kurzen Clips erreichst du die Funktion per Rechtsklick. Ein Doppelklick öffnet das Pattern.
+
+Ziehst du eine Datei auf einen belegten Loop, nennt die Rückfrage alle betroffenen Patterns.
+**Neue Spur** behält die bisherige Aufnahme und fügt die Datei separat ein. **Aufnahme ersetzen**
+tauscht das gemeinsame Material aus. Löschen im Spurkopf entfernt die Zeile in allen Patterns.
+
+### Punch und Takes (ab 1.20.464)
+
+**Punch** (Taste neben der Aufnahmetaste): Aufnahme auf scharfen linearen Spuren (Audio und MIDI) nur zwischen den
+Cycle-Marken – davor und danach wird nur abgespielt. Ist die Schleife aus, gelten die Marken für einen Durchlauf.
+
+**Takes:** Nimmt man mit eingeschaltetem Cycle mehrmals durch, wird jeder Durchlauf ein Take. Die Region zeigt den
+letzten; der Zähler „Take 3/5“ oder Rechtsklick ▸ **Take wählen** schaltet um, **Andere Takes löschen** räumt auf.
+Teilen und Verbinden geht erst, wenn nur noch ein Take übrig ist.
+
+### Bounce (ab 1.20.462)
+
+Ablage ▸ **Bounce …** (⌘B) spielt das Arrangement (oder den aktiven Cycle) einmal ab und schreibt es als WAV oder AIFF.
+Mit **Stems** entsteht zusätzlich je hörbarem Kanal, Bus und Aux eine Datei. Esc bricht ab.
+
+### Looper-Pedal (ab 1.20.458)
+
+Loop-Spuren lassen sich wie ein Loop-Pedal bedienen: Rechtsklick auf den Kopf einer Loop-Spur ▸ **Looper-Pedal lernen**.
+Ein Fenster öffnet sich; das Pedal treten (ein Fußtaster oder das Sustain-Pedal des Keyboards). Ab 1.20.471 gibt es **ein
+Pedal je Projekt**: Es bedient immer die gewählte Loop-Spur (Klick auf den Spurkopf wählt sie, ein Häkchen markiert sie).
+Der Spurkopf zeigt, was der nächste Tritt tut: **FREI** (freie Aufnahme, das Tempo ergibt sich aus der Phrase),
+**Tempo · Takte** (Aufnahme im Projekttempo), **PLAY** oder **ENDE**. Rechtsklick auf die Aufnahme bietet Löschen und
+Rückgängig des letzten Durchlaufs. Wenn du die letzte zugehörige Loop-Spur löschst, verschwindet auch ihr Kanal.
+
+- **Tippen:** im Stillstand Wiedergabe (leere Schleife: Aufnahme), während der Wiedergabe Overdub, während der Aufnahme
+  wieder Wiedergabe.
+- **Doppelt tippen:** Stopp (das erste Tippen wird zurückgenommen).
+- **Halten (1,5 s):** Schleife löschen (rückgängig machbar).
+
+#### Fünf Schläge über vier Viervierteltakte
+
+Die erste Spur spielt 16 Schläge lang. Wähle eine zweite, leere Loop-Spur.
+Beide Spuren teilen sich das Tempo.
+
+- **Spontan** bei laufender Wiedergabe oder mit einer bereits aufgenommenen Spur
+  startet der erste Tritt die Aufnahme auf dem nächsten Schlag. Tritt kurz vor dem
+  sechsten Schlag erneut. Die Aufnahme schließt auf diesem Schlag und die fünf
+  aufgenommenen Schläge wiederholen sich sofort.
+- **Mit Vorgabe** öffnest du die Länge im Spurkopf und wählst **Schlaglänge vorgeben**
+  → **5/4** → **5/4** oder **5/4 ×2**. Ein Tritt startet an der nächsten Eins.
+  Nach fünf bzw. zehn Schlägen schließt die Aufnahme automatisch. Der Nenner kommt
+  aus der Projekttaktart. So kannst du in einem Achtel-Takt auch **7/8** wählen.
+  Eine Taktzahl im selben Menü hebt die Vorgabe auf der leeren Spur wieder auf.
+- **Durchlaufend** bleibt der Aufnahmebeginn der Bezugspunkt. Bei gemeinsamem Start
+  treffen sich fünf und 16 Schläge nach 80 Schlägen wieder. Beim Positionieren oder
+  Wiederholen eines Songbereichs bestimmt die Songposition die Stelle im Loop.
+- **An der Eins neu** beginnt in jedem Projekttakt wieder mit dem ersten Schlag.
+  Ein längerer Loop wird dabei unterbrochen, bei einem kürzeren bleibt der Rest
+  des Takts still. Die Wahl ist auch nach der Aufnahme im Längenmenü möglich.
+
+Overdub folgt der Länge dieser Spur. Für eine andere Länge lösche zuerst das
+Material. Eine Aufnahme ist auf 120 Sekunden begrenzt. Ältere Programmfassungen
+spielen eine Schlagaufnahme als einen Projekttakt ab.
+
+**Freie erste Aufnahme (ab 1.20.461):** Ist die Loop-Spur leer, ohne Schlagvorgabe und hat keine andere Loop-Spur Material, nimmt das erste
+Tippen sofort auf, ohne Takt. Das zweite Tippen schließt die Schleife und startet die Wiedergabe; das Projekttempo
+passt sich an (70–140 BPM). Ist die Phrase sehr kurz, füllt sie den Takt zwei- oder viermal hintereinander. Für
+das Pedal eignet sich ein Schaltpedal (Fußtaster); Zwischenwerte eines Expression-Pedals lösen keinen Tritt aus. Doppelt tippen oder halten verwirft die freie Aufnahme. Overdub beginnt genau beim Tritt und
+endet beim nächsten Tritt (ab 1.20.464).
+
+Zuweisungen gehören zum Projekt und lassen sich rückgängig machen. Ein Plug-in-Platz mit live gesteuertem Parameter
+zeigt im Kanalzug ein ◆. Fehlt das Plug-in (getauscht oder nicht installiert), bleibt die Zuweisung erhalten und
+steht als „ohne Ziel“ in der Liste.
+
 ---
 
 ## 12. Presets
@@ -438,16 +592,49 @@ Setze den Wert auf **−1**, um die Fernsteuerung zu deaktivieren.
 
 - **⌘S** oder Menü **File → Save Preset**
 - Wähle einen Dateinamen und Speicherort.
-- Das Preset enthält: alle 16 Patterns, den Song, alle Spuren, alle Steps, BPM und Swing.
+- Das Projekt enthält unter anderem die 16 Patterns, das Arrangement, die Spuren, Rack-Einstellungen, BPM und Swing. Bewahre auch die verwendeten Audiodateien auf.
 
 Ein orangefarbener Punkt neben dem Dateinamen zeigt an, dass es ungespeicherte Änderungen gibt.
 
 ### Projekt laden
 
-- **⌘O** oder Menü **File → Open Preset**
+- **⌘O** oder Menü **Ablage → Projekt öffnen…**
 - Wähle eine `.json`-Datei.
 - Wenn gerade abgespielt wird, wird die Wiedergabe gestoppt.
 - Alle aktuellen Daten werden durch das geladene Preset ersetzt.
+
+### Kanalzug-Einstellungen im Mixer
+
+Rechtsklick auf den Kanalnamen → **Kanalzug-Einstellung sichern…** legt eine
+`.fofstrip`-Datei im FoF-Ordner unter **Kanalzüge** ab. Mit **Kanalzug-Einstellung laden ▸**
+wählst du eine Datei aus der Liste oder über **Aus Datei…**. Unterordner erscheinen als
+Untermenüs. **Ordner zeigen** öffnet die Ablage im Finder.
+
+Gesichert werden Instrument und Renderrate eines Instrumentenkanals, Effekte in ihrer
+Reihenfolge samt Klang und Bypass, Kanal-EQ, Sends und Ausgang. Name, Farbe, Fader,
+Panorama, Mute, Solo, Automation und Controller-Zuweisungen bleiben beim Zielkanal.
+Ein neuer Effekt hat eine eigene Identität. Prüfe daher die bisherigen Zuweisungen nach dem Tausch.
+Auf Audio-, Loop- und Aux-Kanälen übernimmt eine Instrumenteneinstellung nur Effekte, EQ
+und Sends. Busse können selbst keine Sends haben. Eine Einstellung ohne Instrumentenkanal
+lässt das Instrument des Ziels stehen.
+
+Busse werden nach Namen gesucht. Fehlt ein eindeutiger Treffer, zeigt FoF die Namen an,
+überspringt die betroffenen Sends und behält bei einem ungeklärten Ausgang das bisherige Ziel.
+Lege den Bus bei Bedarf mit eindeutigem Namen an und lade erneut. Für einen Ausgangswechsel
+muss der Transport stehen. Fehlende Plug-ins behalten ihren Platz und ihren gespeicherten Zustand.
+
+### Einzelne Plug-in-Presets
+
+Rechtsklick auf ein geladenes Instrument oder einen Effekt → **Preset sichern…** oder
+**Preset laden ▸**. Die Befehle stehen auch in der Auswahlliste des Platzes. FoF schreibt
+`.aupreset` standardmäßig nach `~/Music/Audio Music Apps/Plug-In Settings/<Plug-in>/`,
+damit die Einstellungen zusammen mit denen von Logic liegen. Das Menü liest zusätzlich
+`~/Library/Audio/Presets/<Hersteller>/<Plug-in>/` und zeigt verfügbare Werks- und
+Nutzer-Presets der Audio Unit. Die Datei muss zu Typ, Subtyp und Hersteller passen.
+Externe Samples müssen weiterhin erreichbar sein.
+
+Taue eingefrorene Kanäle vor dem Laden auf. **⌘Z** nimmt das Laden eines ganzen
+Kanalzugs oder eines einzelnen Presets jeweils in einem Schritt zurück.
 
 ### Zuletzt geöffnete Dateien
 
@@ -456,7 +643,7 @@ Ein orangefarbener Punkt neben dem Dateinamen zeigt an, dass es ungespeicherte �
 
 ### Ältere Presets
 
-Presets aus früheren Versionen werden automatisch gelesen. Fehlende Felder bekommen Standardwerte. Ungültige Werte werden still korrigiert.
+Presets ab Version 1.16 werden gelesen. Fehlen neuere, freiwillige Felder, bekommen sie Standardwerte; ungültige Werte werden korrigiert. Presets vor Version 1.16 lädt FoF nicht.
 
 ---
 
@@ -473,7 +660,7 @@ So kannst du schnell Variationen erstellen: Pattern A kopieren, in Pattern B ein
 
 ### Einfacher Groove
 
-1. Erstelle eine Drum-Spur: Setze den MIDI-Kanal auf **10**.
+1. Aktiviere **Drum-Spur** im Spurmenü. Wähle für ein externes GM-Schlagzeug Kanal 10.
 2. Setze Kick auf Steps 1, 5, 9, 13.
 3. Setze Snare auf Steps 5 und 13.
 4. Setze Hi-Hat auf alle geraden Steps (2, 4, 6, 8, ...).
@@ -505,7 +692,7 @@ So kannst du schnell Variationen erstellen: Pattern A kopieren, in Pattern B ein
 
 1. Bereite Patterns vor (A = Intro, B = Verse, C = Chorus, D = Break).
 2. Starte Playback auf Pattern A.
-3. Klicke auf **B** — der Wechsel passiert am nächsten Taktanfang.
+3. Wähle **Am nächsten Taktstrich** und klicke auf **B**. Der Wechsel erfolgt am Taktanfang.
 4. Mute und Unmute einzelne Spuren live mit dem **M-Button** oder per MIDI-Controller (CC Remote).
 
 ---
@@ -529,7 +716,7 @@ So kannst du schnell Variationen erstellen: Pattern A kopieren, in Pattern B ein
 
 ### Typische Fehler vermeiden
 
-- **Kein Sound?** Prüfe: MIDI-Output gewählt? Richtiger MIDI-Kanal? Empfänger auf dem gleichen Kanal?
+- **Kein Sound?** Prüfe im Spurkopf den Ausgang. Bei externem MIDI müssen Gerät und Empfangskanal stimmen. Im Rack prüfst du Instrument, Stummschaltung und Pegel.
 - **Pattern klingt anders als erwartet?** Prüfe, ob du im richtigen Pattern bist (A–P).
 - **Steps klingen zu lang/kurz?** Prüfe den Gate-Wert im Step-Editor.
 - **Spur klingt nicht?** Prüfe den Mute-Status (M-Button) und Solo-Status anderer Spuren.
@@ -542,8 +729,8 @@ So kannst du schnell Variationen erstellen: Pattern A kopieren, in Pattern B ein
 |--------|--------|
 | **Leertaste** | Play / Stop |
 | **⌘S** | Preset speichern |
-| **⌘O** | Preset öffnen |
-| **⌘1 / ⌘2 / ⌘3 / ⌘4** | Pattern A / B / C / D wählen |
+| **⌘O** | Projekt öffnen |
+| **⌘1 bis ⌘9** | Pattern A bis I wählen |
 | **⌥1 / ⌥2 / ⌥3 / ...** | Track 1 / 2 / 3 / ... muten |
 | **⌘⌥C** | Pattern kopieren |
 | **⌘⌥V** | Pattern einfügen |
@@ -561,22 +748,22 @@ So kannst du schnell Variationen erstellen: Pattern A kopieren, in Pattern B ein
 ## 17. Die Oberfläche im Überblick
 
 ### Transportleiste (oben)
-
+Wichtige Bedienelemente
 Von links nach rechts:
 
 1. **Logo & Dateiname** — zeigt den aktuellen Preset-Namen und einen Punkt bei ungespeicherten Änderungen
 2. **Play/Stop** — startet oder stoppt die Wiedergabe
 3. **BPM** — Tempo-Regler (20–300), mit Fein-Buttons (▲/▼) und TAP-Button
 4. **Swing** — Swing-Regler (0–100%)
-5. **Pattern** — 4 Buttons (A, B, C, D) für die Pattern-Auswahl
+5. **Pattern** — A bis P in zwei Reihen
 6. **Clock** — INT (interner Takt) oder EXT (externer MIDI-Takt)
 7. **Learn** — MIDI-Learn ein/aus
 8. **Width** — Schieberegler für die visuelle Step-Breite
 9. **Settings** — öffnet die Einstellungen
 
-### Spur-Header (links)
+### Spurkopf (links)
 
-Jede Spur zeigt links:
+Je nach Spurtyp findest du links folgende Bedienelemente.
 
 - **Spurname** (editierbar)
 - **M** (Mute) und **S** (Solo)
@@ -588,7 +775,7 @@ Jede Spur zeigt links:
 
 ### Step-Grid (Mitte)
 
-Die Steps als farbige Kästchen. Goldene vertikale Linien markieren jeden 4. Step (Beat-Raster).
+Die Steps als farbige Kästchen. Die Rasterlinien helfen bei der Orientierung im Takt.
 
 ### Stretch-Handle (rechts pro Spur)
 
@@ -621,17 +808,16 @@ Erreichbar über das Regler-Symbol oben rechts:
 ## 19. Bekannte Einschränkungen
 
 - **Externer Clock-Modus:** Bei sehr schnellem Start/Stop vom externen Master kann es in seltenen Fällen zu einer kurzen Verzögerung beim Stoppen kommen.
-- **Extreme Einstellungen:** Bei 300 BPM mit 8 Spuren, 8-Noten-Akkorden und 4-fach-Ratchets auf allen Steps wird die MIDI-Datenmenge sehr hoch. In diesem Fall können einzelne Display-Updates kurz aussetzen — die Musik läuft unverändert weiter.
-- **MIDI-Gerätewechsel:** Nach Abziehen eines MIDI-Geräts muss der Ausgang manuell neu gewählt werden. Es gibt keinen automatischen Reconnect.
+- **Hohe Last** durch viele gleichzeitige Anschläge und Ratchets kann die Anzeige verzögern. Prüfe bei Aussetzern auch die MIDI- und Audioausgabe.
 - **Sprache:** Die App unterstützt Englisch und Deutsch. Andere Sprachen sind nicht verfügbar.
 
 ---
 
 ## 20. Systemanforderungen
 
-- **macOS** (native App)
-- MIDI-Ausgang: externes MIDI-Interface, virtueller MIDI-Port, oder DAW mit MIDI-Routing
-- Kein Audio-Interface nötig (die App erzeugt keine Klänge, nur MIDI-Daten)
+- macOS ab 12
+- Für externe MIDI-Spuren ein MIDI-Interface oder ein virtueller Port mit passendem Empfänger
+- Für Instrumente im Rack und Audiospuren ein Audioausgang, für Audioaufnahmen zusätzlich ein Eingang
 
 ---
 

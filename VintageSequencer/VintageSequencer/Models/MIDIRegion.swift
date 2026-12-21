@@ -41,6 +41,12 @@ enum MIDITime {
     static let maxRawEventsPerLane = 131_072
     /// Höchstzahl der beim Bau besuchten Noten einer Spur (Arbeitsgrenze auf Main, R29c-04).
     static let maxScanNotesPerLane = 1_048_576
+    /// Lineare MIDI-Spur (Etappe 5, v1.20.220): Regionen über das ganze Stück — 64 Szenen zu 64 Takten der längsten
+    /// Taktart (16/2 = 32 Viertel, R11a-11).
+    static let maxLinearSixteenths = 64 * 64 * 32 * 4
+    static let maxLinearTicks = maxLinearSixteenths * ticksPerSixteenth                 // 125.829.120 (131.072 Viertel)
+    /// Ereignisse einer linearen Spur im Snapshot (das ganze Stück statt einer Schleife).
+    static let maxEventsPerLinearLane = 262_144
 }
 
 /// Eine Note in einer Region: Beginn ab Regionsanfang und Länge in Ticks.
@@ -57,9 +63,9 @@ struct MIDINote: Equatable, Identifiable, Sendable {
 
     var end: Int { start + length }
 
-    mutating func clamp() {
-        start = max(0, min(MIDITime.maxLoopTicks, start))
-        length = max(1, min(MIDITime.maxLoopTicks, length))
+    mutating func clamp(maxTicks: Int = MIDITime.maxLoopTicks) {
+        start = max(0, min(maxTicks, start))
+        length = max(1, min(maxTicks, length))
         pitch = max(0, min(127, pitch))
         velocity = max(1, min(127, velocity))
     }
@@ -72,6 +78,7 @@ struct MIDIRegion: Equatable, Identifiable, Sendable {
     var start: Int
     var length: Int
     var notes: [MIDINote]
+    var takes: RegionTakes<MIDIRegion>?
     var isMuted = false
 
     init(id: UUID = UUID(), name: String, start: Int, length: Int, notes: [MIDINote] = [], isMuted: Bool = false) {
@@ -80,18 +87,19 @@ struct MIDIRegion: Equatable, Identifiable, Sendable {
 
     var end: Int { start + length }
 
-    mutating func clamp() {
-        start = max(0, min(MIDITime.maxLoopTicks, start))
-        length = max(MIDITime.ticksPerSixteenth, min(MIDITime.maxLoopTicks, length))
+    /// `maxTicks`: Schleife (64 Takte) bzw. lineare Spur (`maxLinearTicks`).
+    mutating func clamp(maxTicks: Int = MIDITime.maxLoopTicks) {
+        start = max(0, min(maxTicks, start))
+        length = max(MIDITime.ticksPerSixteenth, min(maxTicks, length))
         name = String(name.prefix(40))
-        for i in notes.indices { notes[i].clamp() }
+        for i in notes.indices { notes[i].clamp(maxTicks: maxTicks) }
         notes.sort { ($0.start, $0.pitch) < ($1.start, $1.pitch) }
     }
 
     /// Lage und Länge in den fachlichen Grenzen; die Mengen bleiben (siehe `fitsLimits`).
-    static func clamped(_ regions: [MIDIRegion]) -> [MIDIRegion] {
+    static func clamped(_ regions: [MIDIRegion], maxTicks: Int = MIDITime.maxLoopTicks) -> [MIDIRegion] {
         var out = regions
-        for i in out.indices { out[i].clamp() }
+        for i in out.indices { out[i].clamp(maxTicks: maxTicks) }
         return out
     }
 
@@ -103,9 +111,10 @@ struct MIDIRegion: Equatable, Identifiable, Sendable {
 
 // Dateiformat: kompakt, Noten als [Beginn, Länge, Ton, Anschlag].
 extension MIDIRegion: Codable {
-    enum CodingKeys: String, CodingKey { case id, name, start, length, notes, muted }
+    enum CodingKeys: String, CodingKey { case id, name, start, length, notes, muted, takes }
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encodeIfPresent(takes, forKey: .takes)
         try c.encode(id, forKey: .id)
         try c.encode(name, forKey: .name)
         try c.encode(start, forKey: .start)
@@ -131,6 +140,7 @@ extension MIDIRegion: Codable {
             return MIDINote(start: a[0], length: a[1], pitch: a[2], velocity: a[3])
         }
         isMuted = ((try? c.decodeIfPresent(Bool.self, forKey: .muted)) ?? nil) ?? false
+        try readTakes(.takes, from: c, decoder: decoder)
     }
 }
 
@@ -177,7 +187,8 @@ extension LaneData {
     private func midiEventsBudgetedUncached() -> (events: [MIDIEventSnapshot], loopPulses: Int, dropped: Int, scanCapped: Bool) {
         let (raw, loopPulses, rawDropped, scanCapped) = midiEventsRaw()
         var out: [MIDIEventSnapshot] = []
-        out.reserveCapacity(min(raw.count, MIDITime.maxEventsPerLane))
+        let maxEvents = isLinear ? MIDITime.maxEventsPerLinearLane : MIDITime.maxEventsPerLane
+        out.reserveCapacity(min(raw.count, maxEvents))
         var dropped = rawDropped
         var i = 0
         while i < raw.count {
@@ -190,7 +201,7 @@ extension LaneData {
             for e in group {
                 if let l = last, l.fraction == e.fraction, l.pitch == e.pitch { dropped += 1; continue }
                 last = e
-                guard kept < MIDITime.maxNotesPerPulse, out.count < MIDITime.maxEventsPerLane else { dropped += 1; continue }
+                guard kept < MIDITime.maxNotesPerPulse, out.count < maxEvents else { dropped += 1; continue }
                 out.append(e); kept += 1
             }
             i = j
@@ -219,7 +230,7 @@ extension LaneData {
                 guard n.start < limit, n.length > 0 else { continue }
                 visits += 1
                 guard visits <= MIDITime.maxScanNotesPerLane else { scanCapped = true; break scan }
-                guard out.count < MIDITime.maxRawEventsPerLane else { dropped += 1; continue }
+                guard out.count < (isLinear ? MIDITime.maxEventsPerLinearLane * 4 : MIDITime.maxRawEventsPerLane) else { dropped += 1; continue }
                 let on = r.start + n.start
                 let off = min(on + n.length, regionEnd)
                 out.append(MIDIEventSnapshot(pulse: on / MIDITime.ticksPerPulse,

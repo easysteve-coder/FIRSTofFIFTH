@@ -37,6 +37,18 @@ struct AUEventQueueTests {
         #expect(render(q, start: 15_360) == [Out(offset: 0, b0: 0x90, b1: 61)])
     }
 
+    /// Ausgleich bis 250 ms (v1.20.231): CHIMERA meldet im Beatbox-Modus 180 ms; das Ereignis geht ganz um diese
+    /// Latenz früher in den Renderweg.
+    @Test func largeInstrumentLatencyIsFullyCompensated() {
+        #expect(InstrumentRack.maxRouteCompensation >= 0.2)
+        let q = activeQueue()
+        let lat: UInt64 = 1_800_000                          // 180 ms bei 10 Ticks je µs angenommen
+        q.setLatencyAdvance(lat)
+        q.pushFromTick(0x90, 60, 100, at: 2_000_000)       // → 200_000
+        #expect(render(q, start: 0).isEmpty)
+        #expect(render(q, start: 199_680) == [Out(offset: 32, b0: 0x90, b1: 60)], "(200000 − 199680) / 10")
+    }
+
     /// Ein Ereignis erscheint in dem Block, in dessen Fenster seine Host-Zeit fällt, am
     /// passenden Sample-Offset — nicht früher.
     @Test func eventLandsInItsBlockAtTheRightSampleOffset() {
@@ -114,8 +126,11 @@ struct AUEventQueueTests {
         #expect(q._pendingCount == AUEventQueue.pendingCapacity)
         #expect(q._backlogCount >= 1)
         // Zur Zeit: alles Übernommene, in Ankunftsreihenfolge, nichts doppelt.
+        // Je Block höchstens `pendingCapacity` Entnahmen: so viele Blöcke, dass alles herauskommt.
         var delivered = 0
-        for k in 0..<4 { delivered += render(q, start: future + UInt64(k) * 5_120).count }
+        for k in 0..<(AUEventRing.capacity / AUEventQueue.pendingCapacity + 4) {
+            delivered += render(q, start: future + UInt64(k) * 5_120).count
+        }
         #expect(delivered == accepted)
     }
 
@@ -716,9 +731,9 @@ struct AUEventQueueTests {
         for _ in 0..<4 { t += pulse; engine._rt3aDriveOneExternalTick(at: t) }
         #expect(engine._noteBookPendingOff(channel: 1, note: 50, route: route) != 0,
                 "abgewiesenes Off bleibt im Buch")
-        // Platz schaffen: Ring leeren. Nächster Tick sendet das Off.
+        // Platz schaffen: Ring leeren (je Block höchstens `pendingCapacity`). Nächster Tick sendet das Off.
         var offs = 0
-        for _ in 0..<4 {
+        for _ in 0..<(AUEventRing.capacity / AUEventQueue.pendingCapacity + 2) {
             q.render(hostStart: 0, hostValid: false, frames: 512, ticksPerFrame: 1) { _, b in
                 if b & 0xF0 == 0x80, (b >> 8) & 0x7F == 50 { offs += 1 }
             }

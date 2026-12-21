@@ -260,12 +260,27 @@ struct TrackSnapshot: Sendable {
     /// Humanize (v1.20.114): größte zufällige Zeitabweichung in Sekunden und Anschlagabweichung.
     let humanTime:     Double
     let humanVelocity: Int
+    /// Würfelart (v1.20.199): 0 = lebendig (Tick-PRNG), sonst Startwert der festen Folge (`RTRandom.keyed`).
+    let diceSeed:      UInt64
+    /// Arrangement (v1.20.165): so viele Pulse ist der Zyklus dieser Spur am Beginn des Abschnitts
+    /// schon gelaufen (Clip-Phase); 0 = beginnt mit dem Abschnitt.
+    var phaseLead:     Int = 0
+    /// Die Spur lag direkt davor im selben Clip (gleiche Spur, Szene folgt ohne Sprung): beim
+    /// Wechsel läuft ihre Runtime weiter statt neu einzusteigen.
+    var continues:     Bool = false
+    /// Spur eines eingefrorenen Kanals, deren Take sie ersetzt (v1.20.209): der Tick meldet ihren Ursprung, die
+    /// Freeze-Spur desselben Kanals folgt ihm.
+    var feedsFreeze:   Bool = false
+    /// Fenster im Abschnitt (Lineare Basis L3a, v1.20.342): nil = ganzer Abschnitt (Altpfad). Sonst löst die Spur nur in
+    /// [from, to) Pulsen ab Abschnittsanfang aus und steigt beim ersten Puls darin an der Lage ihres Zyklus ein.
+    var window:        SectionWindow? = nil
 
     init(lane: LaneSnapshot, midiChannel: Int, isMuted: Bool, isSolo: Bool,
          timingOffset: Double, slot: Int = -1, epoch: UInt32 = 0, route: Int = -1,
          routeEpoch: UInt32 = 0, parameter: ParameterTarget? = nil, ccUnresolved: Bool = false,
          isAudioLoop: Bool = false, recordIdent: (hi: UInt64, lo: UInt64) = (0, 0),
-         humanize: Humanize = Humanize()) {
+         humanize: Humanize = Humanize(), diceSeed: UInt64 = 0) {
+        self.diceSeed = diceSeed
         self.humanTime = humanize.time
         self.humanVelocity = humanize.velocity
         self.isAudioLoop = isAudioLoop
@@ -291,9 +306,23 @@ struct PatternSnapshot: Sendable {
     let meter:   TimeSignature
     /// Pattern-Platz 0…15 (Anzeige des Abschnitts); −1 = unbekannt.
     let pattern: Int
+    /// Kennung des Stumm-/Solo-Stands, mit dem diese Fassung gebaut wurde (Performance aufnehmen, R37-03): reist mit
+    /// der Fassung, auch in Vorgängerlinien.
+    let perfStamp: UInt32
+    /// Tempo dieses Abschnitts (Etappe 8a); 0 = Tempo des Bundles (Projekt bzw. Regler).
+    var bpm: Double = 0
+    /// Exklusives natürliches Ende des Laufs dieser Fassung in ungefalteten Song-Pulsen (Kartenlauf, R46-01), ohne
+    /// Cycle. Rückhalt für eine gehaltene Linie; sonst prüft der Tick am Plan (R47-01). −1 = kein Ende (ohne Karte,
+    /// einheitlicher Loop).
+    var songRunEnd: Int = -1
+    /// Cycle-Ende in Song-Pulsen, wenn es im Lauf dieser Fassung liegt; gilt nur bei einem Eintritt davor (R47-01).
+    var songCycleEnd: Int = -1
+    /// Im direkten Lauf erreichte technische Grenze (Z2a-2d): neuer Abschnitt für Takt, Tempo und Host, aber keine
+    /// musikalische Neuaktivierung (Aufnahme und Spuren laufen weiter).
+    var technicalEntry = false
 
-    init(tracks: [TrackSnapshot], hasSolo: Bool, meter: TimeSignature = .common, pattern: Int = -1) {
-        self.tracks = tracks; self.hasSolo = hasSolo; self.meter = meter; self.pattern = pattern
+    init(tracks: [TrackSnapshot], hasSolo: Bool, meter: TimeSignature = .common, pattern: Int = -1, perfStamp: UInt32 = 0) {
+        self.tracks = tracks; self.hasSolo = hasSolo; self.meter = meter; self.pattern = pattern; self.perfStamp = perfStamp
     }
 }
 
@@ -310,6 +339,100 @@ struct PatternSnapshot: Sendable {
 /// zu werden. Der frühere Direktzugriff war ein Cross-Thread-Datenrennen
 /// (Main-Thread schreibt, Tick-Thread liest ungeschützt). Publiziert wird
 /// bei Swing-Änderung über den `presetEditorState.$swing`-Sink.
+/// Lineare MIDI-Spur im Snapshot (Etappe 5, v1.20.220): Ereignisse nach Lage im Stück (Song-Puls ab Takt 1),
+/// sortiert. Der Tick spielt je Puls die Ereignisse am Song-Puls dieses Pulses (dieselbe Lage wie die lineare
+/// Audiospur); ohne Song-Lauf schweigen sie.
+struct LinearMIDISnapshot: Sendable {
+    let events: [MIDIEventSnapshot]
+    let route: Int
+    let routeEpoch: UInt32
+    let midiChannel: Int
+    let isMuted: Bool
+    let isSolo: Bool
+    /// Volle Spurkennung für die MIDI-Aufnahme (Etappe 5b): der Tick meldet für die aufnehmende Spur je Puls die Lage.
+    var recordHi: UInt64 = 0
+    var recordLo: UInt64 = 0
+}
+
+/// Lautstärke-Hüllkurve eines Kanals für den Tick (v1.20.240): Punkte nach Lage (Song-Pulse), Wert als Faktor der
+/// Automationsstufe (0 … 1), „Halten“ je Punkt. Unveränderlich, von Main gebaut.
+struct AutomationSnapshot: Sendable {
+    let slot: Int
+    /// Spur der Stufe (0 Lautstärke, 1 Panorama; v1.20.243).
+    var lane: Int = 0
+    /// Belegung des Slots (Epoche der Notenqueue), an die die Stufe gebunden ist (R18-03).
+    var epoch: UInt32 = 0
+    /// Revision dieser Kurve (R19-08): eine Änderung ist ein Schnitt nur für diesen Kanal.
+    var revision: UInt32 = 0
+    let pulses: [Double]
+    let values: [Float]
+    let hold: [Bool]
+
+    /// Index des letzten Punkts mit Lage ≤ p (−1 = davor). Binär, ohne Allokation.
+    func index(atOrBefore p: Double) -> Int {
+        var lo = 0, hi = pulses.count - 1, r = -1
+        while lo <= hi { let m = (lo + hi) >> 1; if pulses[m] <= p { r = m; lo = m + 1 } else { hi = m - 1 } }
+        return r
+    }
+    /// Wert an der Lage; `left`: Grenzwert von links (an einem Halte-Sprung der alte Wert).
+    func value(at p: Double, left: Bool = false) -> Float {
+        guard !pulses.isEmpty else { return 1 }
+        var i = index(atOrBefore: p)
+        if left, i >= 0, pulses[i] == p { i -= 1 }
+        if i < 0 { return values[0] }
+        if i >= pulses.count - 1 { return values[pulses.count - 1] }
+        if hold[i] || pulses[i + 1] <= pulses[i] { return values[i] }
+        let f = Float((p - pulses[i]) / (pulses[i + 1] - pulses[i]))
+        return values[i] + (values[i + 1] - values[i]) * f
+    }
+}
+
+/// Hüllkurve eines Plug-in-Parameters (v1.20.251, Abstimmung 19): Kurve normiert 0 … 1, aufgelöstes Ziel.
+struct ParamAutomationSnapshot: Sendable {
+    let curve: AutomationSnapshot          // `slot`/`lane` unbenutzt; Werte 0 … 1
+    /// Warteschlange des Plug-ins: Effekt-Platz in `effectQueues`, −1 = Instrument des Kanals `route`.
+    let queue: Int
+    let route: Int
+    /// Belegung des Plug-ins (Epoche seiner Warteschlange).
+    let epoch: UInt32
+    /// Platz im Automationseingang des Plug-ins (0 ..< `ParamAutomationInput.targets`), stabil je Ziel und Instanz.
+    let target: Int
+    /// Generation der Bindung dieses Platzes (Main legt den Bindungsbefehl vor der Veröffentlichung ab, R26-03).
+    var gen: UInt32 = 0
+    let address: UInt64
+    let min: Float
+    let max: Float
+    /// Darf gleiten (Plug-in meldet Rampen); sonst nur Sprünge an den Punkten (Stephan 2026-12-08: „nur Stufen“).
+    let rampable: Bool
+    /// Handwert in der Einheit des Parameters (Rückgabe), nil = keiner bekannt (dann keine Rückgabe).
+    let hand: Float?
+    var discrete = false
+    @inline(__always) func scaled(_ v: Float) -> Float {
+        let raw = min + (max - min) * Swift.max(0, Swift.min(1, v))
+        return discrete ? raw.rounded() : raw
+    }
+}
+
+/// MIDI-CC-Kurve eines Kanals für den Tick (Plan B3, v1.20.386): ganze Song-Pulse, Werte 0 … 127 oder −1 (Ende).
+/// `index` ist ein stabiler Platz in den Tick-Tabellen (0 ..< `maxEntries`), `bind` wechselt bei jeder Änderung von
+/// Inhalt, Slot oder Belegung (global eindeutig): dann stellt der Tick den gültigen Wert einmal neu her.
+struct CCAutomationSnapshot: Sendable {
+    static let maxEntries = 64
+    let index: Int
+    let route: Int
+    let epoch: UInt32
+    let number: UInt8
+    let bind: UInt32
+    let pulses: [Int]
+    let values: [Int16]
+    /// Wert an der Lage: −1 vor dem ersten Punkt und ab einem Endpunkt. Binär, ohne Allokation.
+    func value(at p: Int) -> Int16 {
+        var lo = 0, hi = pulses.count - 1, r = -1
+        while lo <= hi { let m = (lo + hi) >> 1; if pulses[m] <= p { r = m; lo = m + 1 } else { hi = m - 1 } }
+        return r < 0 ? -1 : values[r]
+    }
+}
+
 struct PlaybackStateBundle: Sendable {
     let snapshot: PatternSnapshot
     let bpm:      Double
@@ -340,7 +463,46 @@ struct PlaybackStateBundle: Sendable {
     struct PlanStep: Sendable {
         let snapshot:      PatternSnapshot
         let switchAtPulse: Int
+        /// Einstieg so viele Pulse nach dem Szenenanfang (v1.20.164, Cycle/Positionieren).
+        var entryOffset:   Int = 0
+        /// Song-Puls des Szenenanfangs dieses Schritts (v1.20.167, lineare Audiospur); −1 = kein Song.
+        var songBase:      Int = -1
+        /// Dieser Schritt ist ein Sprung (Positionieren hinter Brückenschritten, Codex 119-1).
+        var jump:          Bool = false
     }
+
+    /// Einstieg von `queued` (v1.20.164): Pulse nach dem Szenenanfang; die Spuren steigen an
+    /// dieser Lage ein (`TickKernel.join`), MIDI-Schleifen rechnen ab dem verschobenen Ursprung.
+    let queuedEntryOffset: Int
+    /// Sitzungsbeginn mitten im Stück (v1.20.164, Startposition): Lage des ersten Pulses im
+    /// ersten Abschnitt (Pulse nach dessen Anfang) und Taktnummer des ersten Pulses. Der Tick
+    /// liest beides nur beim Beginn einer Sitzung.
+    let startOffset: Int
+    let startBar:    Int
+    /// Lage im Stück (v1.20.167): Song-Puls des Szenenanfangs beim Sitzungsbeginn und beim
+    /// vorgemerkten Wechsel (−1 = kein Song); `songPulses` > 0: das Stück läuft rundum (Loop).
+    let startSongBase:  Int
+    let queuedSongBase: Int
+    let songPulses:     Int
+    /// Song-Lauf aktiv (R2-05): sonst setzt der Tick die Lage im Stück auf −1 (Song im Lauf aus).
+    let songOn:         Bool
+    /// Lineare MIDI-Spuren (Etappe 5). Ihre Solo-Schalter stecken in `hasSolo` jedes Pattern-Snapshots.
+    let linear:         [LinearMIDISnapshot]
+    /// Lautstärke-Hüllkurven (v1.20.240) und ihre Revision (jede Änderung ist ein Schnitt, R18-02).
+    let automation:     [AutomationSnapshot]
+    let automationRevision: UInt32
+    /// Hüllkurven von Plug-in-Parametern (v1.20.251).
+    let paramAutomation: [ParamAutomationSnapshot]
+    /// MIDI-CC-Kurven an Instrumente (Plan B3, v1.20.386), höchstens `CCAutomationSnapshot.maxEntries`.
+    let ccAutomation: [CCAutomationSnapshot]
+    /// Eine hörbare lineare Spur steht auf Solo; der Tick nimmt das nur in die Solo-Menge, solange der Song lineare
+    /// Spuren spielt (R11b-03). `PatternSnapshot.hasSolo` enthält nur Pattern-Spuren.
+    let linearSolo:     Bool
+    /// Song im Lauf eingeschaltet (Zähler, R11c-09): ändert er sich, gibt der Tick die bisherige Lage im Stück sofort auf.
+    let songEntryEpoch: UInt32
+    /// Der vorgemerkte Wechsel ist ein Sprung (Positionieren, R11c-05): lineare Aufnahme beginnt dort einen neuen Lauf,
+    /// auch wenn die Lage lückenlos weitergeht.
+    let queuedJump:     Bool
 
     /// Anzahl vorausgeplanter Wechsel (`queued` + `later`).
     var planCount: Int { queued == nil ? 0 : 1 + later.count }
@@ -357,6 +519,18 @@ struct PlaybackStateBundle: Sendable {
     @inline(__always)
     func switchPulse(_ k: Int) -> Int { k == 1 ? switchAtPulse : later[k - 2].switchAtPulse }
 
+    /// Einstieg in die Aktivierung `serial + k` (k ≥ 1), Pulse nach dem Szenenanfang.
+    @inline(__always)
+    func entryOffset(_ k: Int) -> Int { k == 1 ? queuedEntryOffset : later[k - 2].entryOffset }
+
+    /// Song-Puls des Szenenanfangs der Aktivierung `serial + k` (k ≥ 1); −1 = kein Song.
+    @inline(__always)
+    func songBase(_ k: Int) -> Int { k == 1 ? queuedSongBase : later[k - 2].songBase }
+
+    /// Aktivierung `serial + k` (k ≥ 1) ist ein Sprung (Bedienauftrag, kein Pflichtwechsel).
+    @inline(__always)
+    func isJump(_ k: Int) -> Bool { k == 1 ? queuedJump : (k >= 2 && k - 2 < later.count && later[k - 2].jump) }
+
     // MARK: Identität (v1.15.2, Codex R1/R6/R7)
 
     /// Wiedergabe-Sitzung. Getrennt von der Aktivierungsnummer: eine neue Sitzung erkennt der
@@ -372,16 +546,41 @@ struct PlaybackStateBundle: Sendable {
     let prevPlanID: UInt32
     let prevBase:   Int
     let prevSteps:  [PatternSnapshot]
+    /// Weitere Vorgänger-Linien (v1.20.169, Codex R3-03), jüngste zuerst: so lange mitgeführt, bis ein
+    /// nach ihrer Ablösung begonnener Tick abgeschlossen ist — auch über wiederholte Publikationen.
+    struct PrevLine: Sendable { let id: UInt32; let base: Int; let steps: [PatternSnapshot] }
+    let olderLines: [PrevLine]
     /// Puls, auf dem nach dem letzten geplanten Schritt der nächste Wechsel fällig wäre
     /// (−1 = keiner). Erreicht der Tick ihn ohne neuen Plan: Horizont erschöpft (gezählt).
     let planEndPulse: Int
+    /// `planEndPulse` stammt aus einem abgeschnittenen Bedienschritt (Locate ohne freie Slots, R49-02): keine Pflichtkante.
+    let planEndIsOperator: Bool
+    /// Fassung der `TempoMap` der Sitzung (0 = ohne Karte); der Tick trägt sie in die Song-Puls-Belege (Schritt 3).
+    let tempoMap: UInt64
+    /// Tempo für einen EXT-Tick (R65/R66): die Schätzung des Masters bzw. das zuletzt unter EXT veröffentlichte Tempo.
+    /// `bpm` ist das Tempo für einen INT-Tick (Projekttempo bzw. INT-Wiedergabetempo). Jeder Tick nimmt das Tempo seiner
+    /// zugelassenen Quelle — unabhängig davon, unter welcher Quelle Main das Bundle veröffentlicht hat. 0 = wie `bpm`.
+    let extBPM: Double
+    /// Song mit Bereichen in Abschnitten (L3b, Codex 82-2/83-5): Pflichtkanten (Wechsel, Cycle, Horizont) werden auch ohne
+    /// Tempokarte geprüft — der Tick findet Bereiche über die Lage im gespielten Abschnitt, ein verpasster Wechsel spielte
+    /// sonst Material außerhalb der Strecke.
+    let strictEdges: Bool
 
     init(snapshot: PatternSnapshot, bpm: Double, swing: Double, meter: TimeSignature = .common,
          switchOnBar: Bool = false, serial: Int = 0, queued: PatternSnapshot? = nil,
          switchAtPulse: Int = -1, stopAtPulse: Int = -1, later: [PlanStep] = [],
          session: UInt32 = 0, planID: UInt32 = 0,
-         prevPlanID: UInt32 = 0, prevBase: Int = 0, prevSteps: [PatternSnapshot] = [],
-         planEndPulse: Int = -1) {
+         prevPlanID: UInt32 = 0, prevBase: Int = 0, prevSteps: [PatternSnapshot] = [], olderLines: [PrevLine] = [],
+         planEndPulse: Int = -1, queuedEntryOffset: Int = 0, startOffset: Int = 0, startBar: Int = 0,
+         startSongBase: Int = -1, queuedSongBase: Int = -1, songPulses: Int = 0, songOn: Bool = false,
+         linear: [LinearMIDISnapshot] = [], songEntryEpoch: UInt32 = 0, queuedJump: Bool = false,
+         automation: [AutomationSnapshot] = [], automationRevision: UInt32 = 0,
+         paramAutomation: [ParamAutomationSnapshot] = [], ccAutomation: [CCAutomationSnapshot] = [], tempoMap: UInt64 = 0, planEndIsOperator: Bool = false,
+         extBPM: Double = 0, strictEdges: Bool = false) {
+        self.strictEdges = strictEdges
+        self.tempoMap = tempoMap
+        self.extBPM = extBPM
+        self.planEndIsOperator = planEndIsOperator
         self.snapshot = snapshot; self.bpm = bpm; self.swing = swing; self.meter = meter
         self.switchOnBar = switchOnBar
         self.serial = serial; self.queued = queued
@@ -389,7 +588,28 @@ struct PlaybackStateBundle: Sendable {
         self.later = queued == nil ? [] : later
         self.session = session; self.planID = planID
         self.prevPlanID = prevPlanID; self.prevBase = prevBase; self.prevSteps = prevSteps
+        self.olderLines = olderLines
         self.planEndPulse = planEndPulse
+        self.queuedEntryOffset = queued == nil ? 0 : max(0, queuedEntryOffset)
+        self.startOffset = max(0, startOffset)
+        self.startBar = max(0, startBar)
+        self.startSongBase = startSongBase
+        self.queuedSongBase = queued == nil ? -1 : queuedSongBase
+        self.songPulses = max(0, songPulses)
+        self.songOn = songOn
+        self.linear = linear
+        self.automation = automation
+        self.automationRevision = automationRevision
+        self.paramAutomation = paramAutomation
+        self.ccAutomation = Array(ccAutomation.prefix(CCAutomationSnapshot.maxEntries))
+        self.linearSolo = linear.contains { $0.isSolo }
+        self.songEntryEpoch = songEntryEpoch
+        self.queuedJump = queued == nil ? false : queuedJump
+    }
+
+    /// Alle Vorgänger-Linien, jüngste zuerst (Main, Weitergabe an den Nachfolger).
+    var predecessorLines: [PrevLine] {
+        (prevPlanID != 0 ? [PrevLine(id: prevPlanID, base: prevBase, steps: prevSteps)] : []) + olderLines
     }
 
     /// Alle geplanten Snapshots (für `prevSteps` des Nachfolgers). Main.
@@ -447,6 +667,19 @@ final class PlaybackBundleBox: @unchecked Sendable {
 /// Beim ersten Advance wird -1 → 0 (Forward/PingPong) bzw. → n-1 (Reverse),
 /// sodass der erste ausgelöste Step korrekt Step 0 (bzw. Step n-1 bei Reverse) ist.
 /// (B2 — Off-by-one-Fix)
+/// Bereiche einer Spur im Abschnitt (L3a/L3b): Pulse ab dem Anfang des gespielten Abschnitts, aufsteigend, durch Lücken
+/// getrennt. Fensterabschnitte verschmelzen nie (`Song.windowsRepeat`), die Lage im Abschnitt ist also immer
+/// `pulse − rtPhaseOrigin`. Auf Main gebaut, im Tick nur gelesen.
+struct SectionWindow: Sendable, Equatable {
+    struct Span: Sendable, Equatable {
+        let from: Int
+        let to: Int
+        /// Lage des Zyklus bei `from`.
+        let lead: Int
+    }
+    let spans: ContiguousArray<Span>
+}
+
 struct TrackRuntime {
     var currentStep:       Int    = -1
     var pulseAccumulator:  Double = 0.0
@@ -457,4 +690,21 @@ struct TrackRuntime {
     /// einer vollen Step-Länge). Damit fällt Step 1 auf den ersten Clock-Puls nach
     /// MIDI-Start bzw. exakt auf die Patterngrenze.
     var armed:             Bool   = true
+    /// Ursprung des Zyklus in Sitzungspulsen (v1.20.165): MIDI- und Freeze-Lage rechnen ab hier.
+    var origin:            Int    = 0
+    /// Zahl der seit `origin` ausgelösten Steps (v1.20.199): Nummer des Würfels der festen Würfelart. `join` setzt sie
+    /// aus der Lage, damit ein Sprung an dieselbe Stelle dasselbe würfelt.
+    var fired:             Int    = 0
+    /// Würfelart, mit der diese Runtime läuft (R9z-03): weicht der Snapshot ab, steigt die Spur neu ein.
+    var diceFixed:         Bool   = false
+    /// Spur mit Fenster (L3a): im Fenster eingestiegen und seither darin (Lauflicht an).
+    var windowActive:      Bool   = false
+    /// Abschnittsaktivierung des Ticks (`TickKernel.rtWindowSeq`), zu der dieser Fensterzustand gehört; eine andere
+    /// heißt: Zustand stammt aus einem früheren Abschnitt.
+    var windowSeq:         UInt32 = 0
+    /// Bereich, in dem die Spur zuletzt eingestiegen ist (L3b); ein anderer heißt neuer Einsatz.
+    var windowSpan:        Int    = -1
+    /// Letzter Puls, den diese Runtime gespielt hat (L3b, Codex 83-3): Beleg für den Weiterlauf an einem Wechsel.
+    var lastPulse:         Int    = Int.min
+    var lastSession:       UInt32 = 0
 }

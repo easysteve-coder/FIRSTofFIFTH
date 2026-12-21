@@ -28,6 +28,17 @@ NSString *_Nullable FoFEngineConnect(AVAudioEngine *engine, AVAudioNode *from, A
     } @catch (NSException *e) { return describe(e); }
 }
 
+NSString *_Nullable FoFEngineConnectPoints(AVAudioEngine *engine, AVAudioNode *from,
+                                           NSArray<AVAudioConnectionPoint *> *points, AVAudioNodeBus fromBus,
+                                           AVAudioFormat *_Nullable format) {
+    @try {
+        FOF_INJECT(FoFConnectFaultHook, from)
+        for (AVAudioConnectionPoint *p in points) { if (p.node) { FOF_INJECT(FoFConnectFaultHook, p.node) } }
+        [engine connect:from toConnectionPoints:points fromBus:fromBus format:format];
+        return nil;
+    } @catch (NSException *e) { return describe(e); }
+}
+
 NSString *_Nullable FoFEngineConnectBus(AVAudioEngine *engine, AVAudioNode *from, AVAudioNodeBus fromBus,
                                         AVAudioNode *to, AVAudioNodeBus toBus, AVAudioFormat *_Nullable format) {
     @try {
@@ -45,6 +56,13 @@ NSString *_Nullable FoFEngineDisconnectInputBus(AVAudioEngine *engine, AVAudioNo
         [engine disconnectNodeInput:node bus:bus];
         return nil;
     } @catch (NSException *e) { return describe(e); }
+}
+
+NSArray<AVAudioConnectionPoint *> *_Nullable FoFEngineOutputPoints(AVAudioEngine *engine, AVAudioNode *node,
+                                                                   AVAudioNodeBus bus,
+                                                                   NSString *_Nullable *_Nullable fault) {
+    @try { return [engine outputConnectionPointsForNode:node outputBus:bus]; }
+    @catch (NSException *e) { if (fault) { *fault = describe(e); } return nil; }
 }
 
 NSString *_Nullable FoFEngineDisconnectOutput(AVAudioEngine *engine, AVAudioNode *node) {
@@ -79,6 +97,15 @@ NSString *_Nullable FoFEnginePrepareAndStart(AVAudioEngine *engine, NSError *_Nu
         [engine startAndReturnError:error];
         return nil;
     } @catch (NSException *e) { return describe(e); }
+}
+
+NSString *_Nullable FoFEnginePause(AVAudioEngine *engine) {
+    @try {
+        FOF_INJECT_STOP
+        [engine pause];
+        return nil;
+    }
+    @catch (NSException *e) { return describe(e); }
 }
 
 NSString *_Nullable FoFEngineStop(AVAudioEngine *engine) {

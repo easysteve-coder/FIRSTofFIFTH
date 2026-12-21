@@ -159,8 +159,9 @@ final class RackDiagnostics {
             chans.append(row)
         }
         s["ch"] = chans
-        var dev = AudioDiagnostics.defaultOutputDevice()
-        dev["overloads"] = recorder.takeOverloads()
+        let devID = AudioDiagnostics.defaultOutputDeviceID()
+        var dev = AudioDiagnostics.outputDevice(devID)
+        dev["overloads"] = recorder.takeOverloads(device: devID)
         s["device"] = dev
         if let t = timeline?() { s["tick"] = t }
         s["meters"] = MeterStats.take()

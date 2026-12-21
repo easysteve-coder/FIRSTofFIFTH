@@ -4,15 +4,13 @@ import CoreMIDI
 
 /// Minimales Protocol für die Step-Advance-Logik des Sequenzers.
 ///
-/// Abstrahiert `advanceRuntime(_:snap:)` so, dass Unit-Tests eine
-/// deterministische Mock-Implementierung bereitstellen können —
-/// ohne ClockSource oder Echtzeit-Kontext.
+/// Abstrahiert `advanceRuntime(_:snap:)` so, dass Unit-Tests die echte Fortschreibung
+/// (`TickKernel.advance`) ohne ClockSource oder Echtzeit-Kontext prüfen können
+/// (Testzugang `KernelAdvance`, seit v1.20.331 statt einer Nachbildung).
 ///
 /// Die einzige produktive Konformität ist `SequencerEngine`.
-/// Die Mock-Implementierung (`MockAdvanceRuntimeSource`) folgt in E4-next.2.
 ///
 /// Design-Entscheidungen:
-///   - Keine `AnyObject`-Einschränkung: Der Mock kann ein struct sein.
 ///   - Kein throwing: Die Funktion ist fehlerlos und deterministisch (außer .random).
 ///   - Kein async: Der RT-Pfad ist synchron, Tests sind ebenfalls synchron.
 ///

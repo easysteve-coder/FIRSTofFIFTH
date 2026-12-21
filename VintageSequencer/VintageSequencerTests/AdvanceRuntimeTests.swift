@@ -4,8 +4,8 @@ import Testing
 // MARK: - AdvanceRuntimeTests
 //
 // Testet die Step-Advance-Logik aller vier Playback-Richtungen.
-// Grundlage: MockAdvanceRuntimeSource + TrackRuntime/TrackSnapshot-Helfer
-// aus MockAdvanceRuntimeSource.swift.
+// Grundlage: KernelAdvance (echte Fortschreibung `TickKernel.advance`) + TrackRuntime/TrackSnapshot-Helfer
+// aus KernelAdvance.swift.
 //
 // Scope bewusst begrenzt auf advanceRuntime():
 //   — kein advanceSteps()-Test
@@ -19,7 +19,7 @@ import Testing
 
 struct AdvanceRuntimeForwardTests {
 
-    let mock = MockAdvanceRuntimeSource()
+    let mock = KernelAdvance()
     let snap4 = TrackSnapshot.forTest(direction: .forward, stepCount: 4)
 
     // Startzustand -1 → erster ausgelöster Step ist 0.
@@ -82,7 +82,7 @@ struct AdvanceRuntimeForwardTests {
 
 struct AdvanceRuntimeReverseTests {
 
-    let mock = MockAdvanceRuntimeSource()
+    let mock = KernelAdvance()
     let snap4 = TrackSnapshot.forTest(direction: .reverse, stepCount: 4)
 
     // Startzustand -1 → erster ausgelöster Step ist n-1 (B2-Fix).
@@ -136,7 +136,7 @@ struct AdvanceRuntimeReverseTests {
 
 struct AdvanceRuntimePingPongTests {
 
-    let mock = MockAdvanceRuntimeSource()
+    let mock = KernelAdvance()
     let snap4 = TrackSnapshot.forTest(direction: .pingPong, stepCount: 4)
 
     // Startzustand -1 → erster ausgelöster Step ist 0.
@@ -216,7 +216,7 @@ struct AdvanceRuntimePingPongTests {
 
 struct AdvanceRuntimeRandomTests {
 
-    let mock = MockAdvanceRuntimeSource()
+    let mock = KernelAdvance()
 
     // Ergebnis liegt immer im gültigen Bereich — deterministisch prüfbar
     // auch bei nicht-deterministischer Reihenfolge.
@@ -253,7 +253,7 @@ struct AdvanceRuntimeRandomTests {
 
 struct AdvanceRuntimeInitialStateTests {
 
-    let mock = MockAdvanceRuntimeSource()
+    let mock = KernelAdvance()
 
     // B2: alle vier Richtungen starten von currentStep = -1 korrekt.
     @Test func forwardStartsAt0() {
@@ -293,13 +293,13 @@ struct AdvanceRuntimeInitialStateTests {
     }
 }
 
-// MARK: - Zustandslosigkeit des Mocks
+// MARK: - Zustand liegt in der Runtime
 
-struct AdvanceRuntimeMockStatelessTests {
+struct AdvanceRuntimeStatelessTests {
 
-    // Zwei unabhängige Runtimes, ein Mock: kein Cross-Contamination.
+    // Zwei unabhängige Runtimes, ein Prüfzugang: kein Cross-Contamination.
     @Test func twoIndependentRuntimes() {
-        let mock = MockAdvanceRuntimeSource()
+        let mock = KernelAdvance()
         let snap = TrackSnapshot.forTest(direction: .forward, stepCount: 4)
 
         var rtA = TrackRuntime.fresh
@@ -313,9 +313,9 @@ struct AdvanceRuntimeMockStatelessTests {
         #expect(rtB.currentStep == 3)
     }
 
-    // Gleicher Mock, gleiche Inputs: Ergebnis identisch (außer .random).
+    // Gleicher Prüfzugang, gleiche Inputs: Ergebnis identisch (außer .random).
     @Test func deterministicForForward() {
-        let mock = MockAdvanceRuntimeSource()
+        let mock = KernelAdvance()
         let snap = TrackSnapshot.forTest(direction: .forward, stepCount: 4)
 
         var rt1 = TrackRuntime.fresh

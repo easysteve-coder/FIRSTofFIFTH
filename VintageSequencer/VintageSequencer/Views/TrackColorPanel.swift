@@ -14,12 +14,17 @@ final class TrackColorPanel: NSObject {
     private weak var track: TrackData?
     private weak var undoManager: UndoManager?
     private weak var engine: SequencerEngine?
+    /// Ist die Spur noch im Projekt? Eine gelöschte Spur lebt für Undo weiter; eine Wahl darauf schriebe einen
+    /// unsichtbaren Undo-Schritt (Codex 156).
+    private var isLive: () -> Bool = { true }
     private let writer = ModelWriter()
 
-    func open(for td: TrackData, undoManager: UndoManager?, title: String, engine: SequencerEngine? = nil) {
+    func open(for td: TrackData, undoManager: UndoManager?, title: String, engine: SequencerEngine? = nil,
+              isLive: @escaping () -> Bool = { true }) {
         track = td
         self.undoManager = undoManager
         self.engine = engine
+        self.isLive = isLive
         let panel = NSColorPanel.shared
         panel.title = "\(title) — \(td.name)"
         panel.showsAlpha = false
@@ -29,11 +34,22 @@ final class TrackColorPanel: NSObject {
         panel.setTarget(self)
         panel.setAction(#selector(colorChanged(_:)))
         panel.mode = .wheel
+        #if DEBUG
+        if _quiet { return }                                 // Tests: Ziel gebunden, Fenster bleibt zu
+        #endif
         panel.makeKeyAndOrderFront(nil)
     }
 
-    @objc private func colorChanged(_ sender: NSColorPanel) {
-        guard let td = track, let hex = Self.hex(sender.color), hex != td.customColor else { return }
+    @objc private func colorChanged(_ sender: NSColorPanel) { choose(sender.color) }
+
+    #if DEBUG
+    /// Tests: Farbfenster nicht zeigen; eine Wahl über `_choose`.
+    var _quiet = false
+    func _choose(_ c: NSColor) { choose(c) }
+    #endif
+
+    private func choose(_ color: NSColor) {
+        guard let td = track, isLive(), let hex = Self.hex(color), hex != td.customColor else { return }
         if let engine { engine.setRowColor(of: td, index: td.colorIndex, custom: hex); return }   // ganze Zeile (v1.20.85)
         writer.apply(.setTrackColor(trackID: td.id, oldIndex: td.colorIndex, oldCustom: td.customColor,
                                     newIndex: td.colorIndex, newCustom: hex),
@@ -77,14 +93,15 @@ final class TrackColorPalette: NSObject, NSWindowDelegate {
     private var panel: NSPanel?
     private let writer = ModelWriter()
 
-    func open(for td: TrackData, undoManager: UndoManager?, s: Str, engine: SequencerEngine? = nil) {
+    func open(for td: TrackData, undoManager: UndoManager?, s: Str, engine: SequencerEngine? = nil,
+              isLive: @escaping () -> Bool = { true }) {
         close()
         let view = TrackColorPaletteView(
             current: td.customColor == nil ? td.colorIndex : nil,
             names: (1...VintageTheme.trackColors.count).map { s.colorName($0) },
             wheelTitle: s.trackColorWheel,
             pick: { [weak self, weak td] idx in
-                guard let self, let td, idx >= 0 else { self?.close(); return }
+                guard let self, let td, idx >= 0, isLive() else { self?.close(); return }
                 if let engine, idx != td.colorIndex || td.customColor != nil {
                     engine.setRowColor(of: td, index: idx, custom: nil)                // ganze Zeile (v1.20.85)
                 } else if idx != td.colorIndex || td.customColor != nil {
@@ -97,16 +114,22 @@ final class TrackColorPalette: NSObject, NSWindowDelegate {
             wheel: { [weak self, weak td] in
                 self?.close()
                 guard let td else { return }
-                TrackColorPanel.shared.open(for: td, undoManager: undoManager, title: s.trackColorWheel, engine: engine)
+                TrackColorPanel.shared.open(for: td, undoManager: undoManager, title: s.trackColorWheel, engine: engine,
+                                            isLive: isLive)
             })
         #if DEBUG
         _pick = view.pick
+        _wheel = view.wheel
         #endif
+        show(view, title: "\(s.trackColorMenu) — \(td.name)")
+    }
+
+    private func show(_ view: TrackColorPaletteView, title: String) {
         let host = NSHostingView(rootView: view)
         host.frame.size = host.fittingSize
         let p = NSPanel(contentRect: NSRect(origin: .zero, size: host.fittingSize),
                         styleMask: [.titled, .closable, .utilityWindow, .nonactivatingPanel], backing: .buffered, defer: false)
-        p.title = "\(s.trackColorMenu) — \(td.name)"
+        p.title = title
         p.contentView = host
         p.isFloatingPanel = true
         p.hidesOnDeactivate = true
@@ -124,6 +147,21 @@ final class TrackColorPalette: NSObject, NSWindowDelegate {
         p.makeKeyAndOrderFront(nil)
     }
 
+    /// Allgemeine Form (15.12.2026, Audiospuren): nur die 16 Farbfelder, `pick` bekommt den Index.
+    func open(title: String, current: Int?, s: Str, pick: @escaping (Int) -> Void) {
+        close()
+        let view = TrackColorPaletteView(
+            current: current,
+            names: (1...VintageTheme.trackColors.count).map { s.colorName($0) },
+            wheelTitle: nil,
+            pick: { [weak self] idx in
+                if idx >= 0 { pick(idx) }
+                self?.close()
+            },
+            wheel: {})
+        show(view, title: "\(s.trackColorMenu) — \(title)")
+    }
+
     func close() { panel?.orderOut(nil); panel = nil }
 
     func windowDidResignKey(_ notification: Notification) { close() }
@@ -132,13 +170,15 @@ final class TrackColorPalette: NSObject, NSWindowDelegate {
     var _isOpen: Bool { panel != nil }
     /// Klick auf ein Farbfeld (Tests).
     private(set) var _pick: ((Int) -> Void)?
+    /// Klick auf „Farbrad“ (Tests).
+    private(set) var _wheel: (() -> Void)?
     #endif
 }
 
 struct TrackColorPaletteView: View {
     let current: Int?
     let names: [String]
-    let wheelTitle: String
+    let wheelTitle: String?
     let pick: (Int) -> Void
     let wheel: () -> Void
 
@@ -156,7 +196,7 @@ struct TrackColorPaletteView: View {
                     .help(names[idx])
                 }
             }
-            Button(wheelTitle, action: wheel)
+            if let wheelTitle { Button(wheelTitle, action: wheel) }
         }
         .padding(12)
         .background(VintageTheme.panelDark)

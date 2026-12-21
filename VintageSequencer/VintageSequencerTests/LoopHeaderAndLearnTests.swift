@@ -97,6 +97,27 @@ import Atomics
         #expect(td.lane.steps[3].notes == [67])
     }
 
+    /// Spontane Schlaglänge fällt mit dem Material weg, eine Vorgabe aus dem Menü bleibt (v1.20.479).
+    @MainActor @Test func spontaneousMeterLeavesWithMaterialPresetStays() throws {
+        let engine = SequencerEngine()
+        engine.undoManager = nil
+        let id = try #require(engine.rack.addAudioLoopChannel(name: "L"))
+        let st = try #require(AudioLoopStorage(bars: 1, sampleRate: 1000, bpm: 120))
+        st.publishMeter(LoopMeter(beats: 5, unit: 4), count: 2500, audible: 0)
+        #expect(engine.rack.exchangeLoop(id, expected: nil, with: st, keepUndo: false))
+        #expect(engine.rack.channel(id)?.audioLoop?.meter?.beats == 5)
+        #expect(engine.rack.exchangeLoop(id, expected: st, with: nil, keepUndo: false))
+        #expect(engine.rack.channel(id)?.audioLoop?.meter == nil, "leere Spur: freie Aufnahme wieder möglich")
+
+        var s = try #require(engine.rack.channel(id)?.audioLoop)
+        s.meter = LoopMeter(beats: 5, unit: 4, preset: true)
+        engine.rack.setAudioLoopSettings(s, for: id)
+        #expect(engine.rack.exchangeLoop(id, expected: nil, with: st, keepUndo: false))
+        #expect(engine.rack.channel(id)?.audioLoop?.meter?.preset == true)
+        #expect(engine.rack.clearLoop(id) != nil)
+        #expect(engine.rack.channel(id)?.audioLoop?.meter == LoopMeter(beats: 5, unit: 4, preset: true))
+    }
+
     /// Aufnahmerevisionen (v1.20.38, Codex R2-01): drei Aufnahmen, dreimal ⌘Z bis leer, dreimal
     /// Redo bis zur letzten — jeder Stand unverändert (Aufnahmen schreiben in Kopien).
     @MainActor @Test func loopTakesFormAFullUndoHistory() throws {

@@ -330,11 +330,18 @@ struct MeterLayerHost: NSViewRepresentable {
 
 // MARK: - Weitere Laufanzeigen auf Ebenen (v1.20.10)
 
+/// Quelle eines Eingangspegels (v1.20.317): Loop-Kern oder Aufnahmeseite der linearen Spur. `takeInputPeak` liefert
+/// die Spitze seit dem letzten Abholen und setzt sie zurück.
+protocol InputPeakSource: AnyObject {
+    func takeInputPeak() -> Float
+}
+extension AudioLoopCore: InputPeakSource {}
+
 /// Eingangspegel der Loop-Spur (senkrecht, grün/gelb/rot mit Spitzenhalter) am Anzeigetakt
 /// des Fensters statt in einer 30-Hz-`TimelineView`.
 final class InputMeterLayerView: NSView, MeterTickable {
     /// Neue Quelle: Anzeige beginnt leer, ohne Ausschlag der vorigen (Codex LH-06).
-    var core: AudioLoopCore? {
+    var core: InputPeakSource? {
         didSet { if core !== oldValue { ballistics = InputMeterBallistics(); meterResume() } }
     }
     private var ballistics = InputMeterBallistics()
@@ -419,7 +426,7 @@ final class InputMeterLayerView: NSView, MeterTickable {
 }
 
 struct InputMeterLayerHost: NSViewRepresentable {
-    let core: AudioLoopCore
+    let core: InputPeakSource
     func makeNSView(context: Context) -> InputMeterLayerView { let v = InputMeterLayerView(); v.core = core; return v }
     func updateNSView(_ v: InputMeterLayerView, context: Context) { v.core = core }
 }

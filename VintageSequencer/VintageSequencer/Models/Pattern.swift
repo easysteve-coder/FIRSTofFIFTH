@@ -17,7 +17,10 @@ final class Pattern: ObservableObject, Identifiable {
     /// Taktart dieses Patterns (v1.18.24, Konzept Taktart und Zeit, Entscheidung E1). Geschrieben
     /// wird sie über die Engine (`setTimeSignatureUndoable`), nie direkt aus einer View. Der Tick
     /// übernimmt sie beim Öffnen eines Abschnitts (Patternstart).
-    var timeSignature: TimeSignature = .common
+    var timeSignature: TimeSignature = .common { didSet { if oldValue != timeSignature { meterChanged.send() } } }
+    /// Meldet jede Änderung der Taktart samt Gruppierung (Main), z. B. für die Vorschau der Step-Zeilen im Arrangement
+    /// (Codex 159-3): die Gruppen-Steps hängen an der Gruppierung, ohne dass sich eine Lane ändert.
+    let meterChanged = PassthroughSubject<Void, Never>()
     /// Beim Laden: stand ein eigener Schlüssel in der Datei? Fehlt er, löst der Ladepfad einmalig
     /// auf die Projekttaktart der Datei auf (nicht gespeichert).
     var timeSignatureFromFile = false
@@ -38,8 +41,10 @@ final class Pattern: ObservableObject, Identifiable {
 
 extension Pattern {
     /// Die 16 leeren Plätze eines neuen Projekts; Zeile n ist in allen Patterns dieselbe.
-    static func defaultSlots() -> [Pattern] {
-        let slots = slotNames.map { Pattern(name: $0) }
+    /// `trackCount`: Spuren je Pattern; neue Projekte beginnen leer (v1.20.473, Stephan), die Engine-Grundform für Tests
+    /// behält vier.
+    static func defaultSlots(trackCount: Int = 4) -> [Pattern] {
+        let slots = slotNames.map { Pattern(name: $0, trackCount: trackCount) }
         assignMissingRows(slots, all: true)
         return slots
     }

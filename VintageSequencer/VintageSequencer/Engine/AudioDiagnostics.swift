@@ -74,6 +74,8 @@ final class AudioDiagnostics: ObservableObject {
         ]
         header?().forEach { head[$0.key] = $0.value }
         write("start", head)
+        // Alte Aufzeichnungen nach 7 Tagen weg (v1.20.474): die Diagnose darf dauerhaft an bleiben.
+        io.async { _ = Self.pruneOld(in: dir, olderThan: 7 * 86_400, now: Date(), keep: url) }
         startDeviceListeners()
         onRecordingChange?(true)
     }
@@ -100,6 +102,22 @@ final class AudioDiagnostics: ObservableObject {
     func event(_ kind: String, _ fields: [String: Any] = [:]) {
         guard isRecording else { return }
         write(kind, fields)
+    }
+
+    /// Löscht `*.jsonl` in `dir`, die älter als `olderThan` sind, nie `keep`. Fehler werden übergangen.
+    @discardableResult
+    static func pruneOld(in dir: URL, olderThan age: TimeInterval, now: Date, keep: URL?) -> [URL] {
+        let fm = FileManager.default
+        guard let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey]) else {
+            return []
+        }
+        var removed: [URL] = []
+        for f in files where f.pathExtension == "jsonl" && f.standardizedFileURL != keep?.standardizedFileURL {
+            guard let d = try? f.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+                  now.timeIntervalSince(d) > age, (try? fm.removeItem(at: f)) != nil else { continue }
+            removed.append(f)
+        }
+        return removed
     }
 
     func revealInFinder() {
@@ -142,33 +160,52 @@ final class AudioDiagnostics: ObservableObject {
 
     private var deviceListeners: [(AudioObjectID, AudioObjectPropertyAddress, AudioObjectPropertyListenerBlock)] = []
     private var overloads = 0
+    /// Fassung der Anmeldung (Codex 153): jede An- und Abmeldung entwertet bereits an Main gereichte Meldungen. Nach Stop
+    /// meldet sich nichts wieder an, und Überlasten eines alten Geräts zählen nicht beim neuen.
+    private var listenerGen: UInt64 = 0
 
     /// Überlast-Meldungen des Geräts seit der letzten Probe.
-    func takeOverloads() -> Int { defer { overloads = 0 }; return overloads }
+    /// Gerät, dessen Überlasten `overloads` zählt (Codex 154): die Probe nimmt sie nur für dasselbe Gerät ab.
+    private var overloadDevice: AudioObjectID?
+
+    /// Überlast-Meldungen des angegebenen Geräts seit der letzten Probe; für ein anderes Gerät 0 (und der alte Stand
+    /// verfällt, er gehört zum vorigen Gerät).
+    func takeOverloads(device: AudioObjectID?) -> Int {
+        defer { overloads = 0 }
+        return device != nil && device == overloadDevice ? overloads : 0
+    }
 
     private func startDeviceListeners() {
         stopDeviceListeners()
+        overloads = 0
+        overloadDevice = nil
+        let gen = listenerGen
         var defaultAddr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice,
                                                      mScope: kAudioObjectPropertyScopeGlobal,
                                                      mElement: kAudioObjectPropertyElementMain)
-        let onDefault: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
-            guard let self else { return }
+        let onDefault = CoreAudioListener.onMain { [weak self] in
+            guard let self, self.isRecording, gen == self.listenerGen else { return }
             self.event("device", ["now": Self.defaultOutputDevice()])
             self.startDeviceListeners()           // Gerät gewechselt: Listener umhängen
         }
-        if AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &defaultAddr, .main, onDefault) == noErr {
+        if AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &defaultAddr, CoreAudioListener.queue, onDefault) == noErr {
             deviceListeners.append((AudioObjectID(kAudioObjectSystemObject), defaultAddr, onDefault))
         }
         guard let dev = Self.defaultOutputDeviceID() else { return }
+        overloadDevice = dev
         func listen(_ selector: AudioObjectPropertySelector, scope: AudioObjectPropertyScope,
-                    _ block: @escaping AudioObjectPropertyListenerBlock) {
+                    _ f: @escaping () -> Void) {
+            let block = CoreAudioListener.onMain { [weak self] in
+                guard let self, self.isRecording, gen == self.listenerGen else { return }
+                f()
+            }
             var addr = AudioObjectPropertyAddress(mSelector: selector, mScope: scope,
                                                   mElement: kAudioObjectPropertyElementMain)
             guard AudioObjectHasProperty(dev, &addr),
-                  AudioObjectAddPropertyListenerBlock(dev, &addr, .main, block) == noErr else { return }
+                  AudioObjectAddPropertyListenerBlock(dev, &addr, CoreAudioListener.queue, block) == noErr else { return }
             deviceListeners.append((dev, addr, block))
         }
-        listen(kAudioDeviceProcessorOverload, scope: kAudioObjectPropertyScopeGlobal) { [weak self] _, _ in
+        listen(kAudioDeviceProcessorOverload, scope: kAudioObjectPropertyScopeGlobal) { [weak self] in
             self?.overloads += 1
         }
         for (selector, name) in [(kAudioDevicePropertyMute, "mute"),
@@ -178,16 +215,19 @@ final class AudioDiagnostics: ObservableObject {
                                  (kAudioDevicePropertyStreamConfiguration, "streams")] {
             let scope = selector == kAudioDevicePropertyMute || selector == kAudioDevicePropertyStreamConfiguration
                 ? kAudioObjectPropertyScopeOutput : kAudioObjectPropertyScopeGlobal
-            listen(selector, scope: scope) { [weak self] _, _ in
+            listen(selector, scope: scope) { [weak self] in
                 self?.event("device", ["changed": name, "now": Self.defaultOutputDevice()])
             }
         }
     }
 
+    deinit { stopDeviceListeners() }   // Registrierungen nicht über das Objekt hinaus stehen lassen (Codex 153)
+
     private func stopDeviceListeners() {
+        listenerGen &+= 1
         for (obj, addr, block) in deviceListeners {
             var a = addr
-            AudioObjectRemovePropertyListenerBlock(obj, &a, .main, block)
+            AudioObjectRemovePropertyListenerBlock(obj, &a, CoreAudioListener.queue, block)
         }
         deviceListeners.removeAll()
     }
@@ -204,8 +244,12 @@ final class AudioDiagnostics: ObservableObject {
     }
 
     /// Zustand des Standard-Ausgabegeräts: Name, Abtastrate, läuft, lebt, stumm, Lautstärke.
-    static func defaultOutputDevice() -> [String: Any] {
-        guard let dev = defaultOutputDeviceID() else { return ["id": 0] }
+    static func defaultOutputDevice() -> [String: Any] { outputDevice(defaultOutputDeviceID()) }
+
+    /// Eigenschaften eines bereits ermittelten Geräts (Codex 155: eine Probe fragt das Standardgerät genau einmal ab und
+    /// nutzt die ID für Eigenschaften und Überlastzähler gemeinsam).
+    static func outputDevice(_ id: AudioObjectID?) -> [String: Any] {
+        guard let dev = id else { return ["id": 0] }
         var out: [String: Any] = ["id": Int(dev)]
         func addr(_ s: AudioObjectPropertySelector, _ scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal)
             -> AudioObjectPropertyAddress {

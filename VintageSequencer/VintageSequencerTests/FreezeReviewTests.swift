@@ -115,8 +115,9 @@ extension FreezeTests {
         #expect(engine.freezeRecords.isEmpty && engine.rack.frozenChannels.isEmpty)
     }
 
-    // R29-08: Spuren eines eingefrorenen Kanals ohne Slot, Freeze-Spur nur mit Take.
-    @Test func frozenTracksGiveBackTheirSlots() async throws {
+    // R29-08 / v1.20.154: Spuren eines eingefrorenen Kanals behalten ihren Slot (stumm, Lauflichter),
+    // solange das Pattern in die Grenze passt; Freeze-Spur nur mit Take.
+    @Test func frozenTracksKeepTheirSlotsForTheLights() async throws {
         let (engine, ch, a, b) = try setup()
         defer { engine.rack._instantiateOverride = nil }
         guard engine.rack.outputSampleRate != nil else { return }
@@ -125,11 +126,11 @@ extension FreezeTests {
         try await waitFrozen(engine, ch)
         try #require(engine.rack.isFrozen(ch))
         let ids = engine.runtimeIDs(of: 0)
-        #expect(ids.contains(a.id) && !ids.contains(b.id), "Spur 1 behält ihren Slot (Wechsel am Ende von Spur 1)")
-        #expect(ids.count == countBefore, "eine Spur raus, eine Freeze-Spur rein")
+        #expect(ids.contains(a.id) && ids.contains(b.id), "eingefrorene Spuren laufen stumm mit (Lauflichter)")
+        #expect(ids.count == countBefore + 1, "dazu die Freeze-Spur")
         #expect(!engine.runtimeIDs(of: 1).contains(SequencerEngine.freezeTrackID(channel: ch, pattern: 1)), "Pattern ohne Take")
         let snap = engine._buildPatternSnapshot(0)
-        #expect(snap.tracks[0].slot >= 0 && snap.tracks[1].slot == -1 && snap.tracks[0].isMuted && snap.tracks[1].isMuted)
+        #expect(snap.tracks[0].slot >= 0 && snap.tracks[1].slot >= 0 && snap.tracks[0].isMuted && snap.tracks[1].isMuted)
         #expect((snap.tracks.last?.slot ?? -1) >= 0)
         #expect(engine._buildPatternSnapshot(1).tracks.count == engine.patterns[1].tracks.count)
     }

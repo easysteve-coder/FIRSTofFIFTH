@@ -14,37 +14,18 @@ import SwiftUI
 
 /// Verschiebt den Inhalt um den globalen horizontalen Scroll-Offset.
 struct LaneScrollShift: ViewModifier {
+    @ObservedObject var preview: ZoomPreview
     @EnvironmentObject private var scrollState: ScrollState
     func body(content: Content) -> some View {
-        content.offset(x: -scrollState.hScrollOffset)
+        content.scaleEffect(x: preview.scale, y: 1, anchor: .leading)
+            .offset(x: VintageTheme.stepGridLeadingPad * (1 - preview.scale)
+                    - min(scrollState.hScrollOffset, preview.limit))
     }
 }
 
 extension View {
     /// Scrollt diese View mit dem globalen Lane-Offset (siehe `LaneScrollShift`).
-    func laneScrollShift() -> some View { modifier(LaneScrollShift()) }
-}
-
-/// Liefert seinem Inhalt, ob `stepIndex` der aktuell gespielte Step der Spur ist.
-/// Ab v1.20.7 beobachtet das Gate nur den Playhead **dieser** Spur (`TrackPlayhead`); ein
-/// Step-Wechsel einer anderen Spur weckt es nicht. Der Inhalt entscheidet per `.equatable()`
-/// bzw. Wertvergleich, ob er tatsächlich neu rendert.
-struct PlayheadGate<Content: View>: View {
-    @EnvironmentObject private var playbackDisplay: PlaybackDisplayState
-    let trackID:   UUID
-    let stepIndex: Int
-    @ViewBuilder let content: (Bool) -> Content
-
-    var body: some View {
-        PlayheadGateBody(head: playbackDisplay.playhead(for: trackID), stepIndex: stepIndex, content: content)
-    }
-}
-
-private struct PlayheadGateBody<Content: View>: View {
-    @ObservedObject var head: TrackPlayhead
-    let stepIndex: Int
-    let content: (Bool) -> Content
-    var body: some View { content(head.step == stepIndex) }
+    func laneScrollShift(_ preview: ZoomPreview) -> some View { modifier(LaneScrollShift(preview: preview)) }
 }
 
 /// Liefert seinem Inhalt den laufenden Step der Spur (nil = keiner); beobachtet nur den
@@ -231,6 +212,7 @@ extension StepWindow {
 
 /// Liest den Scroll-Offset (Blatt) und meldet den Ausschnitt nur, wenn er sich ändert.
 struct StepWindowReader: View {
+    @ObservedObject var preview: ZoomPreview
     @EnvironmentObject private var scrollState: ScrollState
     let viewport: CGFloat
     let count: Int
@@ -238,7 +220,8 @@ struct StepWindowReader: View {
     @Binding var window: Range<Int>?
 
     var body: some View {
-        let r = StepWindow.range(offset: scrollState.hScrollOffset, viewport: viewport, count: count, slot: slot)
+        let r = StepWindow.range(offset: min(scrollState.hScrollOffset, preview.limit),
+                                 viewport: viewport, count: count, slot: slot * preview.scale)
         Color.clear.onValueChange(of: r, initial: true) { window = $0 }
     }
 }

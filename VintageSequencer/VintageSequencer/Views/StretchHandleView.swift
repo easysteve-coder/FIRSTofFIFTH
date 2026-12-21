@@ -255,7 +255,10 @@ private struct StepLengthPopover: View {
     @State private var fractionText = ""
     @State private var fractionInvalid = false
 
-    private var meter: TimeSignature { engine.timeSignature }
+    /// Taktart des Patterns, dem die Spur gehört (Codex 96-4): das gezeigte kann eine andere haben als das spielende.
+    private var meter: TimeSignature {
+        engine.patterns.first { $0.tracks.contains { $0 === track.data } }?.timeSignature ?? engine.timeSignature
+    }
 
     private func setLength(_ new: LaneData.LengthState) {
         writer.apply(.setLength(trackID: track.id, old: track.lane.lengthState, new: new),
@@ -394,7 +397,7 @@ private struct TrackTimingInfo: View {
 
     var body: some View {
         let n = track.lane.stepLengthNumerator, d = track.lane.stepLengthDenominator
-        let meter = ts.timeSignature
+        let meter = engine.patterns.first { $0.tracks.contains { $0 === track.data } }?.timeSignature ?? ts.timeSignature
         let step = TimingInfo.stepSeconds(num: n, den: d, bpm: ts.bpm)
         let v = TimingInfo.noteValue(num: n, den: d)
         let named = s.laneLength(track.lane, meter: meter)

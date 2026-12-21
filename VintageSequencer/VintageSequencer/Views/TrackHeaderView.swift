@@ -217,6 +217,11 @@ fileprivate struct FeelPopover: View {
                      undoManager: gesture.baseline == nil ? undoManager : nil)
     }
 
+    private func setDice(_ seed: UInt64) {
+        writer.apply(.setDiceSeed(trackID: track.id, old: track.data.diceSeed, new: seed), to: track.data,
+                     undoManager: undoManager)
+    }
+
     private func humanizeEditing(_ editing: Bool) {
         if editing { gesture.baseline = track.data.humanize; return }
         defer { gesture.baseline = nil }
@@ -276,6 +281,23 @@ fileprivate struct FeelPopover: View {
                          range: 0...Double(Humanize.maxVelocity), size: 40, accentColor: accentColor)
             }
             .help(s.humanizeHelp)
+
+            // Würfelart (v1.20.199): lebendig oder fest; „Neu würfeln“ wechselt den Startwert (Undo-Schritt).
+            Rectangle().fill(VintageTheme.panelBorder).frame(height: 1)
+            Text(s.diceHeader)
+                .font(VintageTheme.monoBold)
+                .foregroundColor(VintageTheme.textAmber)
+            HStack(spacing: 4) {
+                let fixed = track.data.diceSeed != 0
+                Button(fixed ? s.diceFixed : s.diceLive) {
+                    setDice(fixed ? 0 : TrackData.newDiceSeed())
+                }
+                .buttonStyle(VintageSmallButtonStyle(isActive: fixed, accent: accentColor))
+                Button(s.diceReroll) { setDice(TrackData.newDiceSeed()) }
+                    .buttonStyle(VintageSmallButtonStyle(isActive: false, accent: .gray))
+                    .disabled(!fixed)
+            }
+            .help(s.diceHelp)
         }
         .padding(14)
         .background(VintageTheme.panelDark)
@@ -344,67 +366,6 @@ fileprivate struct ScalePickerPopover: View {
 
 // MARK: - TrackOutputMenu
 
-/// Einträge der Ausgangswahl (Externes MIDI + Instrumentenkanäle), aktueller Ausgang mit
-/// Häkchen. Gemeinsam für Spurkopf und Spur-Kontextmenü. Eine ID ohne vorhandenen Kanal
-/// gilt als externe MIDI-Ausgabe.
-struct TrackOutputItems: View {
-    @ObservedObject var track: TrackViewModel
-    @ObservedObject var directory: ChannelDirectory
-    let s: Str
-    // Nur Aktionsziel, nicht beobachtet (EngineEnvironment.swift, v1.20.8).
-    @Environment(\.sequencerEngine) private var engineRef
-    private var engine: SequencerEngine {
-        guard let engineRef else { fatalError("\\.sequencerEngine fehlt in der Umgebung (MainView setzt sie)") }
-        return engineRef
-    }
-    @AppStorage("showMixer") private var showMixer: Bool = false
-
-    var body: some View {
-        let current = directory.entries.first { $0.id == track.instrumentID }?.id
-        // Audio-Loop-Spuren spielen nur Audio-Loop-Kanäle, alle anderen nur Instrumentenkanäle.
-        let loop = track.data.isAudioLoop
-        let entries = directory.entries.filter { $0.isAudioLoop == loop && !$0.isAux }
-        if !loop {
-            // Externes MIDI ▸ Kanal 01 … 16 (v1.18.33): Ausgang und Kanal in einem Schritt.
-            Menu {
-                ForEach(1...16, id: \.self) { ch in
-                    Button { engine.setMIDIOutput(of: track.data, channel: ch) } label: {
-                        if current == nil && track.midiChannel == ch {
-                            Label(s.trackOutputChannel(ch), systemImage: "checkmark")
-                        } else { Text(s.trackOutputChannel(ch)) }
-                    }
-                }
-            } label: {
-                if current == nil { Label(s.trackOutputMIDI, systemImage: "checkmark") } else { Text(s.trackOutputMIDI) }
-            }
-        }
-        if !entries.isEmpty && !loop { Divider() }
-        ForEach(entries) { item($0.id, $0.name, current) }
-        // Slice-Spur (v1.20.32): Step-Spuren können Loop-Kanäle spielen.
-        let loops = loop ? [] : directory.entries.filter { $0.isAudioLoop && !$0.isAux }
-        if !loops.isEmpty { Divider() }
-        ForEach(loops) { item($0.id, s.trackOutputLoopSlices($0.name), current) }
-        if !loop { Divider() }
-        if !loop {
-        // Legt einen Kanal an, weist ihn zu und zeigt den Mixer: dort wird das Instrument gewählt.
-        Button {
-            let name = s.rackDefaultChannelName(engine.rack.channels.count + 1)
-            if engine.setOutputToNewChannel(of: track.data, name: name) != nil { showMixer = true }
-        } label: {
-            Label(s.trackOutputNewChannel, systemImage: "plus")
-        }
-        .disabled(!engine.rack.canAddChannel)
-        }
-    }
-
-    @ViewBuilder
-    private func item(_ id: UUID?, _ title: String, _ current: UUID?) -> some View {
-        Button { engine.setOutput(of: track.data, to: id) } label: {
-            if current == id { Label(title, systemImage: "checkmark") } else { Text(title) }
-        }
-    }
-}
-
 /// Ausgangstaste im Spurkopf: zeigt „MIDI 05“ bzw. den Namen des Instrumentenkanals und
 /// öffnet die Ausgangswahl (v1.18.33: der MIDI-Kanal steckt im Untermenü „Externes MIDI“,
 /// die eigene Kanalwahl daneben entfällt).
@@ -460,8 +421,14 @@ struct TrackOutputMenu: View {
         .help(routed.map { s.trackOutputHelp($0.name) } ?? s.trackOutputChooseHelp(ch))
     }
 
-    /// Dieselben Einträge wie `TrackOutputItems` (Kontextmenü), beim Klick gebaut.
+    /// Gemeinsames AppKit-Menü für Ausgangstaste und Kontextmenü.
     private func showMenu() {
+        Self.makeMenu(track: track, directory: directory, engine: engine, s: s) { showMixer = true }
+            .popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+    }
+
+    static func makeMenu(track: TrackViewModel, directory: ChannelDirectory, engine: SequencerEngine,
+                         s: Str, show: @escaping () -> Void) -> NSMenu {
         let current = directory.entries.first { $0.id == track.instrumentID }?.id
         let loop = track.data.isAudioLoop
         let entries = directory.entries.filter { $0.isAudioLoop == loop && !$0.isAux }
@@ -502,13 +469,13 @@ struct TrackOutputMenu: View {
             menu.addItem(.separator())
             let add = ClosureMenuItem(title: s.trackOutputNewChannel, checked: false) {
                 let name = s.rackDefaultChannelName(engine.rack.channels.count + 1)
-                if engine.setOutputToNewChannel(of: td, name: name) != nil { showMixer = true }
+                if engine.setOutputToNewChannel(of: td, name: name) != nil { show() }
             }
             add.image = NSImage(systemSymbolName: "plus", accessibilityDescription: nil)
             add.isEnabled = engine.rack.canAddChannel
             menu.addItem(add)
         }
-        menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+        return menu
     }
 }
 
@@ -545,12 +512,25 @@ enum PadChordMenu {
             .separator(),
             .note(s.padChordsBooksHeader),
         ]
-        for f in PadChords.families {
+        func familyItem(_ f: ChordProgressionFamily) -> NSMenuItem {
             let id = f.id
-            items.append(ClosureMenuItem(title: f.name(german: german),
-                                         checked: source == PadChordSource.books.rawValue && family == id) {
+            return ClosureMenuItem(title: f.name(german: german),
+                                   checked: source == PadChordSource.books.rawValue && family == id) {
                 choose(.books, id)
-            }.with(toolTip: f.source))
+            }.with(toolTip: f.source)
+        }
+        for f in PadChords.families where !f.more && !f.isCounted { items.append(familyItem(f)) }
+        // Weitere Folgen (v1.20.326) und gezählte Ketten (v1.20.329) in Untermenüs, damit die Liste kurz bleibt.
+        for (title, list) in [(s.padChordsMore, PadChords.families.filter(\.more)),
+                              (s.padChordsCharts, PadChords.families.filter(\.charts)),
+                              (s.padChordsStyles, PadChords.families.filter(\.styles))] where !list.isEmpty {
+            let parent = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            let sub = NSMenu()
+            sub.autoenablesItems = false
+            for f in list { sub.addItem(familyItem(f)) }
+            parent.submenu = sub
+            parent.state = source == PadChordSource.books.rawValue && list.contains { $0.id == family } ? .on : .off
+            items.append(parent)
         }
         return .of(items)
     }

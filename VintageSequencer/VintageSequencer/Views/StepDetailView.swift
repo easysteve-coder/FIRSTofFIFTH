@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 import Combine
 
 struct StepDetailView: View {
@@ -251,6 +252,8 @@ struct MultiStepEditView: View {
     @ObservedObject var track: TrackViewModel
     let indices: [Int]
     var accentColor: Color
+    /// Im eigenen Fenster: schließt das Fenster (v1.20.225).
+    var onClose: (() -> Void)? = nil
     @EnvironmentObject private var engine: SequencerEngine
     @Environment(\.dismiss) private var dismiss
     @AppStorage("appLanguage") private var lang: String = "en"
@@ -288,6 +291,20 @@ struct MultiStepEditView: View {
                      undoManager: nil)
     }
 
+    private func setTranspose(_ v: Double) {
+        transposeOffset = v
+        let semi = Int(v.rounded())
+        let old  = track.lane.steps
+        var steps = track.lane.steps
+        for i in indices where steps.indices.contains(i) {
+            guard let base = transposeBase[i] else { continue }
+            steps[i].notes = base.map { max(0, min(127, $0 + semi)) }
+        }
+        session.dirty = true
+        writer.apply(.setSteps(trackID: track.id, oldSteps: old, newSteps: steps, actionName: s.undoBulkEdit),
+                     to: track.data, undoManager: nil)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
 
@@ -299,7 +316,7 @@ struct MultiStepEditView: View {
                     .font(VintageTheme.monoBold)
                     .foregroundColor(VintageTheme.textAmber)
                 Spacer()
-                Button(s.done) { dismiss() }
+                Button(s.done) { if let onClose { onClose() } else { dismiss() } }
                     .buttonStyle(VintageSmallButtonStyle(isActive: false, accent: accentColor))
             }
 
@@ -370,28 +387,19 @@ struct MultiStepEditView: View {
                     label: "TRNS",
                     value: Binding(
                         get: { transposeOffset },
-                        set: { v in
-                            transposeOffset = v
-                            let semi = Int(v.rounded())
-                            let old  = track.lane.steps
-                            var steps = track.lane.steps
-                            for i in indices {
-                                guard let base = transposeBase[i] else { continue }
-                                steps[i].notes = base.map { max(0, min(127, $0 + semi)) }
-                            }
-                            session.dirty = true
-                            writer.apply(.setSteps(trackID: track.id,
-                                                   oldSteps: old,
-                                                   newSteps: steps,
-                                                   actionName: s.undoBulkEdit),
-                                         to: track.data,
-                                         undoManager: nil)
-                        }
+                        set: { v in setTranspose(v) }
                     ),
                     range: -24...24,
                     size: 44,
                     accentColor: accentColor
                 )
+                // Oktave mit einem Klick (v1.20.225).
+                VStack(spacing: 4) {
+                    Button(s.octaveUp) { setTranspose(min(24, transposeOffset.rounded() + 12)) }
+                        .buttonStyle(VintageSmallButtonStyle(isActive: false, accent: accentColor))
+                    Button(s.octaveDown) { setTranspose(max(-24, transposeOffset.rounded() - 12)) }
+                        .buttonStyle(VintageSmallButtonStyle(isActive: false, accent: accentColor))
+                }
                 VStack(alignment: .leading, spacing: 4) {
                     let semi = Int(transposeOffset.rounded())
                     Text(semi == 0 ? "±0 st" : (semi > 0 ? "+\(semi) st" : "\(semi) st"))
@@ -463,6 +471,63 @@ struct MultiStepEditView: View {
                          undoManager: engine.undoManager)
         }
     }
+}
+
+// MARK: - Fenster des Mehrfacheditors (v1.20.225)
+
+/// Mehrfacheditor als eigenes, verschiebbares Fenster (Stephan: „soll in den Vordergrund kommen, genau wie das
+/// Einstellungen-Fenster“). Eines zur Zeit; ein neues Öffnen schließt das alte (dessen Änderungen werden dabei als
+/// Undo-Schritt registriert, `onDisappear`). Position wird gemerkt.
+final class MultiStepEditWindow: NSObject, NSWindowDelegate {
+    static let shared = MultiStepEditWindow()
+    private var window: NSWindow?
+    private var track: TrackData?
+    private var onClosed: (() -> Void)?
+
+    func open(track vm: TrackViewModel, indices: [Int], accentColor: Color, engine: SequencerEngine,
+              onClosed: @escaping () -> Void) {
+        window?.close()
+        let s = Str(UserDefaults.standard.string(forKey: "appLanguage") ?? "en")
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 660, height: 420),
+                         styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        w.isReleasedWhenClosed = false
+        w.delegate = self
+        // Über den Plug-in-Fenstern (die schweben auf `.floating`, Stephan: Fenster lag dahinter).
+        w.level = NSWindow.Level(rawValue: NSWindow.Level.floating.rawValue + 1)
+        w.title = "\(vm.data.name) — \(s.bulkHeader(indices.count))"
+        w.contentView = NSHostingView(rootView: MultiStepEditView(track: vm, indices: indices, accentColor: accentColor,
+                                                                  onClose: { [weak w] in w?.close() })
+            .environmentObject(engine)
+            .environment(\.sequencerEngine, engine))
+        w.setContentSize(w.contentView?.fittingSize ?? NSSize(width: 660, height: 420))
+        w.setFrameAutosaveName("FoFMultiStepEdit")
+        if !w.setFrameUsingName("FoFMultiStepEdit") { w.center() }
+        window = w
+        track = vm.data
+        self.onClosed = onClosed
+        NSApp.activate(ignoringOtherApps: true)
+        w.makeKeyAndOrderFront(nil)
+    }
+
+    /// Spur verschwindet (Löschen, Projektwechsel): Fenster schließen.
+    func closeIfEditing(_ t: TrackData) {
+        guard track === t else { return }
+        window?.close()
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        guard let w = notification.object as? NSWindow, w === window else { return }
+        w.contentView = nil            // `onDisappear` registriert den Undo-Schritt
+        window = nil
+        track = nil
+        let done = onClosed
+        onClosed = nil
+        done?()
+    }
+
+    #if DEBUG
+    var _isOpen: Bool { window?.isVisible == true }
+    #endif
 }
 
 // MARK: - Drum picker grid (channel 10)

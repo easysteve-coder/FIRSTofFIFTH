@@ -844,15 +844,16 @@ import Combine
         switch proposal.target {
         case .newProject:
             engine.adoptAssistantProject(proposal.data, fingerprint: proposal.fingerprint, instruments: proposal.instruments,
-                                         keep: proposal.keepChannels,
+                                         routing: proposal.routing, keep: proposal.keepChannels,
                                          isWanted: { [weak self] in self?.generation == mine && self?.state == .adopting },
                                          done: finish)
         case .pattern(let slot):
             finish(engine.adoptAssistantPattern(proposal.data, at: slot, fingerprint: proposal.fingerprint,
-                                                instruments: proposal.instruments))
+                                                instruments: proposal.instruments, routing: proposal.routing))
         case .extendPattern(let slot):
             finish(engine.adoptAssistantExtension(proposal.data, at: slot, fingerprint: proposal.fingerprint,
-                                                  remove: proposal.removeTracks, instruments: proposal.instruments))
+                                                  remove: proposal.removeTracks, instruments: proposal.instruments,
+                                                  routing: proposal.routing))
         }
     }
 

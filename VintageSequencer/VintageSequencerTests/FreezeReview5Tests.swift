@@ -980,6 +980,21 @@ extension FreezeTests {
         engine.stop()
     }
 
+    // R9zj-01: Start am Schleifenanfang mit Vorlauf schneidet die alte Stimme erst am Schleifenanfang, nicht am früheren
+    // Startzeitpunkt des Vorlaufs.
+    @Test func prerollStartKeepsTheOldVoiceUntilTheLoopStart() {
+        let clock = BarClock(); clock.beginSession()
+        let core = FreezeCore(barClock: clock)
+        let a = [Float](repeating: 0.25, count: 8000), z = [Float](repeating: 0, count: 8000)
+        let take = FreezeTake(sampleRate: 48_000, framesPerPulse: 100, prerollFrames: 100, audio: [0: (a, a, 8000), 1: (z, z, 8000)])
+        let e = core.bind(take)
+        core.pushStart(pattern: 0, value: 10, at: 1_000_000, epoch: e)
+        core.pushStart(pattern: 1, value: -1, at: 1_050_000, epoch: e)        // Vorlauf 100 Frames → Schleifenanfang Frame 150
+        let out = r6(core, host: 1_000_000)
+        #expect(out[140] == 0.25, "alte Stimme bis zum Schleifenanfang ungedämpft: \(out[140])")
+        #expect(out[250] < 0.25, "danach Ausblendung")
+    }
+
     private static let retrySampler = PluginRef(description: AudioComponentDescription(
         componentType: kAudioUnitType_MusicDevice, componentSubType: kAudioUnitSubType_Sampler, componentManufacturer: kAudioUnitManufacturer_Apple,
         componentFlags: 0, componentFlagsMask: 0), name: "AUSampler")

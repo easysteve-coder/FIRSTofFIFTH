@@ -376,9 +376,8 @@ private func onsets(_ x: [Float], threshold: Float = 0.25, dead: Int = 4800) -> 
 }
 
 @MainActor func settleController(_ c: AudioLoopController) async throws {
-    let deadline = Date().addingTimeInterval(60)
     try await Task.sleep(nanoseconds: 50_000_000)
-    while c.prerenderBusy, Date() < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
+    try await waitUntil(60) { !c.prerenderBusy }
 }
 
 // v1.18.15 — Steuerung der Vorberechnung: nur im Stillstand, folgt Tempo und Material.
@@ -397,10 +396,9 @@ private final class StubHost: AudioLoopHost {
 @MainActor @Suite(.serialized) struct AudioLoopPrerenderControlTests {
 
     private func settle(_ c: AudioLoopController) async throws {
-        // Großzügig: im Volllauf belegen parallele Messungen Main zeitweise für Sekunden.
-        let deadline = Date().addingTimeInterval(60)
+        // Im Volllauf belegen parallele Messungen Main zeitweise für Sekunden: Frist in ansprechbarer Zeit.
         try await Task.sleep(nanoseconds: 50_000_000)
-        while c.prerenderBusy, Date() < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
+        try await waitUntil(60) { !c.prerenderBusy }
     }
 
     @Test func idleTempoChangeRendersAndRunningDoesNot() async throws {
@@ -420,7 +418,7 @@ private final class StubHost: AudioLoopHost {
 
         c.setStretchTarget(bpm: 100, quartersPerBar: 4)
         try await settle(c)
-        let r = try #require(core.rendered, "busy \(c.prerenderBusy) starts \(c.prerenderStarts) live \(AudioLoopStorage.liveBytes >> 20) MiB fits \(AudioLoopStorage.fits(frames: 115_200)) quiet \(core.isQuiescent) material \(core.hasMaterial)")
+        let r = try #require(core.rendered, "busy \(c.prerenderBusy) starts \(c.prerenderStarts) live \(AudioLoopStorage.liveBytes >> 20) MiB fits \(AudioLoopStorage.fits(frames: 115_200)) quiet \(core.isQuiescent) material \(core.hasMaterial) computed \(c._prerenderLog.values)")
         #expect(r.barFrames == 115_200 && r.prerenderSource == AudioLoopCore.identity(st))
         #expect(r.prerenderVersion == core.materialVersion)
 

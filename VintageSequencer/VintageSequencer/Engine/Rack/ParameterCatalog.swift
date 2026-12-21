@@ -31,6 +31,12 @@ final class ParameterCatalog {
         let group: String
         let min: Float
         let max: Float
+        /// Das Plug-in nimmt Rampen an (`flag_CanRamp`, v1.20.251): Hüllkurven dürfen gleiten.
+        var rampable: Bool = false
+        /// Der Wert ist lesbar (`flag_IsReadable`): nur dann kann die Automation einen Handwert erfassen (R26-07).
+        var readable: Bool = true
+        var discrete = false
+        var independent = false
         var id: UInt64 { address }
     }
 
@@ -52,6 +58,10 @@ final class ParameterCatalog {
     /// Ein Parameterbaum hat sich geändert (Main): Ziele neu auflösen.
     var onChange: (() -> Void)?
 
+    /// Zählt jede Änderung eines Parameterbaums (Laden, Entladen, Baumwechsel): eine Bindung auf einen alten Baum ist
+    /// eine andere, auch bei gleicher Adresse (R27-06).
+    private(set) var treeGenerations: [UUID: UInt32] = [:]     // je Kanal (Instrument) bzw. Effekt-Token
+    private func bumpTree(_ k: UUID) { treeGenerations[k, default: 0] &+= 1 }
     private var instrumentCache: [UUID: [Info]] = [:]          // je Kanal
     private var effectCache: [UUID: [Info]] = [:]              // je Effekt-Token
     private var instrumentTrees: [UUID: NSKeyValueObservation] = [:]
@@ -61,22 +71,22 @@ final class ParameterCatalog {
 
     /// Instrument geladen: Baum beobachten (Cache entsteht bei Bedarf).
     func instrumentLoaded(_ unit: AVAudioUnit, channel id: UUID) {
-        instrumentCache[id] = nil
+        instrumentCache[id] = nil; bumpTree(id)
         instrumentTrees[id] = unit.auAudioUnit.observe(\.parameterTree) { [weak self] _, _ in
-            DispatchQueue.main.async { self?.instrumentCache[id] = nil; self?.onChange?() }
+            DispatchQueue.main.async { self?.instrumentCache[id] = nil; self?.bumpTree(id); self?.onChange?() }
         }
     }
     func instrumentUnloaded(channel id: UUID) {
-        instrumentCache[id] = nil; instrumentTrees[id] = nil
+        instrumentCache[id] = nil; instrumentTrees[id] = nil; bumpTree(id)
     }
     func effectLoaded(_ unit: AVAudioUnit, token: UUID) {
-        effectCache[token] = nil
+        effectCache[token] = nil; bumpTree(token)
         effectTrees[token] = unit.auAudioUnit.observe(\.parameterTree) { [weak self] _, _ in
-            DispatchQueue.main.async { self?.effectCache[token] = nil; self?.onChange?() }
+            DispatchQueue.main.async { self?.effectCache[token] = nil; self?.bumpTree(token); self?.onChange?() }
         }
     }
     func effectUnloaded(token: UUID) {
-        effectCache[token] = nil; effectTrees[token] = nil
+        effectCache[token] = nil; effectTrees[token] = nil; bumpTree(token)
     }
 
     // MARK: Kataloge
@@ -109,9 +119,12 @@ final class ParameterCatalog {
                 if let g = node as? AUParameterGroup {
                     walk(g.children, group: g.displayName)
                 } else if let p = node as? AUParameter,
-                          p.flags.contains(.flag_IsWritable), p.maxValue > p.minValue {
+                          p.flags.contains(.flag_IsWritable), p.maxValue.isFinite, p.minValue.isFinite, p.maxValue > p.minValue {
                     list.append(Info(address: p.address, name: p.displayName, group: group,
-                                     min: p.minValue, max: p.maxValue))
+                                     min: p.minValue, max: p.maxValue, rampable: p.flags.contains(.flag_CanRamp),
+                                     readable: p.flags.contains(.flag_IsReadable),
+                                     discrete: p.unit == .boolean || p.unit == .indexed,
+                                     independent: ParameterHandState.supports(unit.audioComponentDescription, p.address)))
                 }
             }
         }

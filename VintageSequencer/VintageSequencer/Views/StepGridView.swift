@@ -50,7 +50,7 @@ struct StepGridView: View {
     @EnvironmentObject private var stepWidthState:       StepWidthState
     // v1.12.20 — Beobachtungshygiene: Diese View beobachtet weder Playhead noch Scroll noch
     // den InteractionController. Playhead und Scroll-Offset beobachten nur die Blatt-Views
-    // in LaneLeafViews.swift (PlayheadGate, laneScrollShift, RubberBandLayer); sonst liefe
+    // in LaneLeafViews.swift (laneScrollShift, RubberBandLayer); sonst liefe
     // der gesamte Lane-Body samt aller Gesten-Closures bei jedem Tick, Scroll-Event und
     // jeder Mausbewegung einer Drag-Session neu.
     // Der InteractionController wird nur aufgerufen, nie dargestellt → einfache Referenz.
@@ -131,7 +131,7 @@ struct StepGridView: View {
                     StepBeatLinesView(stepWidthSize: stepWidthState.size, meter: projectMeter,
                                       lane: track.lane)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .laneScrollShift()
+                        .laneScrollShift(stepWidthState.preview)
                         .allowsHitTesting(false)
 
                     // ── Sync'd via scrollState.hScrollOffset ──────────────
@@ -184,13 +184,13 @@ struct StepGridView: View {
                         // entfernt — Step-Lanes zeigen keine Per-Step-CC-Knob-
                         // Reihen mehr. CC-Verläufe laufen über eigene CC-Lanes.
                     }
-                    .laneScrollShift()
+                    .laneScrollShift(stepWidthState.preview)
 
                     // Zellbasiertes Highlight: isCurrentStep direkt in StepButtonView.
                     // Kein separates Overlay mehr nötig.
 
                     } // ── Ende Step Content Container ────────────────────────
-                    .background(StepWindowReader(
+                    .background(StepWindowReader(preview: stepWidthState.preview,
                         viewport: geo.size.width, count: track.lane.stepCount,
                         slot: StepWindow.slot(num: track.lane.displayNumerator,
                                               den: track.lane.displayDenominator,

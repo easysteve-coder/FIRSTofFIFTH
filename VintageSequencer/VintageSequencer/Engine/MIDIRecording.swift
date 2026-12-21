@@ -144,6 +144,13 @@ struct MIDIPulseRecord: Equatable {
     var pos: Int32
     var loopPulses: Int32
     var kind: Kind
+    /// Ursprung des Clips der Spur in Sitzungspulsen (R1c, Codex 91-6): ein Schnitt ohne Lücke startet die Spur neu, ohne
+    /// dass ein Puls fehlt oder die Aktivierung wechselt — ein anderer Ursprung beginnt einen neuen Lauf.
+    var origin: Int = 0
+    /// Bereich der Spur im Abschnitt (`TrackRuntime.windowSpan`, −1 = ganzer Abschnitt; Codex 94-1): Bereiche im Abschnitt
+    /// sind genau die Clips, ein anderer Bereich beginnt einen neuen Lauf — auch bei gleichem Ursprung („Fortsetzen“,
+    /// „Durchlaufend“ nach einem Schnitt).
+    var span: Int32 = -1
     var present: Bool { kind == .pulse && pos >= 0 && pulseMach > 0 }
     static let empty = MIDIPulseRecord(seq: 0, key: 0, session: 0, activation: 0, host: 0, heard: 0, pulseMach: 0,
                                        pos: -1, loopPulses: 0, kind: .pulse)
@@ -187,6 +194,9 @@ final class MIDIRecordLink {
     private let keyID = ManagedAtomic<UInt64>(0)
     private let keyHi = ManagedAtomic<UInt64>(0)
     private let keyLo = ManagedAtomic<UInt64>(0)
+    /// Zeitversatz der aufnehmenden Spur beim Scharfschalten (Bits eines Double, L3b, Codex 85-3): Klangzeit der Einträge,
+    /// solange die Spur im gespielten Abschnitt fehlt.
+    private let keyOffset = ManagedAtomic<UInt64>(0)
     let records = MIDIPulseRing()
     /// Tick-Fortschritt (nur der Tick schreibt): Nummer des zuletzt begonnenen und des zuletzt
     /// vollständig beendeten Ticks. Ein Tick liest den Schlüssel erst nach seinem Beginn.
@@ -202,13 +212,14 @@ final class MIDIRecordLink {
 
     // MARK: Main
 
-    func publish(key: UInt64, ident: (hi: UInt64, lo: UInt64)) {
+    func publish(key: UInt64, ident: (hi: UInt64, lo: UInt64), offset: Double = 0) {
         let s = keySeq.load(ordering: .relaxed)
         keySeq.store(s &+ 1, ordering: .relaxed)
         atomicMemoryFence(ordering: .releasing)
         keyID.store(key, ordering: .relaxed)
         keyHi.store(ident.hi, ordering: .relaxed)
         keyLo.store(ident.lo, ordering: .relaxed)
+        keyOffset.store(offset.isFinite ? offset.bitPattern : 0, ordering: .relaxed)
         keySeq.store(s &+ 2, ordering: .releasing)
     }
     func withdraw() { publish(key: 0, ident: (0, 0)) }
@@ -216,15 +227,16 @@ final class MIDIRecordLink {
     // MARK: Tick
 
     @inline(__always)
-    func key() -> (key: UInt64, hi: UInt64, lo: UInt64)? {
+    func key() -> (key: UInt64, hi: UInt64, lo: UInt64, offset: Double)? {
         let s1 = keySeq.load(ordering: .acquiring)
         guard s1 & 1 == 0 else { return nil }
         let k = keyID.load(ordering: .relaxed)
         let hi = keyHi.load(ordering: .relaxed)
         let lo = keyLo.load(ordering: .relaxed)
+        let off = Double(bitPattern: keyOffset.load(ordering: .relaxed))
         atomicMemoryFence(ordering: .acquiring)
         guard keySeq.load(ordering: .relaxed) == s1, k != 0 else { return nil }
-        return (k, hi, lo)
+        return (k, hi, lo, off)
     }
 }
 
@@ -289,6 +301,9 @@ final class MIDIRecorder {
         let loopTicks: Int
         let actionName: String
         let regionName: String
+        var cycle: Range<Int>?
+        var group: UUID?
+        var completedPass = false
         var old: [MIDIRegion]?
         var region: UUID?
         var pending: [MIDINote] = []
@@ -310,6 +325,8 @@ final class MIDIRecorder {
         let session: UInt32
         let activation: UInt32
         let loopPulses: Int32
+        let origin: Int
+        let span: Int32
         fileprivate let info: KeyInfo
         let start: UInt64
         let loopTicks: Int
@@ -323,11 +340,13 @@ final class MIDIRecorder {
         var finalized = false
         fileprivate init(start: UInt64, last: MIDIPulseRecord, ordinal: Int, info: KeyInfo, take: Take?) {
             key = last.key; session = last.session; activation = last.activation; loopPulses = last.loopPulses
+            origin = last.origin; span = last.span
             self.info = info; self.start = start; self.last = last; self.ordinal = ordinal
             self.loopTicks = Int(last.loopPulses) * MIDITime.ticksPerPulse; self.take = take
         }
         func contains(_ r: MIDIPulseRecord) -> Bool {
             r.present && r.key == key && r.session == session && r.activation == activation && r.loopPulses == loopPulses
+                && r.origin == origin && r.span == span
         }
         /// Dauer des letzten Pulses: tatsächlicher Abstand zum nächsten, sonst Nenndauer.
         var duration: UInt64 {
@@ -354,6 +373,7 @@ final class MIDIRecorder {
     private var inbox: [MIDIRecordRing.Event] = []          // nach Zeit, noch nicht eingeordnet
     /// Bis hierhin sind Eingänge eingeordnet (später eintreffende davor: verspätet).
     private var processedUpTo: UInt64 = 0
+    private var passGroup: (key: UInt64, session: UInt32, range: Range<Int>, id: UUID)?
     private var lastApplied: MIDIPulseRecord?
     private var orphanOns: [UInt64] = []
     private var inboxOverflow = false
@@ -396,18 +416,25 @@ final class MIDIRecorder {
     /// Aufnahme der Spur ein/aus (Taste im Spurkopf, R). Nur eine Spur nimmt auf.
     func toggle(_ trackID: UUID, actionName: String, regionName: String) {
         if state.armedTrackID == trackID { disarm(); return }
+        // Ziel zuerst prüfen (Codex 96-1): eine Ablehnung lässt die laufende Aufnahme stehen.
+        guard let engine, let td = engine.recordableTrack(trackID), td.lane.kind == .midi || td.lane.isLinear else {
+            if engine?.track(withID: trackID) != nil { engine?.showTransportHint(strings.recordOnlyPlayingPattern) }
+            return
+        }
         disarm()
-        guard let engine, let td = engine.currentPattern.tracks.first(where: { $0.id == trackID && $0.lane.kind == .midi }) else { return }
         keyID &+= 1
         keys[keyID] = KeyInfo(track: td, document: engine.documentEpoch, generation: ring.advanceGeneration(),
                               actionName: actionName, regionName: regionName)
         state.armedTrackID = trackID
         lostReported = false; lost = false; inboxOverflow = false; beforeStart = false
         eventsDropped = ring.dropped.load(ordering: .relaxed)
-        link.publish(key: keyID, ident: MIDIRecordLink.ident(of: td.id))
+        // Lineare Spuren spielen ohne Versatz (Tick: `recordHeard(…, offset: 0)`).
+        link.publish(key: keyID, ident: MIDIRecordLink.ident(of: td.id), offset: td.lane.isLinear ? 0 : td.timingOffset)
         ring.setOpen(true)
         ensureTimer()
         poll()
+        engine.refreshMetronomeArm()             // „nur bei Aufnahme“ (v1.20.333)
+        if td.lane.isLinear { engine.timelineInputsChanged() }   // offener Lauf (Z1a, Codex 109-1)
     }
 
     /// Aus: Empfangsgrenze jetzt. Bereits geplante Pulse danach öffnen keinen Lauf mehr; der
@@ -416,7 +443,10 @@ final class MIDIRecorder {
     func disarm() {
         guard state.armedTrackID != nil else { return }
         keys[keyID]?.closedAt = now()
+        let wasLinear = keys[keyID]?.track.lane.isLinear == true
         state.armedTrackID = nil
+        engine?.refreshMetronomeArm()
+        if wasLinear { engine?.timelineInputsChanged() }
         ring.setOpen(false)
         link.withdraw()
         keys[keyID]?.withdrawnAfterTick = link.tickStarted.load(ordering: .sequentiallyConsistent)
@@ -493,6 +523,9 @@ final class MIDIRecorder {
         link.records.drain { r in
             guard keys[r.key] != nil else { return }
             pendingRecords.append(r)
+            // Transportgrenze vor jeder Eingangszuordnung (Codex 85-4): das Ende gilt ab seinem Puls, auch wenn seine
+            // Klangzeit (Versatz der Spur) später liegt als Eingänge dahinter.
+            if r.kind == .end { stopAt[r.session] = min(stopAt[r.session] ?? .max, r.host) }
         }
         let d = link.records.dropped.load(ordering: .relaxed)
         if d != recordsDropped { recordsDropped = d; lost = true }      // Stelle zeigt die Nummernlücke
@@ -509,13 +542,15 @@ final class MIDIRecorder {
         // Puls alle Eingänge, die vor seiner Klangzeit liegen.
         let horizon = force ? t : (t > Self.grace ? t - Self.grace : 0)
         var ri = 0, ei = 0
+        var window: LinearPunch?
         while ri < pendingRecords.count, pendingRecords[ri].heard < horizon {
             let r = pendingRecords[ri]
             while ei < inbox.count, inbox[ei].host < r.heard {
                 step(inbox[ei], next: r); ei += 1
             }
             closeCurrent(upTo: r.host)
-            apply(r)
+            if window == nil, keys[r.key]?.track.lane.isLinear == true { window = engine.linearPunch() }
+            apply(r, window: window ?? LinearPunch(bits: 0))
             ri += 1
         }
         pendingRecords.removeFirst(ri)
@@ -524,8 +559,12 @@ final class MIDIRecorder {
             while ei < inbox.count, !force || inbox[ei].host < t { step(inbox[ei], next: nil); ei += 1 }
             if force, let c = current {
                 endRun(c, at: max(c.start, t), byStop: false)
-                if state.armedTrackID != nil { current = Run(start: max(c.start, t), last: c.last, ordinal: c.ordinal, info: c.info,
-                                                             take: makeTake(info: c.info, loopTicks: c.loopTicks)) }
+                if state.armedTrackID != nil {
+                    let next = makeTake(info: c.info, loopTicks: c.loopTicks)
+                    next?.cycle = c.take?.cycle
+                    next?.group = c.take?.group
+                    current = Run(start: max(c.start, t), last: c.last, ordinal: c.ordinal, info: c.info, take: next)
+                }
             } else if !force {
                 closeCurrent(upTo: .max)
                 if let c = current { endRun(c, at: max(c.start, c.coveredEnd), byStop: false) }
@@ -593,6 +632,9 @@ final class MIDIRecorder {
     }
 
     private func endRun(_ c: Run, at b: UInt64, byStop: Bool) {
+        if let cycle = c.take?.cycle, Int(c.last.pos) + 1 == cycle.upperBound, c.ordinal + 1 == cycle.count {
+            c.take?.completedPass = true
+        }
         c.end = b
         c.byStop = byStop
         ending.append(c)
@@ -603,14 +645,17 @@ final class MIDIRecorder {
     private func makeTake(info: KeyInfo, loopTicks: Int) -> Take? {
         guard let engine else { return nil }
         guard takes.count < Self.maxTakes else { lost = true; return nil }
-        let meter = engine.patterns.first { $0.tracks.contains { $0 === info.track } }?.timeSignature ?? engine.timeSignature
+        // Lineare Spur: Taktart des ersten Abschnitts (Taktraster gemischter Taktarten offen, ENGINEERING).
+        let meter = engine.patterns.first { $0.tracks.contains { $0 === info.track } }?.timeSignature
+            ?? (info.track.lane.isLinear ? engine.playbackLayout().sections.first?.meter : nil)      // Zeitkarte (R76-07)
+            ?? engine.timeSignature
         let t = Take(track: info.track, document: info.document, barTicks: MIDITime.ticksPerBar(meter),
                      loopTicks: loopTicks, actionName: info.actionName, regionName: info.regionName)
         takes.append(t)
         return t
     }
 
-    private func apply(_ r: MIDIPulseRecord) {
+    private func apply(_ r: MIDIPulseRecord, window: LinearPunch) {
         defer { lastApplied = r; processedUpTo = max(processedUpTo, r.heard) }
         if r.kind == .pulse || r.kind == .end { liveSessions.insert(r.session) }
         if stopDone.contains(r.session) { liveSessions.remove(r.session) }
@@ -627,9 +672,11 @@ final class MIDIRecorder {
             return
         }
         let info = keys[r.key]
-        let usable = r.present && info != nil && r.host < (stopAt[r.session] ?? .max) && r.host < (info?.closedAt ?? .max)
+        let linear = info?.track.lane.isLinear == true
+        let cycle = linear && window.inside(Int(r.pos)) ? window.lower..<window.upper : nil
+        let usable = (!linear || window.allows(Int(r.pos))) && r.present && info != nil && r.host < (stopAt[r.session] ?? .max) && r.host < (info?.closedAt ?? .max)
         if let c = current {
-            if usable, c.contains(r) { c.ordinal += 1; c.last = r; c.edge = nil; return }
+            if usable, c.contains(r), c.take?.cycle == cycle { c.ordinal += 1; c.last = r; c.edge = nil; return }
             endRun(c, at: max(c.start, c.coveredEnd), byStop: false)
         }
         guard usable, let info else { return }
@@ -638,8 +685,15 @@ final class MIDIRecorder {
             beforeStart = true                          // Anschlag vor dem hörbaren Beginn (R28h-05)
         }
         orphanOns.removeAll()
-        current = Run(start: r.heard, last: r, ordinal: 0, info: info,
-                      take: makeTake(info: info, loopTicks: Int(r.loopPulses) * MIDITime.ticksPerPulse))
+        let take = makeTake(info: info, loopTicks: Int(r.loopPulses) * MIDITime.ticksPerPulse)
+        if let cycle, let take {
+            if passGroup?.key != r.key || passGroup?.session != r.session || passGroup?.range != cycle {
+                passGroup = (r.key, r.session, cycle, UUID())
+            }
+            take.cycle = cycle
+            take.group = passGroup?.id
+        } else { passGroup = nil }
+        current = Run(start: r.heard, last: r, ordinal: 0, info: info, take: take)
     }
 
     private func apply(_ e: MIDIRecordRing.Event) {
@@ -705,17 +759,36 @@ final class MIDIRecorder {
     /// Takes in der reservierten Reihenfolge schreiben; je Lane nur der älteste offene. Höchstens
     /// ein Abschluss je Durchgang: jeder Take bleibt ein eigener Undo-Schritt (beim Undo-Schnitt
     /// alle, die fertig sind).
+    /// Nicht wiedereintretend (R11d-01): Schreiben meldet synchron, die Veröffentlichung kann über den Patternabgleich
+    /// `structureDidChange` und damit hierher zurückführen. Ein innerer Aufruf wird nach dem Durchlauf nachgeholt.
+    private var flushing = false
+    private var flushAgain: Bool?
+
     private func flushTakes(force: Bool) {
+        if flushing { flushAgain = (flushAgain ?? false) || force; return }
+        flushing = true
+        defer { flushing = false }
+        var f = force
+        while true {
+            flushTakesOnce(force: f)
+            guard let again = flushAgain else { break }
+            flushAgain = nil
+            f = again
+        }
+    }
+
+    private func flushTakesOnce(force: Bool) {
         guard let engine else { return }
         var busy: [ObjectIdentifier] = []
         var registeredThisPass = false
-        for t in takes {
+        for t in takes where !t.registered {
             let lane = ObjectIdentifier(t.track.lane)
             guard !busy.contains(lane) else { continue }
             guard t.document == engine.documentEpoch, isAlive(t.track) else {
                 t.track.lane.releaseRegions(t); t.registered = true; continue
             }
             write(t)
+            if t.completedPass, t.old == nil { busy.append(lane); continue }  // Lane still held by a gesture
             if t.sealed, t.pending.isEmpty {
                 guard t.old != nil else { t.registered = true; continue }      // nichts geschrieben
                 if registeredThisPass, !force { busy.append(lane); continue }
@@ -729,14 +802,18 @@ final class MIDIRecorder {
 
     /// Wartende Noten schreiben, sobald die Lane frei ist (Schreibautorität, R28-04).
     private func write(_ t: Take) {
-        guard !t.pending.isEmpty else { return }
+        guard !t.pending.isEmpty || (t.completedPass && t.region == nil) else { return }
         let lane = t.track.lane
         guard lane.claimRegions(t) else { return }        // eine Geste hält die Lane: später
         var regions = lane.regions
         if t.old == nil { t.old = regions }
-        for n in t.pending {
-            do { t.region = try Self.insert(n, into: &regions, take: t.region, loopTicks: t.loopTicks, barTicks: t.barTicks, name: t.regionName) }
-            catch { t.full = true }
+        if let cycle = t.cycle, let group = t.group {
+            if !Self.writePass(t, cycle: cycle, group: group, into: &regions) { t.full = true }
+        } else {
+            for n in t.pending {
+                do { t.region = try Self.insert(n, into: &regions, take: t.region, loopTicks: t.loopTicks, barTicks: t.barTicks, name: t.regionName) }
+                catch { t.full = true }
+            }
         }
         t.pending.removeAll()
         if regions != lane.regions {
@@ -744,6 +821,32 @@ final class MIDIRecorder {
             lane.changed.send()
         }
         if t.full, !t.fullReported { t.fullReported = true; engine?.showTransportHint(strings.midiLimitReached) }
+    }
+
+    /// A pass owns a fresh note list, even when the previous pass covers the same time.
+    /// A complete silent pass replaces the last one. Stopping just after wrap leaves it intact.
+    private static func writePass(_ t: Take, cycle: Range<Int>, group: UUID, into regions: inout [MIDIRegion]) -> Bool {
+        let scale = MIDITime.ticksPerPulse
+        guard cycle.upperBound <= MIDITime.maxLinearTicks / scale else { return false }
+        let start = cycle.lowerBound * scale, length = cycle.count * scale
+        if t.region == nil {
+            guard regions.passCount < MIDITime.maxRegionsPerLane else { return false }
+            let pass = MIDIRegion(id: group, name: t.regionName, start: start, length: length)
+            if let i = regions.firstIndex(where: { $0.id == group }) {
+                regions[i].appendPass(pass)
+            } else { regions.append(pass) }
+            t.region = group
+        }
+        guard let i = regions.firstIndex(where: { $0.id == group }) else { return false }
+        let available = MIDITime.maxNotesPerRegion - regions[i].notes.count
+        for var n in t.pending.prefix(available) {
+            // Rounding at the right edge must not place an attack in the following pass.
+            n.start = min(length - 1, max(0, n.start - start))
+            n.length = min(n.length, length - n.start)
+            regions[i].notes.append(n)
+        }
+        regions[i].notes.sort { ($0.start, $0.pitch) < ($1.start, $1.pitch) }
+        return t.pending.count <= available
     }
 
     /// true, wenn ein Undo-Schritt eingetragen wurde.
@@ -794,12 +897,18 @@ final class MIDIRecorder {
     }
 
     private func isAlive(_ td: TrackData) -> Bool {
-        engine?.patterns.contains { $0.tracks.contains { $0 === td } } ?? false
+        guard let engine else { return false }
+        return engine.patterns.contains { $0.tracks.contains { $0 === td } } || engine.linearMIDI.tracks.contains { $0 === td }
     }
 
     private func armedTrack() -> TrackData? {
         guard let info = keys[keyID], state.armedTrackID != nil else { return nil }
-        return engine?.currentPattern.tracks.first { $0 === info.track }
+        guard let engine else { return nil }
+        // Im Song kann die Spur aus einem anderen Pattern als dem Basispattern spielen (Codex 96-3).
+        // Nur eine Spur, die im aktiven Song wirklich spielt (Codex 98-5).
+        if engine.playSong.isActive { return engine.recordableTrack(info.track.id) === info.track ? info.track : nil }
+        return engine.currentPattern.tracks.first { $0 === info.track }
+            ?? engine.linearMIDI.tracks.first { $0 === info.track }
     }
 
     /// Lage einer Hostzeit über ihren Pulseintrag mit Nenndauer (Werkzeug, Tests).
@@ -874,13 +983,21 @@ final class MIDIRecorder {
         let t = note.start
         if let i = regions.firstIndex(where: { !$0.isMuted && $0.start <= t && t < $0.end }) {
             guard regions[i].notes.count < MIDITime.maxNotesPerRegion else { throw MIDIRecordFull() }
+            // Region des eigenen Takes wächst bis zum Takt des Notenendes (R11d-03); fremde Regionen behalten ihre Kante.
+            if regions[i].id == take {
+                let noteEnd = min(loopTicks, t + note.length)
+                let end = min(loopTicks, (noteEnd + barTicks - 1) / barTicks * barTicks)
+                if end > regions[i].end { regions[i].length = end - regions[i].start }
+            }
             var n = note; n.start = t - regions[i].start
             regions[i].notes.append(n)
             regions[i].notes.sort { ($0.start, $0.pitch) < ($1.start, $1.pitch) }
             return take
         }
         let barStart = t / barTicks * barTicks
-        let barEnd = min(loopTicks, barStart + barTicks)
+        // Die Region reicht bis zum Takt, in dem die Note endet (R11c-03: über den Taktstrich gehaltene Note).
+        let noteEnd = min(loopTicks, t + note.length)
+        let barEnd = min(loopTicks, max(barStart + barTicks, (noteEnd + barTicks - 1) / barTicks * barTicks))
         if let take, let i = regions.firstIndex(where: { $0.id == take }) {
             guard regions[i].notes.count < MIDITime.maxNotesPerRegion else { throw MIDIRecordFull() }
             let newStart = min(regions[i].start, barStart)

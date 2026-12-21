@@ -15,6 +15,8 @@ enum HostTime {
 
     /// Zugelassener Zahlenraum (Codex R28b-08): Verschiebungen bis ±`maxShiftSeconds`
     /// (rund 11,5 Tage); darüber wird begrenzt. Alle Ergebnisse sättigen statt überzulaufen.
+    /// Host-Ticks je Sekunde (aus der Zeitbasis).
+    static let ticksPerSecond: Double = 1_000_000_000.0 * Double(timebase.denom) / Double(timebase.numer)
     static let maxShiftSeconds = 1_000_000.0
 
     /// `t` um `seconds` verschoben (auch negativ), ohne Unter- oder Überlauf.

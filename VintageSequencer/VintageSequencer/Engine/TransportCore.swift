@@ -26,21 +26,27 @@ struct TransportWord: Hashable, CustomStringConvertible {
     var activation: UInt32
     /// Sitzung (32 Bit): neu bei jeder Vorbereitung unter `mainBusy`.
     var session: UInt32
+    /// Nur in `stopping`: diesen Stopp hat ein externer Befehl (0xFC/0xFA) gewonnen (v1.20.189, R9n-01/02). Wer den
+    /// Wert in `stopping` liest, weiß damit, dass die vorab eingetragene Kante dieser Sitzung gilt.
+    var extStop: Bool
 
-    static let activationMask: UInt32 = (1 << 26) - 1
+    /// Aktivierung 25 Bit (ab v1.20.189; Bit 31 trägt `extStop`).
+    static let activationMask: UInt32 = (1 << 25) - 1
 
     init(phase: Phase = .stopped, source: Source = .int, follow: Bool = false, followLocal: Bool = false,
-         activation: UInt32 = 0, session: UInt32 = 0) {
+         activation: UInt32 = 0, session: UInt32 = 0, extStop: Bool = false) {
         self.phase = phase; self.source = source; self.follow = follow
         self.followLocal = follow && followLocal
         self.activation = activation & Self.activationMask; self.session = session
+        self.extStop = phase == .stopping && extStop
     }
 
-    // Packung: Bits 0–2 Phase, 3 Quelle, 4 Folgestart, 5 Herkunft lokal, 6–31 Aktivierung,
-    // 32–63 Sitzung.
+    // Packung: Bits 0–2 Phase, 3 Quelle, 4 Folgestart, 5 Herkunft lokal, 6–30 Aktivierung,
+    // 31 externer Stopp (nur in `stopping`), 32–63 Sitzung.
     var packed: UInt64 {
         phase.rawValue | source.rawValue << 3 | (follow ? 1 << 4 : 0) | (followLocal ? 1 << 5 : 0)
-            | UInt64(activation & Self.activationMask) << 6 | UInt64(session) << 32
+            | UInt64(activation & Self.activationMask) << 6 | (phase == .stopping && extStop ? 1 << 31 : 0)
+            | UInt64(session) << 32
     }
     init(packed v: UInt64) {
         phase = Phase(rawValue: v & 0b111) ?? .stopped
@@ -48,11 +54,12 @@ struct TransportWord: Hashable, CustomStringConvertible {
         follow = (v >> 4) & 1 == 1
         followLocal = (v >> 5) & 1 == 1
         activation = UInt32((v >> 6) & UInt64(Self.activationMask))
+        extStop = phase == .stopping && (v >> 31) & 1 == 1
         session = UInt32(truncatingIfNeeded: v >> 32)
     }
 
     var description: String {
-        "\(phase)·\(source)\(follow ? (followLocal ? "·fL" : "·f") : "")·a\(activation)·s\(session)"
+        "\(phase)·\(source)\(follow ? (followLocal ? "·fL" : "·f") : "")\(extStop ? "·x" : "")·a\(activation)·s\(session)"
     }
 
     /// Folgestart setzen bzw. löschen, Herkunft immer mit.
@@ -84,14 +91,14 @@ enum TransportCore {
         case (.start, .armed), (.cont, .armed):
             n.phase = .running; n.setFollow(false, local: false); n.activation = s.nextActivation()
         case (.start, .running):
-            n.phase = .stopping; n.setFollow(true, local: false)          // Neustart (Entscheidung A)
+            n.phase = .stopping; n.setFollow(true, local: false); n.extStop = true   // Neustart (Entscheidung A)
         case (.cont, .running):
             return nil                                                    // Continue während Wiedergabe
         case (.start, .stopping), (.cont, .stopping), (.start, .mainBusy), (.cont, .mainBusy):
             guard !s.follow else { return nil }
             n.setFollow(true, local: false)
         case (.stop, .running):
-            n.phase = .stopping; n.setFollow(false, local: false)
+            n.phase = .stopping; n.setFollow(false, local: false); n.extStop = true
         case (.stop, .stopping), (.stop, .mainBusy):
             guard s.follow else { return nil }
             n.setFollow(false, local: false)
@@ -123,7 +130,7 @@ enum TransportCore {
             guard !s.follow else { return nil }
             n.setFollow(true, local: true)
         case (.stop, .running):
-            n.phase = .stopping; n.setFollow(false, local: false)
+            n.phase = .stopping; n.setFollow(false, local: false); n.extStop = false
         case (.stop, .stopping), (.stop, .mainBusy):
             guard s.follow else { return nil }
             n.setFollow(false, local: false)
@@ -154,7 +161,7 @@ enum TransportCore {
     /// Abschluss: Quieszenz bewiesen, Sitzung abgeschlossen → `mainBusy` (Folgestart bleibt).
     static func finishStopping(_ s: TransportWord) -> TransportWord? {
         guard s.phase == .stopping else { return nil }
-        var n = s; n.phase = .mainBusy
+        var n = s; n.phase = .mainBusy; n.extStop = false
         return n
     }
 

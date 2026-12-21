@@ -11,6 +11,7 @@ import os
 /// Spitzenpegel links/rechts des zuletzt gemessenen Blocks (0 … 1+), lock-frei zwischen
 /// Mess-Tap (Audio-Hilfsthread) und Anzeige (Main). Haltezeit und Abfall rechnet die Anzeige.
 final class LevelMeter {
+    let bounce = BouncePort()
     private let left  = ManagedAtomic<UInt32>(0)
     private let right = ManagedAtomic<UInt32>(0)
     func store(left l: Float, right r: Float) {
@@ -130,7 +131,7 @@ final class ChannelDirectory: ObservableObject {
             return Entry(id: c.id, name: c.name,
                          readyInstrument: status[c.id] == .ready ? c.instrument?.componentKey : nil,
                          isAudioLoop: c.audioLoop != nil,
-                         isAux: c.source.isAux,
+                         isAux: c.source.isAux || c.source.isBus || c.source.isAudioLinear,   // kein Spurziel (Bus v1.20.158, linear v1.20.175)
                          readyEffects: c.effects.indices.map { st.indices.contains($0) && st[$0] == .ready
                                                                ? c.effects[$0].componentKey : nil })
         }
@@ -173,6 +174,12 @@ final class InstrumentRack: ObservableObject {
     /// Loop-Kern, Notenbuch-Port, vier Effekt-Warteschlangen (je ~25 KB).
     static let maxChannels = 64
     static let maxEffectsPerChannel = 4
+    /// Sends je Kanal (v1.20.158: 2; v1.20.473: 8 wie in Logic). Der Mixer zeigt nur belegte Plätze und einen leeren.
+    static let maxSendsPerChannel = 8
+    /// Höchster Sendpegel: 0 dB (`AVAudioMixingDestination.volume` reicht bis 1).
+    static let maxSendLevel: Float = 1
+    /// Pegel eines neuen Sends (−6 dB).
+    static let defaultSendLevel: Float = 0.5
     /// Fader reichen bis +6 dB (wie Planarium). Pegel werden als linearer Gain gespeichert.
     static let maxGainDecibels: Float = 6
     static let maxGain: Float = powf(10, maxGainDecibels / 20)
@@ -192,11 +199,15 @@ final class InstrumentRack: ObservableObject {
     @Published private(set) var channels: [InstrumentChannelData] = [] {
         didSet {
             directory.update(channels, status: instrumentStatus, effects: effectStatus)
+            linear.rows.update(channels)
             // Nur bei Änderung der Aux-Topologie neu auflösen, nicht bei jedem Fader (Codex M4).
             let topology = channels.map { AuxTopology(id: $0.id, instrument: $0.source.isInstrument, input: $0.auxInput) }
             if topology != lastAuxTopology { lastAuxTopology = topology; refreshAux() }
+            onChannelsChanged?()
         }
     }
+    /// Nach jeder Änderung der Kanalliste, synchron auf Main (Zeitachse, Codex 110-1).
+    var onChannelsChanged: (() -> Void)?
     /// Aux-Eingänge (v1.19.0): Soll-Zustand, bestehende Verbindungen, Sperren nach Fehlern.
     let auxRouting = AuxRouting()
     fileprivate struct AuxTopology: Equatable { let id: UUID; let instrument: Bool; let input: AuxInput? }
@@ -223,8 +234,11 @@ final class InstrumentRack: ObservableObject {
     private(set) var routeLatency: [UUID: Double] = [:]
     /// Größte Routenlatenz (Sekunden): so weit muss die Clock zusätzlich vorausplanen.
     private(set) var maxRouteLatency: Double = 0
-    /// Obergrenze des Ausgleichs (darüber wird nur bis hier ausgeglichen).
-    static let maxRouteCompensation: Double = 0.1
+    /// Obergrenze des Ausgleichs (darüber wird nur bis hier ausgeglichen). v1.20.231: 250 ms statt 100 ms — CHIMERA
+    /// meldet im Beatbox-Modus 180 ms (Anlauf der Mundgeräusche), dahinter brauchen Effekte Luft; gleich der Grenze des
+    /// Zweigausgleichs (`BranchPlan`, 250 ms). Queue, Loop- und Linearvorlauf nehmen jeden Wert; die Clock plant um die
+    /// größte Routenlatenz voraus (INT `extraLeadNs`, EXT-Vorlauf).
+    static let maxRouteCompensation: Double = 0.25
 
     /// Liest die deklarierten Latenzen neu, setzt den Ausgleich je Slot und meldet eine
     /// geänderte Höchstlatenz an die Clock (Main; billig, auch aus dem Wächter).
@@ -235,25 +249,883 @@ final class InstrumentRack: ObservableObject {
         var lat: [UUID: Double] = [:]
         // Instrumente mit Aux (v1.19.0): Zweigplan statt einfacher Summe.
         let planned = updateBranchPlans(&lat)
+        updateBusPlan()
         for (id, l) in live where !planned.contains(id) {
-            if l.frozen { lat[id] = 0; continue }      // Take ist um die Kettenlatenz vorgezogen
-            let chain = chainLatency(l, cleaned: true)
-            let sum = chain + BranchPlan.clean(l.instrument.map(latency(of:)) ?? 0)
-            let v = min(Self.maxRouteCompensation, sum)
-            lat[id] = v
-            let host = UInt64(v * Self.hostTicksPerSecond)
-            if queue(l.slot).latencyAdvance != host { queue(l.slot).setLatencyAdvance(host) }
-            // Loop-Quelle: Instrument gibt es nicht, die Kette hinter der Quelle zählt.
-            if l.source != nil, loopCore(l.slot).outputAdvanceHost != host { loopCore(l.slot).setOutputAdvance(host) }
-            setEffectAdvances(l, after: 0)
+            if l.busInput != nil {
+                // Bus: keine Ereignisse; Effektparameter um Restkette plus Busverzögerung früher (Codex R17-05).
+                lat[id] = 0
+                setEffectAdvances(l, after: appliedBusPlan.busDelaySeconds(id))
+                continue
+            }
+            if l.frozen {
+                // Take ist um die Latenz der gerenderten Plug-ins vorgezogen; bleiben die Effekte live
+                // (v1.20.156), startet er um deren Latenz früher (Warteschlange des Freeze-Kerns).
+                let v = freezeSourceOnly(id) ? min(Self.maxRouteCompensation, chainLatency(l, cleaned: true)) : 0
+                lat[id] = v
+                let host = UInt64(v * Self.hostTicksPerSecond)
+                if freezeCore(l.slot).queue.latencyAdvance != host { freezeCore(l.slot).queue.setLatencyAdvance(host) }
+                if v > 0 { setEffectAdvances(l, after: 0) }
+                continue
+            }
+            lat[id] = applySimpleAdvance(id, l)
         }
         routeLatency = lat
         // Ohne Aux und mit eingesetztem Plan ohne Aux-Zweige: Stufe abbauen, dann neu rechnen.
         if dropUnneededParentDelays() { updateRouteLatencies(); return }
-        let m = lat.values.max() ?? 0
+        // Send-Stufen ziehen ihre Punkte um den Busweg vor: der Clock-Vorlauf muss ihn abdecken (R24-01).
+        var m = max(lat.values.max() ?? 0, applySendAdvances())
+        // Im Lauf sinkt der Clock-Vorlauf nicht (R25-03): fällt die maßgebliche Stufe weg, lägen neue Zeitstempel vor
+        // bereits verplanten. Der kleinere Wert gilt ab dem Stopp (`transportStopped` rechnet neu).
+        if transportRunning { m = max(m, maxRouteLatency) }
         if abs(m - maxRouteLatency) > 0.000_5 {
             maxRouteLatency = m
             onOutputConfigChange?()
+        }
+    }
+
+    /// Einfacher Weg (ohne Zweigplan, nicht eingefroren): Vorlauf = eigene Kette + Instrument (gekappt) plus
+    /// zusätzlicher Vorlauf des eingesetzten Busplans (v1.20.238). Setzt Notenqueue, Loop-/Linearvorlauf und
+    /// Effektvorläufe (deren Restweg enthält die trockene Verzögerung). Liefert den Vorlauf (Sekunden).
+    @discardableResult
+    private func applySimpleAdvance(_ id: UUID, _ l: Live) -> Double {
+        let chain = chainLatency(l, cleaned: true)
+        let sum = chain + BranchPlan.clean(l.instrument.map(latency(of:)) ?? 0)
+        let extra = appliedBusPlan.extraSeconds(id)
+        let v = min(Self.maxRouteCompensation, min(Self.maxRouteCompensation, sum) + extra)
+        let host = UInt64(v * Self.hostTicksPerSecond)
+        if queue(l.slot).latencyAdvance != host { queue(l.slot).setLatencyAdvance(host) }
+        // Loop-Quelle: Instrument gibt es nicht, die Kette hinter der Quelle zählt.
+        if l.source != nil, loopCore(l.slot).outputAdvanceHost != host { loopCore(l.slot).setOutputAdvance(host) }
+        if l.linearNode != nil { linear.setOutputAdvance(slot: l.slot, host: host) }
+        setEffectAdvances(l, after: extra)
+        // Automationsstufe: hinter ihr liegt nur noch die trockene Busstufe.
+        let behind = UInt64(extra * Self.hostTicksPerSecond)
+        for k in 0..<2 where automationRing(l.slot, lane: k).advanceHost.load(ordering: .relaxed) != behind {
+            automationRing(l.slot, lane: k).advanceHost.store(behind, ordering: .relaxed)
+        }
+        return v
+    }
+
+    /// Vorlauf aller Send-Stufen, jeder Senderart (einfach, Zweigplan, eingefroren; R24-01): hinter der Stufe liegt der
+    /// eingesetzte Busweg (Kette plus Busverzögerung, R23-05). Liefert den größten Wert (Sekunden) für den Clock-Vorlauf.
+    @discardableResult
+    private func applySendAdvances() -> Double {
+        var m = 0.0
+        for l in live.values {
+            for (bus, st) in l.sendStages {
+                let h = sendStageBehind(bus)
+                let r = automationRing(l.slot, lane: st.lane)
+                if r.advanceHost.load(ordering: .relaxed) != h { r.advanceHost.store(h, ordering: .relaxed) }
+                m = max(m, Double(h) / Self.hostTicksPerSecond)
+            }
+        }
+        return m
+    }
+
+    // MARK: - Automation (v1.20.240)
+
+    /// Snapshot neu veröffentlichen: Hüllkurven haben sich geändert (Engine).
+    var onAutomationChange: (() -> Void)?
+    /// Ziele, die gleich wegfallen (Send entfernt/umgehängt, Bus oder Kanal gelöscht): die Engine schließt deren
+    /// Durchgänge an der aktuellen Lage ab und beendet Griffe, solange das Ziel noch besteht (R23-03).
+    /// `commit` false: das Ziel verschwindet samt Kanal, der Durchgang wird verworfen (kein Kurven-Undo für einen
+    /// gelöschten Kanal, R24-05).
+    /// `at`: Hostzeit des Verlusts (Lage dort), nil = jetzt.
+    var onAutomationTargetsEnding: (([(UUID, AutomationTarget)], _ commit: Bool, _ at: UInt64?) -> Void)?
+    /// Route einer Send-Stufe verloren (R25-04): Griffe und Übersteuerung sofort beenden, ohne Modelländerung — die
+    /// Übernahme des Takes folgt nach dem Umbau.
+    var onAutomationGripsLost: (([(UUID, AutomationTarget)]) -> Void)?
+
+    /// Braucht der Kanal die Automationsstufe: eingeschaltete Lautstärke-Hüllkurve mit Punkten.
+    /// Die Stufe bleibt, solange die Hüllkurve besteht (auch „Aus“): Ein-/Ausschalten baut nicht um (R18-05).
+    /// Auch für ein Gate nach dem Fader (v1.20.323, Codex R74-07): die Stufe trägt dann den Fader, das Gate sitzt dahinter.
+    func wantsAutoStage(_ data: InstrumentChannelData) -> Bool {
+        AutomationTarget.stageTargets.contains { !(data.automationLane($0)?.points.isEmpty ?? true) }
+            || data.audioLoop?.gate.position == .postFader || data.audioLinear?.gate.position == .postFader
+    }
+
+    /// Steigt mit jeder Änderung an Hüllkurven (Schnitt im Tick, R18-02).
+    private(set) var automationRevision: UInt32 = 0
+    /// Revision je Kanal (R19-08): nur die geänderte Kurve ist im Tick ein Schnitt.
+    /// Revision je Kanal und Spur der Stufe (R20-07): eine Panoramaänderung schneidet nicht die Lautstärke.
+    private var automationRevisions: [AutomationKey: UInt32] = [:]
+    /// Engine: Hüllkurve eines Kanals geändert (Sitzungen im alten Modus beenden, R19-02).
+    var onAutomationLaneChange: ((UUID) -> Void)?
+
+    /// `data`: Daten der Belegung, die gerade eingebaut wird (beim Laden steht in `channels` noch der alte Stand, R19-06).
+    private func attachAutoStage(_ l: Live, data: InstrumentChannelData) {
+        let u = AVAudioUnitEffect(audioComponentDescription: AutomationStageUnit.componentDescription)
+        guard let unit = u.auAudioUnit as? AutomationStageUnit else { return }
+        // Ring an diese Belegung binden (R18-03): Epoche, frischer Renderzustand, Vorlauf und Faktoren vor dem ersten
+        // Render.
+        for t in AutomationTarget.stageTargets {
+            prepareRing(automationRing(l.slot, lane: t.stageLane!), l, data: data,
+                        hand: t == .volume ? Self.mixerVolume(data.volume) : data.pan, enabled: data.automationLane(t)?.enabled ?? false)
+        }
+        unit.ring = automationRing(l.slot, lane: 0)
+        unit.panRing = automationRing(l.slot, lane: 1)
+        guard graph.attach(u) else { return }
+        l.autoStage = u
+    }
+
+    /// Ring an die Belegung binden (R18-03): Epoche, frischer Renderzustand, Vorlauf, Handwert vor dem ersten Render.
+    private func prepareRing(_ r: AutomationRing, _ l: Live, data: InstrumentChannelData, hand: Float, enabled: Bool) {
+        r.epoch.store(queue(l.slot).occupancyEpoch, ordering: .releasing)
+        r.reset.wrappingIncrement(ordering: .releasing)
+        // Stoppkante bleibt: sie gilt nur für ihre (alte) Sitzung und sortiert deren späte Punkte aus (R20-09).
+        r.touching.store(false, ordering: .relaxed)
+        r.advanceHost.store(UInt64(appliedBusPlan.extraSeconds(data.id) * Self.hostTicksPerSecond), ordering: .relaxed)
+        r.hand.store(hand.bitPattern, ordering: .relaxed)
+        r.enabled.store(enabled, ordering: .relaxed)
+    }
+
+    // MARK: Send-Stufen (v1.20.247)
+    //
+    // Je Send mit Hüllkurve eine eigene Automationsstufe im Abzweig (Codex Abstimmung 18: der Send-Pegel gehört in den
+    // einzelnen Zweig, damit der trockene Weg und der andere Send unabhängig bleiben): Kanalmixer (Post) bzw.
+    // Pre-Fader-Stufe → Send-Stufe → Summierer des Busses. Die Stufe trägt den Pegel (Handwert oder Kurve), der
+    // Eingang am Bus steht auf 1. Ein-/Ausbau nur im Stillstand wie die Kanalstufe; im Lauf fällt nur eine Stufe weg,
+    // deren Send entfernt wurde.
+
+    final class SendStage {
+        let node: AVAudioUnit
+        let lane: Int
+        init(node: AVAudioUnit, lane: Int) { self.node = node; self.lane = lane }
+    }
+
+    /// Vorlauf einer Send-Stufe (Host-Ticks): Restweg ab dem Eingang des Busses bis zur Summe, gekappt (R23-05).
+    private func sendStageBehind(_ bus: UUID) -> UInt64 {
+        guard let b = live[bus] else { return 0 }
+        let v = min(Self.maxRouteCompensation, chainLatency(b, cleaned: true) + appliedBusPlan.busDelaySeconds(bus))
+        return UInt64(max(0, v) * Self.hostTicksPerSecond)
+    }
+
+    /// Braucht der Send auf `bus` eine Stufe: Send vorhanden, Hüllkurve mit Punkten (auch „Aus“, R18-05).
+    func wantsSendStage(_ data: InstrumentChannelData, bus: UUID) -> Bool {
+        !data.source.isBus && data.sends.contains { $0.bus == bus }
+            && !(data.automationLane(.send(bus: bus))?.points.isEmpty ?? true)
+    }
+    private func sendStagesDiffer(_ l: Live, _ data: InstrumentChannelData) -> Bool {
+        let want = Set(data.sends.map(\.bus).filter { wantsSendStage(data, bus: $0) })
+        return want != Set(l.sendStages.keys)
+    }
+
+    /// Stufen angleichen. Abgelöste Stufen kommen nach `retiringStages` (R25-02): gelöst erst von `finishSendRewire`,
+    /// wenn der neue Fan-out bestätigt nicht mehr auf sie zeigt; bis dahin behalten sie ihre Ringspur.
+    private func reconcileSendStages(_ l: Live, data: InstrumentChannelData) {
+        for (bus, st) in l.sendStages {
+            let keep = data.sends.contains { $0.bus == bus } && (transportRunning || wantsSendStage(data, bus: bus))
+            if !keep { l.sendStages[bus] = nil; l.retiringStages.append((bus, st.node, st.lane)) }
+        }
+        guard !transportRunning else { return }
+        for s in data.sends where l.sendStages[s.bus] == nil && wantsSendStage(data, bus: s.bus) {
+            // Zurückgehaltene Stufen behalten ihre Ringspur, bis sie gelöst sind (R25-01).
+            let used = Set(l.sendStages.values.map(\.lane)).union(l.retiringStages.map(\.lane))
+            guard let lane = (2..<Self.automationLaneCount).first(where: { !used.contains($0) }) else { continue }
+            let u = AVAudioUnitEffect(audioComponentDescription: AutomationStageUnit.componentDescription)
+            guard let unit = u.auAudioUnit as? AutomationStageUnit else { continue }
+            let r = automationRing(l.slot, lane: lane)
+            // Ringspur kann eben noch einem anderen Bus gehört haben (R23-06): dessen Punkte tragen dieselbe Kanalepoche
+            // und dürfen die neue Stufe nicht erreichen. Leeren ist hier sicher — Transport steht (kein Erzeuger), die
+            // Spur hat keine rechnende Stufe (abgelöste Stufen hängen nicht mehr am Zweig bzw. der Weg ist angehalten).
+            r.drain()
+            prepareRing(r, l, data: data, hand: s.level, enabled: data.automationLane(.send(bus: s.bus))?.enabled ?? false)
+            r.advanceHost.store(sendStageBehind(s.bus), ordering: .relaxed)
+            unit.ring = r
+            guard graph.attach(u) else { break }
+            l.sendStages[s.bus] = SendStage(node: u, lane: lane)
+        }
+    }
+
+    /// Ziel eines Sends: der Summierer des Busses oder (mit Hüllkurve) die Send-Stufe, die selbst an ihm hängt.
+    private func sendPoint(_ l: Live, bus busID: UUID, input: AVAudioMixerNode, current: [AVAudioConnectionPoint],
+                           e: AVAudioEngine) -> (point: AVAudioConnectionPoint, bus: AVAudioNodeBus) {
+        if let st = l.sendStages[busID] {
+            let out = graph.outputPoints(st.node, bus: 0)
+            if out.count == 1, let o = out.first, o.node === input { return (AVAudioConnectionPoint(node: st.node, bus: 0), o.bus) }
+            // Über die Fehlergrenze des Graphen (R23-04). Scheitert der Anschluss, fällt der Send auf den direkten Weg mit
+            // Handpegel zurück: Stufe weg, Snapshot ohne ihre Spur.
+            // Der Knoten wird hier nicht gelöst (R24-02): die Quelle kann noch auf ihn zeigen; `finishSendRewire` löst ihn
+            // nach dem neuen Fan-out.
+            let bus = input.nextAvailableInputBus
+            let detached = out.isEmpty || graph.disconnectOutput(st.node)
+            if detached, graph.connect(st.node, to: [AVAudioConnectionPoint(node: input, bus: bus)], format: mixFormat()) == nil {
+                return (AVAudioConnectionPoint(node: st.node, bus: 0), bus)
+            }
+            diagnostics.event("sendStageFault", ["channel": liveID(l).flatMap { channel($0)?.name } ?? "?"])
+            l.sendStages[busID] = nil
+            l.retiringStages.append((busID, st.node, st.lane))
+        }
+        let bus = current.first { $0.node === input }?.bus ?? input.nextAvailableInputBus
+        return (AVAudioConnectionPoint(node: input, bus: bus), bus)
+    }
+
+    /// Stufen ohne wirksame Route ablösen (R24-02/04): gescheiterter Anschluss Stufe → Bus, oder die Quelle speist sie
+    /// nicht mehr (Fan-out fiel auf den trockenen Weg zurück, Bus weg). Gelöst wird nur, was keine Quelle mehr speist.
+    /// Wie das Entfernen des Sends: Durchgang endet, Griff verwaist, Anzeige und Snapshot ohne die Stufe — gemeldet
+    /// nach dem Umbau, damit die Übernahme keinen Graphumbau unterbricht.
+    private func finishSendRewire(_ l: Live) {
+        guard let id = liveID(l) else { return }
+        let sources = [l.mixer, l.preSend].compactMap { $0 }
+        // Gespeist? Eine gescheiterte Abfrage liefert [] wie ein leerer Fan-out: dann unbekannt, also als gespeist
+        // behandeln und nichts lösen (R25-02).
+        func fed(_ n: AVAudioNode) -> Bool {
+            let faults = graph.outputQueryFaults
+            let hit = sources.contains { graph.outputPoints($0, bus: 0).contains { $0.node === n } }
+            return hit || graph.outputQueryFaults != faults
+        }
+        // Verlust einer wirksamen Route (R24-04, R25-04): Zeitpunkt sofort festhalten, Griffe sofort beenden.
+        let lostAt = mach_absolute_time()
+        var lost: [UUID] = l.retiringStages.map(\.bus)
+        // Stufen, die nicht (mehr) gespeist werden, obwohl der Kanal hängt: ebenfalls ablösen.
+        if l.hooked {
+            for (bus, st) in l.sendStages where !fed(st.node) {
+                l.sendStages[bus] = nil
+                l.retiringStages.append((bus, st.node, st.lane))
+                lost.append(bus)
+            }
+        }
+        guard !l.retiringStages.isEmpty else { return }
+        onAutomationGripsLost?(lost.map { (id, AutomationTarget.send(bus: $0)) })
+        // Gelöst wird nur, was bestätigt ungespeist ist und sich trennen ließ; der Rest behält Knoten und Ringspur.
+        l.retiringStages.removeAll { item in
+            guard !fed(item.node), graph.disconnectOutput(item.node) else { return false }
+            graph.detach(item.node)
+            return true
+        }
+        let ended = Array(Set(lost))
+        guard !ended.isEmpty else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.onAutomationTargetsEnding?(ended.map { (id, AutomationTarget.send(bus: $0)) }, true, lostAt)
+            self.updateFaderDisplayTimer()
+            if self.faderDisplayTimer != nil { self.refreshFaderDisplays() }
+            self.onAutomationChange?()
+        }
+    }
+
+    /// Ring eines Ziels im Kanalzug (nil ohne Stufe).
+    private func stageRing(_ l: Live, _ t: AutomationTarget) -> AutomationRing? {
+        switch t {
+        case .volume, .pan: return l.autoStage != nil ? automationRing(l.slot, lane: t.stageLane!) : nil
+        case .send(let b): return l.sendStages[b].map { automationRing(l.slot, lane: $0.lane) }
+        case .parameter, .midiCC: return nil
+        }
+    }
+    /// Spuren mit eingebauter Stufe.
+    private func stagedLanes(_ l: Live) -> [(target: AutomationTarget, lane: Int)] {
+        (l.autoStage != nil ? [(AutomationTarget.volume, 0), (.pan, 1)] : [])
+            + l.sendStages.map { (AutomationTarget.send(bus: $0.key), $0.value.lane) }
+    }
+    func _sendStage(_ id: UUID, bus: UUID) -> AutomationStageUnit? {
+        live[id]?.sendStages[bus]?.node.auAudioUnit as? AutomationStageUnit
+    }
+    func _sendStageFeeds(_ id: UUID, bus: UUID) -> Bool {
+        guard let l = live[id], let st = l.sendStages[bus], let input = live[bus]?.busInput else { return false }
+        let src = channel(id)?.sends.first { $0.bus == bus }?.pre == true ? l.preSend : l.mixer
+        guard let src else { return false }
+        return graph.outputPoints(src, bus: 0).contains { $0.node === st.node }
+            && graph.outputPoints(st.node, bus: 0).contains { $0.node === input }
+    }
+
+    /// Stufe einsetzen bzw. entfernen (Hüllkurve kam oder ging): Fader-Verdrahtung bei angehaltenem Renderweg neu.
+    private func syncAutoStage(_ l: Live, id: UUID) {
+        guard graph.faulted == nil, let e = engineStorage, let data = channel(id) else { return }
+        let wanted = wantsAutoStage(data)
+        guard wanted != (l.autoStage != nil) else { return }
+        let old = l.autoStage
+        graph.paused(if: true) {
+            guard graph.faulted == nil else { return }             // gescheiterte Pause: nichts umbauen
+            removeMeterTap(l)
+            defer { installMeterTap(l) }
+            if let p = l.preSend { _ = graph.disconnectOutput(p); l.preBusses = [:] }
+            e.disconnectNodeOutput(faderFeed(l))
+            if let gp = l.gatePost { e.disconnectNodeOutput(gp) }      // sitzt mit der Stufe an anderer Stelle
+            if let old {
+                guard graph.disconnectOutput(old) else { return }
+                l.autoStage = nil
+            }
+            if wanted { attachAutoStage(l, data: data) }
+            wireFader(l)
+            applySendLevels(l)
+            applyMix(data, to: l)                                   // Faktoren vor dem Wiederanlauf (R18-05)
+        }
+        if let old, l.autoStage !== old, graph.faulted == nil { graph.detach(old) }
+        if let u = l.autoStage { adoptNewNodes([u]) }
+        applyMix(data, to: l)
+        updateFaderDisplayTimer()
+    }
+
+    /// Hüllkurve eines Ziels setzen (nil = entfernen); Undo führt die Engine.
+    func setAutomation(_ lane: AutomationLane?, target: AutomationTarget, for id: UUID) {
+        mutate(id) { d in
+            d.automation.removeAll { $0.target.same(as: target) }
+            if let lane, d.automation.count < InstrumentChannelData.maxAutomationLanes { d.automation.append(lane) }
+        }
+    }
+
+    /// Controller-Zuweisungen eines Kanals (v1.20.453), höchstens `ControllerMapping.maxPerChannel`.
+    func setControls(_ list: [ControllerMapping], for id: UUID) {
+        mutate(id) { d in d.controls = Array(list.prefix(ControllerMapping.maxPerChannel)) }
+    }
+
+    /// Lautstärke-Hüllkurven für den Snapshot: Slot und Punkte (Faktor der Stufe), nur Kanäle mit Stufe.
+    func automationSnapshots() -> [AutomationSnapshot] {
+        channels.flatMap { c -> [AutomationSnapshot] in
+            guard let l = live[c.id] else { return [] }
+            return stagedLanes(l).compactMap { t, k in
+                guard let lane = c.automationLane(t), lane.enabled, !lane.points.isEmpty else { return nil }
+                return AutomationSnapshot(slot: l.slot, lane: k,
+                                          epoch: automationRing(l.slot, lane: k).epoch.load(ordering: .relaxed),
+                                          revision: automationRevisions[AutomationKey(c.id, t)] ?? 0,
+                                          pulses: lane.points.map(\.pulse),
+                                          values: lane.points.map { t == .volume ? Self.mixerVolume(Float($0.value)) : Float($0.value) },
+                                          hold: lane.points.map { $0.curve == .hold })
+            }
+        }
+    }
+    // MARK: Plug-in-Parameter (v1.20.251, Abstimmung 19)
+
+    /// Höchstens so viele gleichzeitig automatisierte Regler je Plug-in (fester Eingang, gemessen erweitern).
+    static var maxParamTargets: Int { ParamAutomationInput.targets }
+
+    /// Zustand einer Parameter-Hüllkurve für die Anzeige.
+    enum ParamAutomationState: Equatable { case active, unresolved, frozen, conflict, limit, bypassed, pending, offGrid }
+
+    /// Kennung eines aufgelösten Ziels (Kanal, Warteschlange, Adresse) für die Konfliktprüfung mit CC-Spuren.
+    static func paramConflictKey(_ id: UUID, _ t: ParameterTarget) -> String { "\(id)-\(t.queue)-\(t.address)" }
+
+    /// Zustand je Parameter-Hüllkurve (Schlüssel `AutomationTarget.key`) nach der letzten Veröffentlichung.
+    @Published private(set) var paramAutomationStates: [UUID: [String: ParamAutomationState]] = [:]
+
+    /// Bindung eines Platzes im Automationseingang eines Plug-ins (Main-Spiegel der Befehle, R26-03, R27-06).
+    private let parameterHands = ParameterHandState()
+    /// Gespeicherter Klang einer AU: bei laufender Parameter-Automation der Handklang, sonst der aktuelle Zustand.
+    func storedState(of unit: AVAudioUnit) -> Data? { parameterHands.capture(unit) }
+    private struct ParamSlot {
+        weak var owner: AVAudioUnit?
+        var key: String; var lane: String; var gen: UInt32; var epoch: UInt32; var address: UInt64; var hand: Float?
+        var tree: UInt32
+    }
+    /// Je Plug-in-Warteschlange („r<slot>“ Instrument, „q<n>“ Effekt) die gebundenen Plätze. Plätze bleiben je Ziel,
+    /// Kurve, Instanz und Parameterbaum stabil; eine Änderung der Kurvenpunkte ist keine Neubindung.
+    private var paramSlots: [String: [Int: ParamSlot]] = [:]
+    /// Warteschlangen wirksamer Ziele je Kanal (-1 = Instrument), für Freeze und Weckliste (R26-10, R27-07).
+    private(set) var activeParamQueues: [UUID: [Int]] = [:]
+    /// Kontinuierliche Ziele können auch bei pulsweiser Zustellung linear ausgewertet werden.
+    @Published private(set) var paramInterpolates: [UUID: [String: Bool]] = [:]
+    /// Ein Bindungsbefehl fand keinen Platz im Ring: erneut veröffentlichen (R27-05).
+    var onParameterTreeChange: (() -> Void)?
+    var onParamBindRetry: (() -> Void)?
+    private var paramRetryScheduled = false
+
+    /// Wirksame Hüllkurven von Plug-in-Parametern: aufgelöst, lesbar, nicht eingefroren, nicht überbrückt, ohne Konflikt
+    /// mit einer CC-Spur (`blocked`, Stephan 2026-12-08) oder einer zweiten Kurve auf demselben Regler (Gewinner bleibt
+    /// die gebundene), höchstens `maxParamTargets` je Plug-in. Bindet Plätze über Befehle an die Eingänge, bevor der
+    /// Stand veröffentlicht wird: verlorene Ziele enden jetzt mit ihrem Handwert, neue beginnen jetzt (im Stillstand mit
+    /// ihrem Handwert). Im Stand steht ein Ziel nur mit bestätigter Bindung (R27-05).
+    func paramAutomationSnapshots(blocked: Set<String>) -> [ParamAutomationSnapshot] {
+        struct Want { let c: InstrumentChannelData; let lane: AutomationLane; let t: ParameterTarget; let unit: String
+                      let key: String; let hand: Float?; let rampable: Bool; let epoch: UInt32; let route: Int
+                      let tree: UInt32; let owner: AVAudioUnit; let discrete: Bool }
+        var candidates: [Want] = []
+        var unitCounts: [String: Int] = [:]
+        var states: [UUID: [String: ParamAutomationState]] = [:]
+        for c in channels {
+            guard let l = live[c.id] else { continue }
+            for lane in c.automation {
+                guard case .parameter(let ref) = lane.target, lane.enabled, !lane.points.isEmpty else { continue }
+                let laneKey = lane.target.key
+                func mark(_ st: ParamAutomationState) { states[c.id, default: [:]][laneKey] = st }
+                guard c.source.isInstrument, c.auxInput == nil, ref.component != nil,
+                      ref.effect == nil || ref.effectInstance != nil,
+                      let t = catalog.resolve(ref, in: c.id) else { mark(.unresolved); continue }
+                // Eingefroren: die gerenderten Plug-ins sind nicht im Weg (nur Instrument: Effekte bleiben live).
+                if t.queue < 0, l.preparingSysEx { mark(.pending); continue }
+                if l.frozen, t.queue < 0 || !freezeSourceOnly(c.id) { mark(.frozen); continue }
+                if t.queue < 0 ? c.instrument?.bypassed == true : effectBypassed(c, ref: ref) { mark(.bypassed); continue }
+                if blocked.contains(Self.paramConflictKey(c.id, t)) { mark(.conflict); continue }
+                guard let info = parameterInfo(c.id, ref: ref, queue: t.queue, address: t.address), info.readable, info.independent,
+                      let owner = parameterUnit(ref, in: c.id),
+                      (t.max - t.min).isFinite else { mark(.unresolved); continue }
+                let unit = t.queue >= 0 ? "q\(t.queue)" : "r\(l.slot)"
+                guard !lane.points.contains(where: { $0.pulse != $0.pulse.rounded() }) else {
+                    mark(.offGrid); continue
+                }
+                guard unitCounts[unit, default: 0] < Self.maxParamTargets else {
+                    mark(.limit); continue
+                }
+                guard let hand = parameterHands.acquire(owner, address: t.address) else { mark(.unresolved); continue }
+                let tree = catalog.treeGenerations[treeKey(c.id, ref: ref, queue: t.queue) ?? c.id] ?? 0
+                unitCounts[unit, default: 0] += 1
+                candidates.append(Want(c: c, lane: lane, t: t, unit: unit, key: "\(unit)-\(t.address)",
+                                       hand: hand, rampable: info.rampable && !info.discrete,
+                                       epoch: t.queue >= 0 ? t.epoch : queue(l.slot).occupancyEpoch, route: l.slot, tree: tree, owner: owner, discrete: info.discrete))
+            }
+        }
+        // Zwei Kurven auf demselben Regler: die schon gebundene gewinnt, sonst die erste (R27-06).
+        var wants: [Want] = []
+        var taken = Set<String>()
+        let boundLane: [String: String] = Dictionary(paramSlots.values.flatMap { $0.values.map { ($0.key, $0.lane) } },
+                                                     uniquingKeysWith: { a, _ in a })
+        let preferred = candidates.filter { boundLane[$0.key] == "\($0.c.id)-\($0.lane.target.key)" }
+        for w in preferred + candidates where !taken.contains(w.key) {
+            taken.insert(w.key); wants.append(w)
+        }
+        for w in candidates where !wants.contains(where: { $0.c.id == w.c.id && $0.lane.target == w.lane.target }) {
+            states[w.c.id, default: [:]][w.lane.target.key] = .conflict
+        }
+        // Plätze: bestehende Ziele behalten ihren Platz; weggefallene enden; neue bekommen einen freien.
+        let applyNow = !transportRunning
+        var assigned: [String: (slot: Int, gen: UInt32)] = [:]
+        var limited = Set<String>(), waiting = Set<String>()
+        var retry = false
+        let units = Set(paramSlots.keys).union(wants.map(\.unit))
+        for unit in units {
+            guard let q = paramQueue(unit) else { paramSlots[unit] = nil; continue }
+            var slots = paramSlots[unit] ?? [:]
+            let mine = wants.filter { $0.unit == unit }
+            let keys = Set(mine.map(\.key))
+            var releaseWaiting = false
+            for (s, b) in slots where !keys.contains(b.key) {
+                let gen = q.paramAuto.makeGeneration()
+                if q.bindAutomation(slot: s, gen: gen, epoch: b.epoch, address: nil, hand: nil, applyNow: false) {
+                    if let owner = b.owner {
+                        parameterHands.release(owner, address: b.address, input: q.paramAuto, generation: gen)
+                    }
+                    slots[s] = nil
+                } else { retry = true; releaseWaiting = true }
+            }
+            for w in mine {
+                let laneID = "\(w.c.id)-\(w.lane.target.key)"
+                let desired = ParamSlot(owner: w.owner, key: w.key, lane: laneID, gen: 0, epoch: w.epoch, address: w.t.address, hand: w.hand,
+                                        tree: w.tree)
+                let existing = slots.first(where: { $0.value.key == w.key })
+                if let (s, b) = existing, b.owner === desired.owner, b.epoch == desired.epoch, b.hand == desired.hand, b.tree == desired.tree,
+                   b.lane == desired.lane {
+                    assigned[w.key] = (s, b.gen); continue
+                }
+                guard let s = existing?.key ?? (0..<Self.maxParamTargets).first(where: { slots[$0] == nil }) else {
+                    // Platz erst nach einer noch ausstehenden Freigabe frei: verbinden, nicht Grenze (R28-07).
+                    if releaseWaiting { waiting.insert(w.key) } else { limited.insert(w.key) }
+                    continue
+                }
+                let gen = q.paramAuto.makeGeneration()
+                if q.bindAutomation(slot: s, gen: gen, epoch: w.epoch, address: w.t.address, hand: w.hand, applyNow: applyNow) {
+                    var nb = desired; nb.gen = gen; slots[s] = nb; assigned[w.key] = (s, gen)
+                } else {
+                    // Nicht bestätigt: nicht in den Stand (alte Generation mit neuer Belegung wäre unzustellbar).
+                    waiting.insert(w.key); retry = true
+                }
+            }
+            paramSlots[unit] = slots.isEmpty ? nil : slots
+        }
+        if retry, !paramRetryScheduled {
+            paramRetryScheduled = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(20)) { [weak self] in
+                self?.paramRetryScheduled = false; self?.onParamBindRetry?()
+            }
+        }
+        var out: [ParamAutomationSnapshot] = []
+        var active: [UUID: [Int]] = [:]
+        var interpolates: [UUID: [String: Bool]] = [:]
+        for w in wants {
+            let laneKey = w.lane.target.key
+            if waiting.contains(w.key) { states[w.c.id, default: [:]][laneKey] = .pending; continue }
+            guard !limited.contains(w.key), let a = assigned[w.key] else { states[w.c.id, default: [:]][laneKey] = .limit; continue }
+            let revision = automationRevisions[AutomationKey(w.c.id, w.lane.target)] ?? 0
+            var snap = ParamAutomationSnapshot(
+                curve: AutomationSnapshot(slot: w.route, lane: a.slot, epoch: w.epoch, revision: revision,
+                                          pulses: w.lane.points.map(\.pulse), values: w.lane.points.map { Float($0.value) },
+                                          hold: w.lane.points.map { $0.curve == .hold || w.discrete }),
+                queue: w.t.queue, route: w.route, epoch: w.epoch, target: a.slot, address: w.t.address,
+                min: w.t.min, max: w.t.max, rampable: w.rampable, hand: w.hand)
+            snap.gen = a.gen; snap.discrete = w.discrete
+            out.append(snap)
+            active[w.c.id, default: []].append(w.t.queue)
+            states[w.c.id, default: [:]][laneKey] = .active
+            interpolates[w.c.id, default: [:]][laneKey] = !w.discrete
+        }
+        activeParamQueues = active
+        if interpolates != paramInterpolates { paramInterpolates = interpolates }
+        if states != paramAutomationStates { paramAutomationStates = states }
+        return out
+    }
+    // MARK: MIDI-CC-Kurven (Plan B3, v1.20.386)
+
+    enum CCAutomationState: Equatable { case active, noInstrument, bypassed, frozen, conflict, limit }
+    /// Zustand je MIDI-CC-Kurve (Schlüssel `AutomationTarget.key`) nach der letzten Veröffentlichung.
+    @Published private(set) var ccAutomationStates: [UUID: [String: CCAutomationState]] = [:]
+    /// Kanäle mit wirksamer CC-Kurve (Weckliste, Freeze).
+    private(set) var activeCCChannels: Set<UUID> = []
+    /// Zahl der Kurven über der Grenze (Summe, Codex 107-4); Änderung meldet `onCCLimit`.
+    private(set) var ccLimitedCount = 0
+    var onCCLimit: ((Int) -> Void)?
+    struct CCSlot: Equatable { var index: Int; var bind: UInt32; var route: Int; var epoch: UInt32
+                               var pulses: [Int]; var values: [Int16] }
+    /// Stabile Plätze je Kanal und Nummer (Codex 105 B3a-4): unveränderte Kurven behalten Platz und Bindung über
+    /// fachfremde Veröffentlichungen; jede Änderung bekommt eine neue Bindung.
+    private var ccSlots: [String: CCSlot] = [:]
+    /// Kurve, aus der die Arrays eines Platzes gebaut wurden (Wiederverwendung ohne Neubau, Codex 107-5).
+    private var ccSources: [String: AutomationLane] = [:]
+    private var ccBindCounter: UInt32 = 0
+    static func ccConflictKey(_ id: UUID, _ number: Int) -> String { "\(id)-cc\(number)" }
+
+    /// Wirksame MIDI-CC-Kurven: eingeschaltet, mit Punkten, Instrumentkanal mit bereitem, nicht überbrücktem Instrument,
+    /// nicht eingefroren, ohne Pattern-CC-Spur auf derselben Nummer desselben Kanals (`blocked`, Entscheid Stephan: Pattern
+    /// gewinnt, auch stumm oder unbenutzt). Auswahl reproduzierbar (Codex 107-4): Kanalreihenfolge, dann Nummer; die
+    /// ersten `CCAutomationSnapshot.maxEntries` spielen, unabhängig vom bisherigen Bestand. Arrays nur für die Auswahl,
+    /// unveränderte wiederverwendet.
+    func ccAutomationSnapshots(blocked: Set<String>) -> [CCAutomationSnapshot] {
+        var states: [UUID: [String: CCAutomationState]] = [:]
+        var chosen: [(key: String, c: UUID, lane: AutomationLane, route: Int, epoch: UInt32, number: UInt8)] = []
+        var limited = 0
+        for c in channels {
+            let lanes = c.automation.filter { $0.target.isCC && $0.enabled }
+                .sorted { ($0.target.ccNumber ?? 0) < ($1.target.ccNumber ?? 0) }
+            for lane in lanes {
+                guard let n = lane.target.ccNumber else { continue }
+                func mark(_ st: CCAutomationState) { states[c.id, default: [:]][lane.target.key] = st }
+                // Grund auch für eine noch leere Kurve (Hinweis im Kopf, bevor der erste Punkt gesetzt ist).
+                if blocked.contains(Self.ccConflictKey(c.id, Int(n))) { mark(.conflict); continue }
+                guard let ref = c.instrument, instrumentStatus[c.id] == .ready, let l = live[c.id] else {
+                    mark(.noInstrument); continue
+                }
+                if ref.bypassed { mark(.bypassed); continue }
+                if l.frozen { mark(.frozen); continue }
+                guard AutomationTarget.isAllowedCC(Int(n)), !lane.points.isEmpty else { continue }
+                guard chosen.count < CCAutomationSnapshot.maxEntries else { mark(.limit); limited += 1; continue }
+                chosen.append(("\(c.id)-\(n)", c.id, lane, l.slot, queue(l.slot).occupancyEpoch, n))
+            }
+        }
+        var wanted: [(key: String, slot: CCSlot)] = []
+        var sources: [String: AutomationLane] = [:]
+        for w in chosen {
+            var slot = CCSlot(index: -1, bind: 0, route: w.route, epoch: w.epoch, pulses: [], values: [])
+            if let old = ccSlots[w.key], ccSources[w.key] == w.lane {
+                slot.pulses = old.pulses; slot.values = old.values
+            } else {
+                slot.pulses = w.lane.points.map { Int($0.pulse) }
+                slot.values = w.lane.points.map { $0.curve == .end ? -1 : Int16($0.value) }
+            }
+            wanted.append((w.key, slot)); sources[w.key] = w.lane
+        }
+        let next = Self.assignCCSlots(old: ccSlots, wanted: wanted, counter: &ccBindCounter)
+        var out: [CCAutomationSnapshot] = [], active = Set<UUID>()
+        for w in chosen {
+            guard let s = next[w.key] else { continue }       // Auswahl ≤ Tabelle: kommt nicht vor
+            out.append(CCAutomationSnapshot(index: s.index, route: s.route, epoch: s.epoch, number: w.number,
+                                            bind: s.bind, pulses: s.pulses, values: s.values))
+            active.insert(w.c)
+            states[w.c, default: [:]][w.lane.target.key] = .active
+        }
+        ccSlots = next; ccSources = sources
+        activeCCChannels = active
+        if states != ccAutomationStates { ccAutomationStates = states }
+        if limited != ccLimitedCount { ccLimitedCount = limited; if limited > 0 { onCCLimit?(limited) } }
+        return out
+    }
+
+    /// Platzvergabe (rein): bestehende Schlüssel behalten ihren Platz (Bindung nur bei Änderung neu), neue nehmen den
+    /// kleinsten freien, Überschuss bekommt keinen. Bindungen aus `counter`, global eindeutig.
+    static func assignCCSlots(old: [String: CCSlot], wanted: [(key: String, slot: CCSlot)],
+                              counter: inout UInt32) -> [String: CCSlot] {
+        var used = Set<Int>(), next: [String: CCSlot] = [:]
+        for w in wanted.filter({ old[$0.key] != nil }) + wanted.filter({ old[$0.key] == nil }) where next[w.key] == nil {
+            var s = w.slot
+            if let o = old[w.key], !used.contains(o.index) {
+                s.index = o.index
+                var probe = s; probe.bind = o.bind
+                if probe == o { s.bind = o.bind } else { counter &+= 1; if counter == 0 { counter = 1 }; s.bind = counter }
+            } else if let free = (0..<CCAutomationSnapshot.maxEntries).first(where: { !used.contains($0) }) {
+                s.index = free; counter &+= 1; if counter == 0 { counter = 1 }; s.bind = counter
+            } else { continue }
+            used.insert(s.index); next[w.key] = s
+        }
+        return next
+    }
+
+    /// Schlüssel des Parameterbaums: Kanal (Instrument) bzw. Effekt-Token.
+    private func treeKey(_ id: UUID, ref: ParameterRef, queue: Int) -> UUID? {
+        guard queue >= 0 else { return id }
+        guard let i = catalog.source(of: ref, in: id)?.effectIndex else { return nil }
+        let fx = catalogEffects(id)
+        return fx.indices.contains(i) ? fx[i].token : nil
+    }
+    /// Handwerte nicht wirksamer Plug-in-Kurven direkt am Plug-in setzen (Main, vor dem Sichern eines Freeze-Klangs,
+    /// R26-10): eine eben ausgeschaltete Kurve hinterließe sonst ihren letzten Read-Wert im Take.
+    /// Nur ausgeschaltete oder leere Kurven (ohne Zustand in der Auflösung), nur auf Plug-ins, die der Take enthält,
+    /// je Regler höchstens einmal und nie neben einer anderen Kurve auf demselben Regler (R28-08).
+    /// Nicht auf überbrückte Effekte (nicht im Take) und nicht auf Regler, die eine CC-Spur schreibt (R29-06).
+    func applyIdleParameterHands(_ id: UUID, sourceOnly: Bool, blocked: Set<String>) {
+        guard let c = channel(id) else { return }
+        let states = paramAutomationStates[id] ?? [:]
+        var done = Set<String>()
+        let resolvedOthers = c.automation.compactMap { lane -> String? in
+            guard case .parameter(let ref) = lane.target, states[lane.target.key] != nil,
+                  let t = catalog.resolve(ref, in: id) else { return nil }
+            return "\(t.queue)-\(t.address)"
+        }
+        for lane in c.automation {
+            guard case .parameter(let ref) = lane.target, states[lane.target.key] == nil,
+                  let t = catalog.resolve(ref, in: id), !sourceOnly || t.queue < 0,
+                  !effectBypassed(c, ref: ref), !blocked.contains(Self.paramConflictKey(id, t)) else { continue }
+            let target = "\(t.queue)-\(t.address)"
+            guard !resolvedOthers.contains(target), done.insert(target).inserted else { continue }
+            let unit: AVAudioUnit?
+            if t.queue >= 0 {
+                guard let i = catalog.source(of: ref, in: id)?.effectIndex else { continue }
+                let fx = catalogEffects(id); unit = fx.indices.contains(i) ? fx[i].unit : nil
+            } else { unit = live[id]?.instrument }
+            if let unit, let hand = parameterHands.hand(unit, address: t.address) {
+                unit.auAudioUnit.parameterTree?.parameter(withAddress: t.address)?.value = hand
+            }
+        }
+    }
+    private func parameterUnit(_ ref: ParameterRef, in id: UUID) -> AVAudioUnit? {
+        guard let source = catalog.source(of: ref, in: id), source.component == ref.component else { return nil }
+        guard let i = source.effectIndex else { return live[id]?.instrument }
+        let effects = catalogEffects(id)
+        return effects.indices.contains(i) ? effects[i].unit : nil
+    }
+
+    func returningParameters(_ id: UUID) -> [(String, UInt64)] {
+        var excluded: [(String, UInt64)] = []
+        for source in parameterSources(for: id) {
+            for p in parameters(for: id, source: source) where p.independent {
+                let ref = Self.parameterRef(p, of: source)
+                if let unit = parameterUnit(ref, in: id), parameterHands.hand(unit, address: p.address) != nil {
+                    excluded.append((source.id, p.address))
+                }
+            }
+        }
+        return excluded
+    }
+
+    private func paramQueue(_ unit: String) -> AUEventQueue? {
+        guard let n = Int(unit.dropFirst()) else { return nil }
+        if unit.hasPrefix("q") { return n < Self.effectQueueCount ? effectQueue(n) : nil }
+        return n < Self.maxChannels ? queue(n) : nil
+    }
+    private func parameterInfo(_ id: UUID, ref: ParameterRef, queue: Int, address: UInt64) -> ParameterInfo? {
+        if queue < 0 { return catalog.parameters(for: id).first { $0.address == address } }
+        guard let src = catalog.source(of: ref, in: id), let i = src.effectIndex else { return nil }
+        return catalog.effectParameters(for: id, at: i).first { $0.address == address }
+    }
+    private func effectBypassed(_ c: InstrumentChannelData, ref: ParameterRef) -> Bool {
+        guard let i = catalog.source(of: ref, in: c.id)?.effectIndex, c.effects.indices.contains(i) else { return false }
+        return c.effects[i].bypassed
+    }
+
+    func _mixerPan(_ id: UUID) -> Float? { live[id]?.mixer.pan }
+    func _autoStage(_ id: UUID) -> AutomationStageUnit? { live[id]?.autoStage?.auAudioUnit as? AutomationStageUnit }
+    func _slot(_ id: UUID) -> Int? { live[id]?.slot }
+
+    // MARK: - Busausgleich (v1.20.238, Abstimmung 17)
+
+    /// Eingesetzter Busplan: gilt für Stufen und Vorläufe, bis ein neuer im Stillstand eingesetzt wird.
+    private(set) var appliedBusPlan = BusPlan()
+
+    /// Quellen mit bestätigten Sends (angeschlossener Kanal, belegte Eingänge am Bus).
+    private func busSources() -> [BusPlan.Source] {
+        var out: [BusPlan.Source] = []
+        for (id, l) in live where l.busInput == nil && l.hooked
+            && (l.instrument != nil || l.source != nil || l.linearNode != nil || l.freezeNode != nil || auxHasSource(l)) {
+            let buses = connectedBuses(l)
+            guard !buses.isEmpty else { continue }
+            let multiOut = channel(id)?.auxInput != nil || hasAux(parent: id)
+            // Ohne trockene Stufe könnte der Vorlauf nicht ausgeglichen werden: dann bisheriger Modus.
+            // Eingesetzte Quelle zählt (R17-05): ein aufgetauter Kanal behält seinen Freeze-Knoten, spielt aber live.
+            let eligible = !multiOut && !l.frozen && l.dryDelay != nil
+            let inst = l.instrument.map { latency(of: $0) } ?? 0
+            let base = BranchPlan.valid(inst) ? inst + chainLatency(l) : .nan
+            out.append(.init(id: id, base: base, buses: buses, eligible: eligible))
+        }
+        return out
+    }
+
+    /// Rechnet den Busplan und setzt einen geänderten nur bei ruhendem Transport ein (Stufen und Vorläufe in
+    /// einem Schritt unter Transportbesitz; ein EXT-Start wartet, bis er steht, und spielt sonst mit dem alten
+    /// Plan — Stephan 08.12.2026). Während der Wiedergabe bleibt der alte Plan vollständig, die Anzeige meldet
+    /// „ausstehend“.
+    private func updateBusPlan() {
+        let rate = mixFormat()?.sampleRate ?? 48_000
+        let sources = busSources()
+        var busLat: [UUID: Double] = [:]
+        for (id, l) in live where l.busInput != nil { busLat[id] = chainLatency(l) }
+        let wanted = BusPlan.compute(sources: sources, buses: busLat, rate: rate,
+                                     capacityFrames: BranchDelayUnit.capacityFrames, maxTotal: Self.maxRouteCompensation)
+        // EXT (R17-01, Stephan: alter Plan spielt weiter): ein Einsetzen im scharfgeschalteten Stillstand nähme
+        // `mainBusy` und könnte den ersten Master-Puls kosten. Dort nur an der Stoppkante (Abschluss hält den
+        // Besitz bereits), sonst bleibt der Plan ausstehend.
+        let mayInstall = !(externalClock?() ?? false) || (ownsTransportEdge?() ?? false)
+        if wanted != appliedBusPlan, !transportRunning, mayInstall {
+            let install = {
+                self.appliedBusPlan = wanted
+                self.applyBusStages()
+                for (id, l) in self.live where l.busInput == nil && !l.frozen
+                    && self.channel(id)?.auxInput == nil && !self.hasAux(parent: id) {
+                    self.applySimpleAdvance(id, l)
+                }
+                for (id, l) in self.live where l.busInput != nil {
+                    self.setEffectAdvances(l, after: wanted.busDelaySeconds(id))
+                }
+                self.applySendAdvances()
+                // Clock-Horizont unter demselben Besitz (R17-01): die nächste Sitzung plant mit dem neuen Vorlauf.
+                self.publishMaxRouteLatency()
+            }
+            if withQuiescentTransport?(install) ?? { install(); return true }() {
+                diagnostics.event("busPlan", ["extra": wanted.extra.values.sorted(), "delays": wanted.busDelays.values.sorted()])
+            }
+        }
+        // Anzeige je Bus: Abweichung des Wunschs vom eingesetzten Plan = ausstehend.
+        // Weicht irgendetwas ab, gilt für jeden beteiligten Bus „ausstehend“ (R17-06): auch ein entfernter
+        // Sender oder eine neue Rate ändert den hörbaren Weg, bevor der Plan folgt.
+        let differs = wanted != appliedBusPlan
+        var shown: [UUID: BusPlan.Display] = [:]
+        for b in busLat.keys {
+            let involved = wanted.status[b] != .idle || (appliedBusPlan.status[b] ?? .idle) != .idle
+            shown[b] = differs && involved ? .pending : .status(appliedBusPlan.status[b] ?? .idle)
+        }
+        auxRouting.setBusCompensation(shown)
+    }
+
+    /// Neue Geräterate (R17-04): die eingesetzten Frames gelten für die alte Rate. Gleiche Zeit in der neuen Rate,
+    /// damit trockener Weg, Returns und Vorlauf (Sekunden) weiter zusammenpassen; der neue Plan folgt im Stillstand.
+    private func rescaleBusPlan() {
+        guard let rate = mixFormat()?.sampleRate, rate > 0, appliedBusPlan.rate > 0, rate != appliedBusPlan.rate else { return }
+        let f = rate / appliedBusPlan.rate
+        let cap = BranchDelayUnit.capacityFrames
+        appliedBusPlan.extra = appliedBusPlan.extra.mapValues { min(cap, Int((Double($0) * f).rounded())) }
+        appliedBusPlan.busDelays = appliedBusPlan.busDelays.mapValues { min(cap, Int((Double($0) * f).rounded())) }
+        appliedBusPlan.rate = rate
+        applyBusStages()
+    }
+
+    /// EXT-Clock gewählt (Engine) bzw. Main hält den Transportbesitz schon (Stoppabschluss, Planinstallation).
+    var externalClock: (() -> Bool)?
+    var ownsTransportEdge: (() -> Bool)?
+
+    /// Größter wirksamer Vorlauf aus den Warteschlangen (einfacher Weg, Zweigplan, Freeze) an die Clock.
+    private func publishMaxRouteLatency() {
+        var m = 0.0
+        for l in live.values {
+            m = max(m, Double(queue(l.slot).latencyAdvance) / Self.hostTicksPerSecond)
+            if l.frozen { m = max(m, Double(freezeCore(l.slot).queue.latencyAdvance) / Self.hostTicksPerSecond) }
+            for st in l.sendStages.values {       // Send-Stufen (R24-01)
+                m = max(m, Double(automationRing(l.slot, lane: st.lane).advanceHost.load(ordering: .relaxed)) / Self.hostTicksPerSecond)
+            }
+        }
+        if transportRunning { m = max(m, maxRouteLatency) }      // im Lauf nicht senken (R25-03)
+        if abs(m - maxRouteLatency) > 0.000_5 { maxRouteLatency = m; onOutputConfigChange?() }
+    }
+
+    /// Verzögerungen des eingesetzten Plans in die Stufen (Bus vor dem Fader, trockener Abgang der Sender).
+    private func applyBusStages() {
+        for (id, l) in live {
+            if l.busInput != nil {
+                (l.branchDelay?.auAudioUnit as? BranchDelayUnit)?.delayFrames.store(appliedBusPlan.busDelays[id] ?? 0, ordering: .relaxed)
+            } else {
+                (l.dryDelay?.auAudioUnit as? BranchDelayUnit)?.delayFrames.store(outputDelay(id), ordering: .relaxed)
+            }
+        }
+    }
+
+    // Der bisherige trockene Abgang isoliert Hauptausgang und Post-Send selbst am
+    // selben Bus. Nur auf dem direkten Weg zur Summe braucht er die Gruppenverzögerung.
+    private func outputDelay(_ id: UUID) -> Int {
+        channel(id)?.out == nil ? (appliedBusPlan.extra[id] ?? 0) : 0
+    }
+
+    /// Auch die Eingänge der Verteiler freihalten. Beim Umbau kann nextAvailableInputBus
+    /// einen noch von einem Send belegten Platz liefern.
+    private func outputInputBus(_ target: AVAudioMixerNode) -> AVAudioNodeBus {
+        var slot = target.nextAvailableInputBus
+        guard let bus = live.first(where: { $0.value.busInput === target })?.key else { return slot }
+        var used = Set<AVAudioNodeBus>()
+        for l in live.values {
+            if let b = l.sendBusses[bus] { used.insert(b) }
+            if let b = l.preBusses[bus] { used.insert(b) }
+            if let d = l.dryDelay, let p = graph.outputPoints(d).first(where: { $0.node === target }) { used.insert(p.bus) }
+        }
+        while used.contains(slot) { slot += 1 }
+        return slot
+    }
+
+    private func outputMixer(_ id: UUID, _ e: AVAudioEngine) -> AVAudioMixerNode {
+        if let bus = channel(id)?.out, let input = live[bus]?.busInput, input.engine === e { return input }
+        return e.mainMixerNode
+    }
+
+    private func connectedBuses(_ l: Live) -> Set<UUID> {
+        var result = Set(l.sendBusses.keys).union(l.preBusses.keys)
+        if let d = l.dryDelay, let id = liveID(l), let bus = channel(id)?.out, let input = live[bus]?.busInput,
+           graph.outputPoints(d).contains(where: { $0.node === input }) { result.insert(bus) }
+        return result
+    }
+
+    private func wantsDryStage(_ id: UUID, e: AVAudioEngine) -> Bool {
+        guard let data = channel(id), !data.source.isBus else { return false }
+        if data.out != nil || (appliedBusPlan.extra[id] ?? 0) > 0 { return true }
+        return data.sends.contains { live[$0.bus]?.busInput?.engine === e }
+    }
+
+    /// Trockene Stufe einsetzen bzw. entfernen, am angeschlossenen Mixer (Fan-out ganz ersetzt). Bei angehaltenem
+    /// Renderweg (Codex R17-03: erster Strukturumbau nachweislich ohne laufenden Durchlauf): erst der Mixer auf
+    /// die neuen Ziele, dann die Stufe an die Summe bzw. ab. Scheitert das Einsetzen, bleibt der direkte Weg.
+    private func setDryStage(_ l: Live, id: UUID, wanted: Bool, e: AVAudioEngine) {
+        guard graph.faulted == nil, l.hooked else { return }
+        let main = outputMixer(id, e)
+        let name = channel(id)?.name ?? "?"
+        if wanted, l.dryDelay == nil {
+            let u = AVAudioUnitEffect(audioComponentDescription: BranchDelayUnit.componentDescription)
+            guard graph.attach(u) else { return }
+            (u.auAudioUnit as? BranchDelayUnit)?.delayFrames.store(outputDelay(id), ordering: .relaxed)
+            // Ein Vorgang bei angehaltenem Renderweg (R17-03): Einsetzen, bei Fehler bestätigter Rückbau auf den
+            // direkten Weg — erst danach darf die Stufe abgelöst werden; ohne bestätigten Rückbau bleibt sie
+            // angehängt (nie ein abgelöstes Ziel einer Mehrfachverbindung).
+            var detachable = false
+            graph.paused(if: true) {
+                removeMeterTap(l)
+                defer { installMeterTap(l) }
+                l.dryDelay = u
+                var fault = graph.connect(l.mixer, to: outputPoints(l, e: e), format: mixFormat())
+                if fault == nil {
+                    fault = graph.connect(u, to: [AVAudioConnectionPoint(node: main, bus: outputInputBus(main))], format: mixFormat())
+                }
+                guard let fault else { return }
+                diagnostics.event("dryStageFault", ["channel": name, "fault": fault])
+                l.dryDelay = nil
+                if graph.connect(l.mixer, to: outputPoints(l, e: e), format: mixFormat()) == nil,
+                   !graph.outputPoints(l.mixer).contains(where: { $0.node === u }) {
+                    detachable = graph.disconnectOutput(u)
+                } else {
+                    diagnostics.event("dryStageRollbackFault", ["channel": name])
+                    l.sendBusses = [:]; l.hooked = false
+                    detachable = graph.disconnectOutput(l.mixer) && graph.disconnectOutput(u)
+                }
+            }
+            if l.dryDelay === u { adoptNewNodes([u]) } else if detachable { graph.detach(u) }
+        } else if !wanted, let u = l.dryDelay {
+            var detachable = false
+            graph.paused(if: true) {
+                removeMeterTap(l)
+                defer { installMeterTap(l) }
+                l.dryDelay = nil
+                if graph.connect(l.mixer, to: outputPoints(l, e: e), format: mixFormat()) == nil,
+                   !graph.outputPoints(l.mixer).contains(where: { $0.node === u }) {
+                    detachable = graph.disconnectOutput(u)
+                } else {
+                    // Rückbau gescheitert: Stufe bleibt im Weg, nur wenn der Mixer sie bestätigt speist.
+                    diagnostics.event("dryStageFault", ["channel": name, "fault": "remove"])
+                    l.dryDelay = u
+                    if graph.connect(l.mixer, to: outputPoints(l, e: e), format: mixFormat()) != nil {
+                        l.sendBusses = [:]; l.hooked = false
+                        _ = graph.disconnectOutput(l.mixer)
+                    }
+                }
+            }
+            if detachable { graph.detach(u) }
         }
     }
 
@@ -454,6 +1326,10 @@ final class InstrumentRack: ObservableObject {
 
     /// Loop-Kerne, Taktanker, Material, Eingang, Anzeigen (eigener Besitzer, v1.18.4).
     let loops = AudioLoopController(count: InstrumentRack.maxChannels)
+    /// Lineare Audiospuren (Etappe 3b, v1.20.175): Lese-Thread, Dateien, Wiedergabequellen.
+    lazy var linear = LinearAudioController(barClock: loops.barClock)
+    /// Lineare Controller, deren Graph beim Abbau nicht nachweislich stand (bis Prozessende gehalten).
+    private static var quarantine: [AnyObject] = []
     /// Taktanker vom Tick-Thread für die Loop-Kerne.
     var barClock: BarClock { loops.barClock }
     /// Fester Block von Loop-Kernen, einer je Slot (Zugang aus Tick-, Eingangs- und
@@ -463,7 +1339,17 @@ final class InstrumentRack: ObservableObject {
     /// Was der Tick-Pfad vom Rack erreicht (v1.16.1, Codex V16-6): feste Blöcke und Taktanker.
     var tickOutputs: TickOutputs {
         TickOutputs(queues: queues, effectQueues: effectQueues, loopCores: loopCores, freezeCores: freezeCores, barClock: barClock,
-                    hostSync: hostSync, owner: self)
+                    hostSync: hostSync, automationRings: automationRings, owner: self)
+    }
+
+    /// Stützpunkte der Automation je Slot (v1.20.240): feste Ringe für die Lebensdauer des Racks (Tick schreibt,
+    /// Automationsstufe liest).
+    let automationRings: UnsafeMutablePointer<Unmanaged<AutomationRing>>
+    /// Spuren je Slot (v1.20.247): 0 Lautstärke, 1 Panorama, 2 … je Send-Stufe eine.
+    static let automationLaneCount = 2 + maxSendsPerChannel
+    /// Ring je Slot und Spur der Stufe: Index `lane * maxChannels + slot`.
+    func automationRing(_ slot: Int, lane: Int = 0) -> AutomationRing {
+        automationRings[lane * Self.maxChannels + slot].takeUnretainedValue()
     }
 
     // MARK: - Effekt-Warteschlangen (v1.17.1)
@@ -546,6 +1432,24 @@ final class InstrumentRack: ObservableObject {
         return w
     }()
 
+    /// Abtastrate des Ausgabegeräts und die angebotenen Raten (Einstellungen, v1.20.482).
+    var deviceRates: (current: Double?, available: [Double]) {
+        guard let d = outputDeviceNow else { return (nil, []) }
+        return (AudioDevices.nominalRate(d), AudioDevices.availableRates(d))
+    }
+
+    /// Aufrufer: `SequencerEngine.setSampleRate` unter `withQuiescentTransport`. Setzt Ausgang und, wenn getrennt und
+    /// möglich, Eingang auf dieselbe Rate; die Neuverdrahtung folgt dem Konfigurationswechsel des Geräts.
+    func setSampleRate(_ rate: Double) {
+        guard let out = outputDeviceNow else { return }
+        let ok = AudioDevices.setNominalRate(rate, on: out)
+        if let input = loops.inputDevice, input != out, AudioDevices.availableRates(input).contains(rate) {
+            AudioDevices.setNominalRate(rate, on: input)
+        }
+        diagnostics.event("sampleRate", ["wanted": rate, "ok": ok, "now": AudioDevices.nominalRate(out) ?? -1])
+        NotificationCenter.default.post(name: Self.ioBufferDidChange, object: self)
+    }
+
     /// Tatsächliche Puffergröße des Ausgabegeräts (Anzeige).
     var currentIOBuffer: (frames: Int, rate: Double)? {
         guard let d = outputDeviceNow, let f = AudioDevices.ioBufferFrames(d) else { return nil }
@@ -566,8 +1470,21 @@ final class InstrumentRack: ObservableObject {
         /// Pegel des Kanals nach Fader/Mute (vor dem Panorama).
         let meter = LevelMeter()
         var tapInstalled = false
-        /// Kanalausgang hängt an der Summe (siehe `hook`).
+        /// Projektladen (v1.20.155): erst an die Summe, wenn Instrument und alle Effekte geladen sind.
+        /// Bis dahin läuft durch die Kette kein Ton, Umverdrahten trennt kein rechnendes Plug-in
+        /// (Absturz iMac 21:35 in `AUAudioUnit_XPC internalDeallocateRenderResources`).
+        var holdHook = false
+        /// Kanalausgang hängt an Summe oder Bus (siehe `hook`).
         var hooked = false
+        /// Bus-Kanal (v1.20.158): Summierer der eingehenden Ausgänge und Sends, Kopf der Kette.
+        var busInput: AVAudioMixerNode?
+        /// Sends dieses Kanals: Bus-Kanal → belegter Eingang an dessen Summierer.
+        var sendBusses: [UUID: AVAudioNodeBus] = [:]
+        /// Pre-Fader-Stufe (v1.20.159): nur mit Pre-Send, zwischen Gain (bzw. Gate danach) und
+        /// Kanalmixer; speist den Mixer und die Pre-Sends. Ausgangspegel 1, stumm bei Mute/Solo.
+        var preSend: AVAudioMixerNode?
+        /// Pre-Sends: Bus-Kanal → belegter Eingang an dessen Summierer.
+        var preBusses: [UUID: AVAudioNodeBus] = [:]
         var instrument: AVAudioUnit?
         /// Ruht (v1.20.109): Instrument und Kette hängen nicht im Renderweg, das Plug-in rechnet nicht.
         var sleeping = false
@@ -585,9 +1502,24 @@ final class InstrumentRack: ObservableObject {
         var rateStage: AVAudioMixerNode?
         /// Quelle eines Audio-Loop-Kanals (statt eines Instruments).
         var source: AVAudioSourceNode?
+        /// Quelle einer linearen Audiospur (v1.20.175).
+        var linearNode: AVAudioSourceNode?
         /// Zweigausgleich (v1.19.0): letzte Stufe vor dem Gain, im Hauptzweig eines Instruments
-        /// mit Aux und in jedem Aux-Zweig (`BranchDelayUnit`).
+        /// mit Aux und in jedem Aux-Zweig (`BranchDelayUnit`). Bus-Kanäle (v1.20.238): immer, Verzögerung
+        /// des Busausgleichs `L − L_b` vor dem Bus-Fader.
         var branchDelay: AVAudioUnit?
+        /// Trockener Abgang (v1.20.238, Busausgleich): `BranchDelayUnit` zwischen Kanalmixer und Summe, nur auf
+        /// dem Weg zur Summe — Post-Sends zweigen am Mixer davor ab. Nur bei Kanälen mit Send (oder solange der
+        /// eingesetzte Plan ihn noch verzögert).
+        var dryDelay: AVAudioUnit?
+        /// Automationsstufe (v1.20.240): zwischen Pre-Abgriff und Kanalmixer, nur mit aktiver Lautstärke-Hüllkurve.
+        /// Dann trägt sie den Fader (Handwert bzw. Kurve), der Mixer nur Stumm/Solo und Panorama.
+        var autoStage: AVAudioUnit?
+        /// Send-Stufen (v1.20.247): Bus → Stufe im Abzweig, nur für Sends mit Hüllkurve.
+        var sendStages: [UUID: SendStage] = [:]
+        /// Send-Stufen, deren Anschluss scheiterte (R24-02): schon aus `sendStages` (der Send läuft direkt mit Handpegel),
+        /// der Knoten wird erst gelöst, wenn der neue Fan-out der Quelle bestätigt nicht mehr auf ihn zeigt.
+        var retiringStages: [(bus: UUID, node: AVAudioUnit, lane: Int)] = []
         /// Gate vor bzw. nach dem Fader (Audio-Loop-Kanäle, v1.15.0).
         var gatePre:  AVAudioUnit?
         var gatePost: AVAudioUnit?
@@ -597,6 +1529,7 @@ final class InstrumentRack: ObservableObject {
         var instrumentRequest: UUID?
         /// KI-Klang genau dieses Ladeauftrags (R26-02): stirbt mit Auftrag, Austausch und Kanal.
         var pendingSound: AssistantSound?
+        var preparingSysEx = false
         var observerToken: Int?
         /// Parallel zu `InstrumentChannelData.effects`.
         var effects: [AVAudioUnit?] = []
@@ -621,6 +1554,7 @@ final class InstrumentRack: ObservableObject {
         let g = AudioGraph(masterMeter: masterMeter)
         g.onStarted = { [weak self] in self?.graphStarted() }
         g.onWillStart = { [weak self] in self?.reaffirmHostBindings(force: true) }
+        g.onDiagnostic = { [weak self] name, text in self?.diagnostics.event(name, ["fault": text]) }
         g.onFault = { [weak self] reason in self?.graphFaulted(reason) }
         g.onConfigurationChange = { [weak self] e in
             guard let self else { return }
@@ -658,6 +1592,8 @@ final class InstrumentRack: ObservableObject {
         for i in 0..<Self.effectQueueCount { (effectQueues + i).initialize(to: .passRetained(
             AUEventQueue(ringCapacity: 256, pendingCapacity: 128))) }
         freezeCores = .allocate(capacity: Self.maxChannels)
+        automationRings = .allocate(capacity: Self.automationLaneCount * Self.maxChannels)
+        for i in 0..<Self.automationLaneCount * Self.maxChannels { (automationRings + i).initialize(to: .passRetained(AutomationRing())) }
         catalog.host = self
         for i in 0..<Self.maxChannels { (freezeCores + i).initialize(to: .passRetained(FreezeCore(barClock: loops.barClock))) }
         loops.host = self
@@ -673,9 +1609,34 @@ final class InstrumentRack: ObservableObject {
             return (input, output)
         }
         loops.devices.refresh()
-        catalog.onChange = { [weak self] in self?.onRoutingChange?() }
+        // Aufnahme der linearen Spuren (v1.20.176): gleicher Eingang wie die Loops.
+        loops.inputEngine.linearHub = linear.hub
+        loops.extraInputNeed = { [weak self] in self?.linear.isInputNeeded ?? false }
+        linear.outputLatencyFrames = { [weak self] in self?.loopOutputLatencyFrames ?? 0 }
+        linear.inputRunning = { [weak self] in self?.loops.inputEngine.isRunning ?? false }
+        // Eingang steht ohne Meldung (R9e-07): anhalten — danach läuft kein Block mehr —, offene Takes beenden,
+        // bei weiterem Bedarf neu starten.
+        linear.onInputStalled = { [weak self] in
+            guard let self else { return }
+            self.diagnostics.event("linearInputStalled")
+            self.loops.inputEngine.stop()
+            self.linear.inputQuiesced()
+            self.loops.updateInputNeeded()
+        }
+        linear.onDiagnostic = { [weak self] fields in self?.diagnostics.event("linear", fields) }
+        loops.extraInputResult = { [weak self] ok in
+            guard let self else { return }
+            if ok { self.linear.refresh() } else { self.linear.inputLost() }
+        }
+        linear.onInputNeedChanged = { [weak self] in self?.loops.updateInputNeeded() }
+        linear.channelName = { [weak self] id in self?.channel(id)?.name }
+        catalog.onChange = { [weak self] in
+            self?.onParameterTreeChange?()
+            self?.onRoutingChange?()
+        }
         GateAudioUnit.register()
         BranchDelayUnit.register()
+        AutomationStageUnit.register()
         diagnostics.header = { [weak self] in
             guard let self else { return [:] }
             return self.rackDiagnostics.header(self.diagnosticProbe())
@@ -702,6 +1663,12 @@ final class InstrumentRack: ObservableObject {
         // Kerne, die danach freigegeben werden (Rack-Block hier, Loop-Kerne mit `loops`).
         graph.stop()
         loops.inputEngine.stop()
+        // Steht der Graph nicht nachweislich (Anhalten gescheitert, Fehlerzustand), bleiben die linearen Quellen
+        // samt Lese-Thread bis zum Prozessende erhalten: ein Render-Aufruf erreicht nie freigegebenen Speicher
+        // (R9f-06). Normalfall: der Graph steht, nichts wird zurückgehalten.
+        // Ebenso Loop-Kerne und AU-Warteschlangen: sie werden dann nicht freigegeben (R9g-06).
+        let quiet = !(graph.isRunning || graph.faulted != nil)
+        if !quiet { Self.quarantine.append(contentsOf: [linear, loops, graph] as [AnyObject]) }
         if let o = invalidationObserver { NotificationCenter.default.removeObserver(o) }
         for l in live.values {
             removeObserver(l)
@@ -709,10 +1676,13 @@ final class InstrumentRack: ObservableObject {
                 plugins.removeObserver(t, from: l.effectTokens.firstIndex(of: token).flatMap { l.effects[$0] })
             }
         }
+        guard quiet else { return }
         for i in 0..<Self.maxChannels { queues[i].release() }
         queues.deinitialize(count: Self.maxChannels); queues.deallocate()
         for i in 0..<Self.maxChannels { freezeCores[i].release() }
         freezeCores.deinitialize(count: Self.maxChannels); freezeCores.deallocate()
+        for i in 0..<Self.automationLaneCount * Self.maxChannels { automationRings[i].release() }
+        automationRings.deinitialize(count: Self.automationLaneCount * Self.maxChannels); automationRings.deallocate()
         for i in 0..<Self.effectQueueCount { effectQueues[i].release() }
         effectQueues.deinitialize(count: Self.effectQueueCount); effectQueues.deallocate()
     }
@@ -729,12 +1699,20 @@ final class InstrumentRack: ObservableObject {
 
     func channel(_ id: UUID) -> InstrumentChannelData? { channels.first { $0.id == id } }
 
+    var bounceDevice: AudioDeviceID? { outputDeviceNow }
+    var bounceEngine: AVAudioEngine? { graph.masterTapInstalled ? engineStorage : nil }
+    func bounceMeter(_ id: UUID) -> LevelMeter? {
+        guard let l = live[id], l.hooked, l.tapInstalled else { return nil }
+        return l.meter
+    }
+
     /// Pegelmessung eines Kanals (nil, wenn es den Kanal nicht gibt).
     func meter(for id: UUID) -> LevelMeter? { live[id]?.meter }
 
     struct ComponentInfo: Identifiable, Equatable {
         let ref: PluginRef
         let manufacturer: String
+        var category: EffectCategory = .other
         var id: String { "\(ref.type)-\(ref.subType)-\(ref.manufacturer)" }
     }
 
@@ -754,8 +1732,13 @@ final class InstrumentRack: ObservableObject {
             let d = AudioComponentDescription(componentType: t, componentSubType: 0,
                                               componentManufacturer: 0, componentFlags: 0, componentFlagsMask: 0)
             for c in AVAudioUnitComponentManager.shared().components(matching: d) {
-                let info = ComponentInfo(ref: PluginRef(description: c.audioComponentDescription, name: c.name),
+                var info = ComponentInfo(ref: PluginRef(description: c.audioComponentDescription, name: c.name),
                                          manufacturer: c.manufacturerName)
+                if t != kAudioUnitType_MusicDevice {
+                    info.category = .classify(manufacturer: info.ref.manufacturer, subtype: info.ref.subType,
+                                              tags: c.allTagNames + c.userTagNames, typeName: c.typeName, name: c.name,
+                                              key: info.id)
+                }
                 if seen.insert(info.id).inserted { out.append(info) }
             }
         }
@@ -843,6 +1826,12 @@ final class InstrumentRack: ObservableObject {
         guard instrumentStatus[id] == .ready, channel(id)?.instrument?.componentKey == component,
               let unit = live[id]?.instrument else { return false }
         guard !sound.isEmpty else { return true }
+        // Klangwechsel unter Read bekommt eine eigene AU-Belegung, einschließlich SysEx.
+        if parameterHands.owns(unit), var ref = channel(id)?.instrument {
+            ref.state = parameterHands.capture(unit)
+            setInstrument(ref, for: id, sound: sound)
+            return true
+        }
         soundWillChange(id)                            // eingefroren/friert ein: auftauen, ruhend: wecken
         if sound.sysex != nil { deliverCatalogSound(sound, to: id); return true }   // Bericht nach der Zustellung
         var report = Self.applySound(sound, to: unit, channel: channel(id)?.name ?? "")
@@ -859,13 +1848,15 @@ final class InstrumentRack: ObservableObject {
     static func applySound(_ sound: AssistantSound, to unit: AVAudioUnit, channel: String) -> AssistantSoundReport {
         var stateOK = true
         if let state = sound.pluginState { stateOK = PluginLifecycle.applyPluginState(state, to: unit) }
+        let cardinalOK = sound.cardinal.map { PluginLifecycle.applyCardinalPatch($0.json, to: unit) }
         var rest = sound
-        rest.pluginState = nil; rest.catalogName = nil
+        rest.pluginState = nil; rest.catalogName = nil; rest.cardinal = nil
         var report = rest.isEmpty ? AssistantSoundReport(channel: channel)
                                   : AssistantSoundApplier.apply(rest, to: unit.auAudioUnit, channel: channel)
         if sound.pluginState != nil, let name = sound.catalogName {
             if stateOK { report.catalogSound = name } else { report.failedCatalogSound = name }
         }
+        report.cardinalPatch = cardinalOK
         report.token = sound.token
         return report
     }
@@ -890,6 +1881,7 @@ final class InstrumentRack: ObservableObject {
             soundReports.send(report)
             return
         }
+        l.preparingSysEx = true
         let current: () -> AVAudioUnit? = { [weak self, weak l] in
             guard let self, let l, self.live[id] === l, l.instrumentGeneration == generation else { return nil }
             return l.instrument
@@ -897,6 +1889,8 @@ final class InstrumentRack: ObservableObject {
         func finish(_ delivered: Bool) {
             guard let unit = current() else { return }
             guard delivered else {
+                l.preparingSysEx = false
+                onRoutingChange?()
                 report.failedCatalogSound = name
                 soundReports.send(report)
                 return
@@ -912,9 +1906,11 @@ final class InstrumentRack: ObservableObject {
                 // Klang hat sich jetzt geändert (SysEx + Parameter): ein inzwischen begonnenes
                 // Einfrieren bricht ab, ein Take taut auf (R29b-05).
                 self.soundWillChange(id)
+                l.preparingSysEx = false
                 report.catalogSound = name
                 self.keepState(of: unit, in: id)
                 self.soundReports.send(report)
+                self.onRoutingChange?()
                 self.onProjectChange?()
             }
         }
@@ -953,7 +1949,7 @@ final class InstrumentRack: ObservableObject {
 
     /// Angewandten Klang ins Modell: ein Wiederanlauf nach Absturz stellt ihn wieder her (R26-02).
     private func keepState(of unit: AVAudioUnit, in id: UUID) {
-        guard let i = channels.firstIndex(where: { $0.id == id }), let s = PluginLifecycle.stateData(of: unit) else { return }
+        guard let i = channels.firstIndex(where: { $0.id == id }), let s = parameterHands.capture(unit) else { return }
         channels[i].instrument?.state = s
     }
 
@@ -977,6 +1973,26 @@ final class InstrumentRack: ObservableObject {
         ParameterCatalog.ref(p, of: source)
     }
     func parameterSource(of ref: ParameterRef, in id: UUID) -> ParameterSource? { catalog.source(of: ref, in: id) }
+
+    /// Aktueller Wert eines Plug-in-Parameters, normiert 0 … 1 im Bereich des Katalogs (Startwert und Handwert einer
+    /// neuen Hüllkurve, v1.20.251). nil, wenn das Ziel nicht auflöst.
+    func parameterValue(_ ref: ParameterRef, in id: UUID) -> Double? {
+        guard let t = catalog.resolve(ref, in: id), t.max > t.min else { return nil }
+        let unit: AVAudioUnit?
+        if t.queue >= 0 {
+            guard let src = catalog.source(of: ref, in: id), let i = src.effectIndex else { return nil }
+            let fx = catalogEffects(id)
+            unit = fx.indices.contains(i) ? fx[i].unit : nil
+        } else {
+            unit = live[id]?.instrument
+        }
+        guard let unit, ref.component != nil, ref.effect == nil || ref.effectInstance != nil,
+              let info = parameterInfo(id, ref: ref, queue: t.queue, address: t.address), info.readable, info.independent,
+              let p = unit.auAudioUnit.parameterTree?.parameter(withAddress: t.address) else { return nil }
+        let value = parameterHands.hand(unit, address: t.address) ?? p.value
+        guard value.isFinite, (t.max - t.min).isFinite else { return nil }
+        return Double(max(0, min(1, (value - t.min) / (t.max - t.min))))
+    }
 
     /// Geladene Plug-ins eines Kanals mit Parameterbaum für Learn (v1.20.108).
     func learnSources(_ id: UUID) -> [ParameterLearn.Source] {
@@ -1017,13 +2033,49 @@ final class InstrumentRack: ObservableObject {
         return data.id
     }
 
-    func removeChannel(_ id: UUID) {
+    func removeChannel(_ id: UUID, preserveTrackOutputs: Bool = false) {
+        HangWatchdog.mark("Kanal entfernen: \(channel(id)?.name ?? "?")"); defer { HangWatchdog.mark("Kanal entfernen fertig") }
+        // Durchgänge und Griffe, die mit dem Kanal bzw. Bus wegfallen, vorher abschließen (R23-03).
+        if let c = channel(id) {
+            let senders = channels.filter { $0.sends.contains { $0.bus == id } }.map { ($0.id, AutomationTarget.send(bus: id)) }
+            onAutomationTargetsEnding?(senders, true, nil)
+            onAutomationTargetsEnding?(c.mixerTargets.map { (id, $0) }, false, nil)
+        }
+        let parent = channel(id)?.auxInput?.channel
+        // Bus: das Ablösen trennt die Sends aller Kanäle, die auf ihn senden.
+        let senders = channels.filter { $0.sends.contains { $0.bus == id } }.map(\.id)
+        let pause = channels.contains { $0.out == id } || (parent.map { rendersInHelperProcess($0) } ?? false)
+            || senders.contains { rendersInHelperProcess($0) }
+        graph.paused(if: pause) { removeChannelNow(id, preserveTrackOutputs: preserveTrackOutputs) }
+    }
+
+    private func removeChannelNow(_ id: UUID, preserveTrackOutputs: Bool) {
         guard let idx = channels.firstIndex(where: { $0.id == id }) else { return }
+        // Vor dem Ablösen auch bei gleichzeitigen Sends den Hauptweg wieder zur Summe führen.
+        for source in channels.filter({ $0.out == id }) {
+            mutate(source.id) {
+                $0.out = nil
+                $0.sends.removeAll { $0.bus == id }
+            }
+        }
         uninstall(id)
         channels.remove(at: idx)
+        // Bus gelöscht (v1.20.158): Sends dorthin entfallen (Verbindungen trennte das Ablösen).
+        for i in channels.indices where channels[i].sends.contains(where: { $0.bus == id }) {
+            channels[i].sends.removeAll { $0.bus == id }
+            if live[channels[i].id]?.preSend != nil { syncSends(channels[i].id) }   // Stufe ohne Pre-Send weg
+        }
+        // Stufe eines Senders, dessen Quellbuch den Bus nicht mehr führte (R24-02): sie geht mit.
+        for (sid, s) in live {
+            guard let st = s.sendStages[id] else { continue }
+            s.sendStages[id] = nil
+            s.retiringStages.append((id, st.node, st.lane))
+            if s.hooked { syncSends(sid) } else { finishSendRewire(s) }   // Fan-out zuerst neu, dann lösen
+        }
         reconcileAux()           // ein doppelter Aux kann nachrücken, Aux des Kanals verlieren den Eingang
         applyMixToAll()          // war es der letzte Solo-Kanal, werden die übrigen wieder hörbar
-        onChannelRemoved?(id)
+        if faderDisplayTimer != nil { refreshFaderDisplays() }   // Stufen der Sender auf den Bus sind weg (R23-07)
+        if !preserveTrackOutputs { onChannelRemoved?(id) }
         onRoutingChange?(); onProjectChange?()
         updateEngineRunning()
     }
@@ -1037,10 +2089,18 @@ final class InstrumentRack: ObservableObject {
         guard canAddChannel, channel(id)?.source.isAux == false else { return nil }
         captureStates()
         guard var copy = channel(id), let slot = freeSlots.popLast() else { return nil }
+        copy.looperPedal = nil
         copy.id = UUID(); copy.name = name; copy.isSoloed = false
-        install(copy, slot: slot)
-        channels.append(copy)
-        if copy.audioLoop != nil { loops.copyMaterial(from: id, to: copy.id) }
+        copy.controls = copy.controls.map { var m = $0; m.id = UUID(); return m }   // Kopien mit eigener Identität (Codex 166-2)
+        channels.append(copy)                             // vor dem Anschluss: der liest die Sends (v1.20.162)
+        install(copy, slot: slot, holdHook: true)
+        if copy.audioLoop != nil {
+            loops.copyMaterial(from: id, to: copy.id)
+            if loops.assets[id] != nil && loops.assets[copy.id] == nil {
+                removeChannel(copy.id)
+                return nil
+            }
+        }
         if let ref = copy.instrument { loadInstrument(ref, into: copy.id) }
         for (i, ref) in copy.effects.enumerated() { loadEffect(ref, into: copy.id, at: i) }
         onRoutingChange?(); onProjectChange?()
@@ -1059,12 +2119,16 @@ final class InstrumentRack: ObservableObject {
 
     /// Ersetzt das gesamte Rack (Laden / Neues Projekt). Lädt alle Plug-ins neu.
     func replaceAll(_ new: [InstrumentChannelData], masterVolume master: Float = 1) {
+        linear.newDocument()                               // Takes des alten Dokuments landen nicht im neuen (R9d-03)
         let sounds = soundsForNextReplace
         soundsForNextReplace = [:]
         masterVolume = max(0, min(Self.maxGain, master))
         applyMasterVolume()
         highlightedChannel = nil
+        // Quellen vor den Bussen lösen, damit kein Hauptausgang auf einen abgelösten Eingang zeigt.
+        for id in live.compactMap({ $0.value.busInput == nil ? $0.key : nil }) { uninstall(id) }
         for id in Array(live.keys) { uninstall(id) }
+        channels = []
         var accepted: [InstrumentChannelData] = []
         for var data in new.prefix(Self.maxChannels) {
             guard let slot = freeSlots.popLast() else { break }
@@ -1076,12 +2140,26 @@ final class InstrumentRack: ObservableObject {
                 if let inst = data.effects[i].instance, seen.insert(inst).inserted { continue }
                 let fresh = UUID(); data.effects[i].instance = fresh; seen.insert(fresh)
             }
-            install(data, slot: slot)
+            install(data, slot: slot, holdHook: true)
             accepted.append(data)
         }
+        // Sends nur auf vorhandene Busse (v1.20.158); verdrahtet erst jetzt, da alle Busse leben.
+        let busIDs = Set(accepted.filter { $0.source.isBus }.map(\.id))
+        for i in accepted.indices {
+            accepted[i].sends.removeAll { !busIDs.contains($0.bus) }
+            if let bus = accepted[i].out, accepted[i].source.isBus || !busIDs.contains(bus) { accepted[i].out = nil }
+        }
         channels = accepted
+        syncAllSends()
+        applyMixToAll()
         reconcileAux()
         applyMixToAll()
+        PluginLifecycle.loadLog.notice("""
+            project channels=\(accepted.count) instruments=\(accepted.filter { $0.instrument != nil }.count) \
+            effects=\(accepted.reduce(0) { $0 + $1.effects.count })
+            """)
+        // Kanal für Kanal (v1.20.155): Instrument, dann seine Effekte; der Kanal hängt erst danach an
+        // der Summe (`holdHook`). Der Hilfsprozess lädt der Reihe nach (v1.20.151).
         for data in accepted {
             if let ref = data.instrument { loadInstrument(ref, into: data.id, sound: sounds[data.id]) }
             for (i, ref) in data.effects.enumerated() { loadEffect(ref, into: data.id, at: i) }
@@ -1090,8 +2168,10 @@ final class InstrumentRack: ObservableObject {
         updateEngineRunning()
     }
 
-    private func install(_ data: InstrumentChannelData, slot: Int) {
+    /// `holdHook`: Kanal erst nach seiner geladenen Kette an die Summe (v1.20.155; Laden, Duplizieren).
+    private func install(_ data: InstrumentChannelData, slot: Int, holdHook: Bool = false) {
         let l = Live(slot: slot)
+        l.holdHook = holdHook && data.instrument != nil && !data.effects.isEmpty
         l.effects      = Array(repeating: nil, count: data.effects.count)
         l.effectTokens = data.effects.map { _ in UUID() }
         live[data.id] = l
@@ -1104,9 +2184,11 @@ final class InstrumentRack: ObservableObject {
         loops.occupy(slot: slot, epoch: q.occupancyEpoch, loop: data.audioLoop.map { (data.id, $0) })
         if let e = engine() {
             e.attach(l.gain); e.attach(l.mixer)
-            e.connect(l.gain, to: l.mixer, format: mixFormat())
-            hook(l)
-            installMeterTap(l)
+            if data.source.isBus { let m = AVAudioMixerNode(); e.attach(m); l.busInput = m }
+            if wantsAutoStage(data) { attachAutoStage(l, data: data) }    // Automation (v1.20.240) schon beim Laden
+            wireFader(l)
+            hook(l)                                           // setzt die Pegelanzeige, sobald angeschlossen
+            if l.busInput != nil { rewire(l) }                // Summierer → Effekte → Gain (v1.20.158)
         }
         Self.apply(data.eq, to: l.gain)
         applyMix(data, to: l)
@@ -1114,7 +2196,14 @@ final class InstrumentRack: ObservableObject {
             // Slice-Spur (v1.20.32): Step-Spuren mit diesem Kanal als Ausgang liefern Noten.
             q.setActive(true)
             installLoopSource(l)
+            installingChannel = data.id                       // Stufe ist nach `data` gebaut (R74-07, R19-06)
             loops.configure(data.id, settings)
+            installingChannel = nil
+        }
+        if let settings = data.audioLinear {
+            installLinearSource(l)
+            linear.occupy(data.id, slot: slot, settings: settings)
+            configureLinearGate(l, id: data.id, settings.gate, syncStage: false)   // Stufe schon nach `data` gebaut
         }
     }
 
@@ -1136,19 +2225,46 @@ final class InstrumentRack: ObservableObject {
         plugins.closeEditor(.instrument(id))
         removeMeterTap(l)
         loops.vacate(id, slot: l.slot, epoch: q.occupancyEpoch)
+        linear.vacate(id)
+        // Sends (v1.20.158): Ablösen eines Knotens, der Ziel oder Quelle einer Mehrfachverbindung ist,
+        // ließ AVAudioEngine abstürzen (UpdateGraphAfterReconfig, gemessen). Erst sauber trennen.
+        // Der Kanal ist schon aus `live` genommen (v1.20.159: bis dahin fand `detachSends` den Bus nicht
+        // mehr, die Sends blieben an einem abgelösten Knoten hängen) — der Summierer kommt mit.
+        if let input = l.busInput { detachSends(to: id, input: input) }
+        if !l.sendBusses.isEmpty, graph.faulted == nil {
+            _ = graph.disconnectOutput(l.mixer); l.hooked = false; l.sendBusses = [:]
+        }
+        if let p = l.preSend, graph.faulted == nil { _ = graph.disconnectOutput(p); l.preBusses = [:] }
+        for n in l.sendStages.values.map(\.node) + l.retiringStages.map(\.node) where graph.faulted == nil {
+            if graph.disconnectOutput(n) { graph.detach(n) }
+        }
+        l.sendStages = [:]; l.retiringStages = []
+        // Trockene Stufe (v1.20.238): kein Mehrfachziel darf beim Ablösen noch auf sie zeigen.
+        if let d = l.dryDelay, graph.faulted == nil {
+            if l.hooked { _ = graph.disconnectOutput(l.mixer); l.hooked = false }
+            if graph.disconnectOutput(d) { graph.detach(d) }
+            l.dryDelay = nil
+        }
+        if let a = l.autoStage, graph.faulted == nil {
+            if graph.disconnectOutput(a) { l.autoStage = nil; graph.detach(a) }
+        }
         if let e = engineStorage {
             // Plug-ins zuerst über die Fehlergrenze; scheitert eines, ist der Graph außer Betrieb
             // und die gespeicherte Engine `e` wird nicht mehr angefasst (Codex R38-R3-01).
             let plugins = ([l.instrument] + l.effects).compactMap { $0 }
             if plugins.allSatisfy({ graph.detach($0) }) {
                 if let n = l.source { e.detach(n) }
+                if let n = l.linearNode { e.detach(n) }
                 if let n = l.gatePre { e.detach(n) }
                 if let n = l.gatePost { e.detach(n) }
                 if let n = l.rateStage { e.detach(n) }
                 if let n = l.branchDelay { e.detach(n) }
+                if let n = l.busInput { e.detach(n) }          // trennt auch die Sends dorthin
+                if let n = l.preSend { e.detach(n) }
                 e.detach(l.gain); e.detach(l.mixer)
             }
         }
+        for other in live.values { other.sendBusses[id] = nil; other.preBusses[id] = nil }
         instrumentStatus[id] = nil
         effectStatus[id] = nil
         freeSlots.append(l.slot)
@@ -1159,8 +2275,116 @@ final class InstrumentRack: ObservableObject {
     func rename(_ id: UUID, to name: String) {
         mutate(id) { $0.name = name }
     }
-    func setVolume(_ id: UUID, _ v: Float) { mutate(id) { $0.volume = max(0, min(Self.maxGain, v)) } }
-    func setPan(_ id: UUID, _ p: Float)    { mutate(id) { $0.pan = max(-1, min(1, p)) } }
+    func setVolume(_ id: UUID, _ v: Float) {
+        // Automation (v1.20.241): während des Arrangements nimmt die Engine den Faderzug als Übersteuerung bzw.
+        // Aufnahme; der Handwert bleibt (Stephan 08.12.2026).
+        if faderInterceptor?(id, .volume, max(0, min(Self.maxGain, v))) == true { return }
+        mutate(id) { $0.volume = max(0, min(Self.maxGain, v)) }
+    }
+    /// Engine: Faderzug während der Automation abfangen (true = übernommen).
+    /// Ziel `.volume` (Gain wie der Fader) oder `.pan` (−1 … 1, v1.20.243).
+    var faderInterceptor: ((UUID, AutomationTarget, Float) -> Bool)?
+    /// Engine: Fader bzw. Panoramaknopf angefasst/losgelassen.
+    /// Rückgabe beim Anfassen: true, wenn die Automation den Griff übernommen hat.
+    var onFaderTouch: ((UUID, AutomationTarget, Bool) -> Bool)?
+    @discardableResult func faderTouched(_ id: UUID, began: Bool) -> Bool { onFaderTouch?(id, .volume, began) ?? false }
+    @discardableResult func panTouched(_ id: UUID, began: Bool) -> Bool { onFaderTouch?(id, .pan, began) ?? false }
+    @discardableResult func sendTouched(_ id: UUID, bus: UUID, began: Bool) -> Bool { onFaderTouch?(id, .send(bus: bus), began) ?? false }
+
+    /// Übersteuerung der Automationsstufe (nil = loslassen). Lautstärke als Gain wie der Fader, Panorama −1 … 1.
+    func setAutomationTouch(_ id: UUID, target: AutomationTarget = .volume, value: Float?) {
+        guard let l = live[id], let r = stageRing(l, target) else { return }
+        if let value {
+            let v: Float
+            switch target {
+            case .volume: v = Self.mixerVolume(value)
+            case .pan: v = max(-1, min(1, value))
+            default: v = max(0, min(Self.maxSendLevel, value))
+            }
+            r.touchValue.store(v.bitPattern, ordering: .relaxed)
+            r.touching.store(true, ordering: .releasing)
+        } else {
+            r.touching.store(false, ordering: .releasing)
+        }
+    }
+
+    /// Wert, den die Automationsstufe gerade anwendet (nil ohne Stufe): Gain wie der Fader bzw. Panorama.
+    func automationValue(_ id: UUID, target: AutomationTarget) -> Float? {
+        if let b = target.sendBus {
+            guard let st = live[id]?.sendStages[b]?.node.auAudioUnit as? AutomationStageUnit else { return nil }
+            return Float(bitPattern: st.current.load(ordering: .relaxed))
+        }
+        guard let st = live[id]?.autoStage?.auAudioUnit as? AutomationStageUnit else { return nil }
+        switch target {
+        case .volume: return Float(bitPattern: st.current.load(ordering: .relaxed)) * Self.maxGain
+        case .pan: return Float(bitPattern: st.currentPan.load(ordering: .relaxed))
+        default: return nil
+        }
+    }
+
+    // MARK: Faderanzeige während der Automation (v1.20.241)
+
+    /// Je Kanal ein eigenes Anzeigeobjekt: nur der Fader dieses Kanals zeichnet neu.
+    final class FaderDisplay: ObservableObject {
+        @Published var gain: Float?; @Published var pan: Float?
+        /// Send-Pegel je Bus (v1.20.247).
+        @Published var sends: [UUID: Float] = [:]
+    }
+    private var faderDisplays: [UUID: FaderDisplay] = [:]
+    func faderDisplay(_ id: UUID) -> FaderDisplay {
+        if let d = faderDisplays[id] { return d }
+        let d = FaderDisplay(); faderDisplays[id] = d; return d
+    }
+    private var faderDisplayTimer: Timer?
+    /// 20 Hz während der Wiedergabe, solange ein Kanal eine Automationsstufe hat.
+    private func updateFaderDisplayTimer() {
+        let want = transportRunning && live.values.contains { $0.autoStage != nil || !$0.sendStages.isEmpty }
+        if want, faderDisplayTimer == nil {
+            let t = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.refreshFaderDisplays() }
+            }
+            RunLoop.main.add(t, forMode: .common)
+            faderDisplayTimer = t
+        } else if !want, let t = faderDisplayTimer {
+            t.invalidate(); faderDisplayTimer = nil
+            for d in faderDisplays.values {
+                if d.gain != nil { d.gain = nil }
+                if d.pan != nil { d.pan = nil }
+                if !d.sends.isEmpty { d.sends = [:] }
+            }
+        }
+    }
+    /// Alle Kanäle, auch ohne Stufe: fällt eine Stufe weg, verschwindet ihr Anzeigewert sofort (R23-07) — der Regler
+    /// zeigt und zieht dann vom Handwert.
+    private func refreshFaderDisplays() {
+        for (id, l) in live {
+            guard l.autoStage != nil || !l.sendStages.isEmpty else {
+                if let d = faderDisplays[id] {
+                    if d.gain != nil { d.gain = nil }
+                    if d.pan != nil { d.pan = nil }
+                    if !d.sends.isEmpty { d.sends = [:] }
+                }
+                continue
+            }
+            let d = faderDisplay(id)
+            if let g = automationValue(id, target: .volume), let p = automationValue(id, target: .pan) {
+                if d.gain.map({ abs($0 - g) > 0.0005 }) ?? true { d.gain = g }
+                if d.pan.map({ abs($0 - p) > 0.002 }) ?? true { d.pan = p }
+            } else {
+                if d.gain != nil { d.gain = nil }
+                if d.pan != nil { d.pan = nil }
+            }
+            var sends: [UUID: Float] = [:]
+            for b in l.sendStages.keys { sends[b] = automationValue(id, target: .send(bus: b)) }
+            let stale = sends.count != d.sends.count
+                || sends.contains { b, v in d.sends[b].map { abs($0 - v) > 0.0005 } ?? true }
+            if stale { d.sends = sends }
+        }
+    }
+    func setPan(_ id: UUID, _ p: Float) {
+        if faderInterceptor?(id, .pan, max(-1, min(1, p))) == true { return }   // Automation (v1.20.243)
+        mutate(id) { $0.pan = max(-1, min(1, p)) }
+    }
     func setMuted(_ id: UUID, _ m: Bool)   { mutate(id) { $0.isMuted = m } }
     func setSoloed(_ id: UUID, _ on: Bool) { mutate(id) { $0.isSoloed = on } }
 
@@ -1171,11 +2395,6 @@ final class InstrumentRack: ObservableObject {
         mutate(id) { $0.eq = e }
     }
     func setEQOn(_ on: Bool, for id: UUID) { mutate(id) { $0.eq.isOn = on } }
-    func setEQBand(_ band: ChannelEQ.Band, at index: Int, for id: UUID) {
-        guard ChannelEQ.defaultBands.indices.contains(index), band.kind == ChannelEQ.defaultBands[index].kind else { return }
-        var b = band; b.clamp()
-        mutate(id) { $0.eq.bands[index] = b }
-    }
     func setEQBandOn(_ on: Bool, band index: Int, for id: UUID) {
         guard ChannelEQ.defaultBands.indices.contains(index) else { return }
         mutate(id) { $0.eq.bands[index].isOn = on }
@@ -1201,9 +2420,42 @@ final class InstrumentRack: ObservableObject {
         guard data != channels[idx] else { return }
         let soloChanged = data.isSoloed != channels[idx].isSoloed
         let eqChanged = data.eq != channels[idx].eq
+        let sendTargets = data.out != channels[idx].out || data.sends.map(\.bus) != channels[idx].sends.map(\.bus)
+            || data.sends.map(\.pre) != channels[idx].sends.map(\.pre)        // Pre/Post baut um (v1.20.159)
+        let sendLevels = data.sends != channels[idx].sends
+        let assignmentsChanged = data.controls != channels[idx].controls
+        let automationChanged = data.automation != channels[idx].automation
+        // Alle Ziele mit Hüllkurve, auch Plug-in-Parameter (v1.20.251): jede Änderung ist ein Schnitt.
+        let changedTargets = (data.mixerTargets + channels[idx].mixerTargets
+                              + data.automation.map(\.target) + channels[idx].automation.map(\.target))
+            .filter { data.automationLane($0) != channels[idx].automationLane($0) }
         channels[idx] = data
+        if assignmentsChanged, !automationChanged, data.automation.contains(where: { $0.target.isParameter }) {
+            onAutomationChange?()
+        }
+        if automationChanged, let l = live[id] {
+            automationRevision &+= 1
+            for t in changedTargets { automationRevisions[AutomationKey(id, t), default: 0] &+= 1 }
+            for (t, k) in stagedLanes(l) {
+                automationRing(l.slot, lane: k).enabled.store(data.automationLane(t)?.enabled ?? false, ordering: .releasing)
+            }
+            // Ein-/Ausbau der Stufe nur im Stillstand (R18-05); im Lauf bleibt der bisherige Weg bis zum Stopp.
+            if !transportRunning {
+                syncAutoStage(l, id: id)
+                if !sendTargets, sendStagesDiffer(l, data) { syncSends(id) }
+            }
+            onAutomationChange?()
+            onAutomationLaneChange?(id)
+        }
         if eqChanged, let l = live[id] { Self.apply(data.eq, to: l.gain) }
+        // Sends (v1.20.158): neue Ziele verdrahten, sonst nur Pegel; Solo hängt an den Zielen.
+        if sendTargets { syncSends(id) } else if sendLevels, let l = live[id] { applySendLevels(l) }
+        if sendTargets { applyMixToAll(); onProjectChange?(); return }
         if let a = data.audioLoop { loops.settingsChanged(id, a) }
+        if let a = data.audioLinear {
+            linear.settingsChanged(id, a)
+            if let l = live[id] { configureLinearGate(l, id: id, a.gate) }
+        }
         // Solo eines Kanals ändert, was alle anderen hören lassen.
         if soloChanged { applyMixToAll() } else if let l = live[id] { applyMix(data, to: l) }
         onProjectChange?()
@@ -1213,14 +2465,39 @@ final class InstrumentRack: ObservableObject {
     /// steht — selbst auf Solo steht.
     private func applyMix(_ data: InstrumentChannelData, to l: Live) {
         let anySolo = channels.contains { $0.isSoloed }
-        let audible = !data.isMuted && (!anySolo || data.isSoloed)
+        let audible = !data.isMuted && (!anySolo || soloed(data))
         // Fader in der Mischstufe, nicht in der Gain-Stufe (v1.20.79, Stephan: „Wenn ich die Regler
         // der Channel Strips bewege knackst es“): `AVAudioUnitEQ.globalGain` springt von einer Probe
         // zur nächsten, `AVAudioMixerNode.outputVolume` gleitet über rund 20 ms. Die Gain-Stufe hält
         // fest +6 dB Reserve, die Mischstufe bekommt Fader ÷ maxGain (≤ 1). Stumm/Solo gleiten mit.
         if l.gain.globalGain != Self.maxGainDecibels { l.gain.globalGain = Self.maxGainDecibels }
-        l.mixer.outputVolume = audible ? Self.mixerVolume(data.volume) : 0
-        l.mixer.pan = data.pan
+        if l.autoStage != nil {
+            // Automation (v1.20.240): die Stufe trägt den Fader (Handwert oder Kurve), der Mixer nur Stumm/Solo.
+            // Panorama ebenso in der Stufe (v1.20.243), der Mixer steht in der Mitte.
+            automationRing(l.slot, lane: 0).hand.store(Self.mixerVolume(data.volume).bitPattern, ordering: .relaxed)
+            automationRing(l.slot, lane: 1).hand.store(data.pan.bitPattern, ordering: .relaxed)
+            l.mixer.outputVolume = audible ? 1 : 0
+            l.mixer.pan = 0
+        } else {
+            l.mixer.outputVolume = audible ? Self.mixerVolume(data.volume) : 0
+            l.mixer.pan = data.pan
+        }
+        // Pre-Sends (v1.20.159): unabhängig vom Fader, aber stumm mit Mute und Solo (wie Logic).
+        if let p = l.preSend { let v: Float = audible ? 1 : 0; if p.outputVolume != v { p.outputVolume = v } }
+    }
+
+    /// Hörbarkeit eines Kanals wie in der Mischung (Stumm, Solo mit Bussen) — Export (10b-04).
+    func isAudible(_ data: InstrumentChannelData) -> Bool {
+        let anySolo = channels.contains { $0.isSoloed }
+        return !data.isMuted && (!anySolo || soloed(data))
+    }
+
+    /// Solo mit Bussen (v1.20.158, wie Logic): ein Bus klingt, wenn er selbst oder ein Kanal, der auf
+    /// ihn sendet, auf Solo steht; ein Kanal, wenn er selbst oder ein Bus, auf den er sendet, auf Solo steht.
+    private func soloed(_ data: InstrumentChannelData) -> Bool {
+        if data.isSoloed { return true }
+        if data.source.isBus { return channels.contains { $0.isSoloed && $0.feeds(data.id) } }
+        return channels.contains { $0.isSoloed && data.feeds($0.id) }
     }
 
     private func applyMixToAll() {
@@ -1232,6 +2509,7 @@ final class InstrumentRack: ObservableObject {
     /// Setzt (oder entfernt mit nil) das Instrument eines Kanals.
     /// `sound`: KI-Klang, an genau diesen Ladeauftrag gebunden (R26-02).
     func setInstrument(_ ref: PluginRef?, for id: UUID, sound: AssistantSound? = nil) {
+        HangWatchdog.mark("Instrument setzen: \(ref?.name ?? "keins")"); defer { HangWatchdog.mark("Instrument setzen fertig") }
         guard let idx = channels.firstIndex(where: { $0.id == id }), let l = live[id] else { return }
         teardownInstrument(l)
         channels[idx].instrument = ref
@@ -1294,6 +2572,7 @@ final class InstrumentRack: ObservableObject {
             q.requestAllNotesOff()                 // entwertet und Not-Aus in einem Schritt (R29v-01)
         }
         onProjectChange?()
+        if channels[idx].automation.contains(where: { !$0.target.isMixer }) { onAutomationChange?() }   // R27-07
     }
 
     /// Öffnet den Editor, sobald das Instrument geladen ist (sofort, wenn es schon läuft).
@@ -1308,6 +2587,7 @@ final class InstrumentRack: ObservableObject {
         l.openInstrumentWhenLoaded = false
         l.instrumentRequest = nil
         l.pendingSound = nil
+        l.preparingSysEx = false
         let q = queue(l.slot)
         q.setActive(false); q.invalidate(); q.beginOccupancy(); q.setDrumMap(nil)
         removeObserver(l)
@@ -1343,7 +2623,9 @@ final class InstrumentRack: ObservableObject {
                 self.diagnostics.event("load", ["channel": self.channel(id)?.name ?? "?", "plugin": ref.name, "ok": false])
                 return
             }
-            PluginLifecycle.restoreState(ref.state, into: unit)
+            var clock = PluginLifecycle.LoadClock()
+            PluginLifecycle.restoreState(self.channel(id)?.instrument?.state ?? ref.state, into: unit)
+            let tState = clock.lap()
             // Klang vom KI-Assistenten (v1.20.70): nach dem Zustand, vor dem ersten Rendern; gemeldet
             // erst, wenn das Instrument wirklich im Graph hängt (R26-02).
             var report: AssistantSoundReport?
@@ -1360,7 +2642,9 @@ final class InstrumentRack: ObservableObject {
             // der Observer wird an sie gebunden; ein alter Not-Aus verfällt dadurch.
             let q = self.queue(l.slot)
             q.invalidate(); q.beginOccupancy()
+            let tAttach = clock.lap()
             guard self.rewire(l) else { return }     // Kette tot: abgebaut, Durchlauf lädt nach
+            let tRewire = clock.lap()
             self.installObserver(l)
             if !self.graph.isRunning { self.plugins.confirm(l.hostBinding, unit) }   // nie beim Rendern
             q.setDrumMap(AppleSampler.isSampler(ref) ? ref.drumMap : nil)
@@ -1368,6 +2652,11 @@ final class InstrumentRack: ObservableObject {
             self.instrumentStatus[id] = .ready
             self.rackDiagnostics.observe(unit, channel: id) { [weak self] in self?.channel(id)?.name }
             self.catalog.instrumentLoaded(unit, channel: id)
+            let tParams = clock.lap()
+            PluginLifecycle.loadLog.notice("""
+                instrument \(ref.name, privacy: .public) state=\(tState)ms(\(ref.state?.count ?? 0)B) \
+                attach=\(tAttach)ms rewire=\(tRewire)ms params=\(tParams)ms
+                """)
             self.diagnostics.event("load", ["channel": self.channel(id)?.name ?? "?", "plugin": ref.name, "ok": true,
                                             "format": Self.describe(unit.outputFormat(forBus: 0)),
                                             "inProcess": unit.auAudioUnit.isLoadedInProcess,
@@ -1388,6 +2677,40 @@ final class InstrumentRack: ObservableObject {
 
     // MARK: - Effekte
 
+    // Nur interne Snapshots tragen Instanz-IDs. Datei-Import erzeugt sie vor dem ersten Einsetzen.
+    func applyStrip(_ data: InstrumentChannelData, instrument: Bool) -> Bool {
+        let id = data.id
+        guard let current = channel(id), live[id] != nil else { return false }
+        if current.out != data.out {
+            setChannelOutput(data.out, for: id)
+            guard channel(id)?.out == data.out else { return false }
+        }
+        if instrument {
+            setRenderRate(data.renderRate, for: id)
+            setInstrument(data.instrument, for: id)
+        }
+        for i in current.effects.indices.reversed() { removeEffect(at: i, from: id) }
+        for (i, ref) in data.effects.enumerated() {
+            insertEffect(ref, at: i, in: id, openEditor: false, restoredInstance: ref.instance)
+        }
+        setEQ(data.eq, for: id)
+        setSends(data.sends, for: id)
+        return true
+    }
+
+    // Undo kann sofort nach dem Wiederherstellen eines Kanalzugs eintreffen, noch vor
+    // der Antwort des Helpers. Der gültige Ladeauftrag liest dann den letzten Stand.
+    func storePreset(_ data: Data, channel id: UUID, effect: Int?) {
+        guard let i = channels.firstIndex(where: { $0.id == id }) else { return }
+        if let effect {
+            channels[i].effects[effect].state = data
+        } else {
+            channels[i].instrument?.state = data
+        }
+        onProjectChange?()
+        onRoutingChange?()
+    }
+
     func addEffect(_ ref: PluginRef, to id: UUID) {
         insertEffect(ref, at: channel(id)?.effects.count ?? 0, in: id, openEditor: false)
     }
@@ -1404,13 +2727,14 @@ final class InstrumentRack: ObservableObject {
 
     @discardableResult
     private func insertEffect(_ ref: PluginRef, at index: Int, in id: UUID, openEditor: Bool,
-                              transfer: EffectTransfer? = nil) -> UUID? {
+                              transfer: EffectTransfer? = nil, restoredInstance: UUID? = nil) -> UUID? {
+        HangWatchdog.mark("Effekt einsetzen: \(ref.name)"); defer { HangWatchdog.mark("Effekt einsetzen fertig") }
         guard let idx = channels.firstIndex(where: { $0.id == id }), let l = live[id],
               channels[idx].effects.count < Self.maxEffectsPerChannel else { return nil }
         let at = max(0, min(index, channels[idx].effects.count))
         let token = UUID()
         var ref = ref
-        ref.instance = UUID()                 // neue Instanz (auch beim Austausch auf einem Platz)
+        ref.instance = restoredInstance ?? UUID()
         channels[idx].effects.insert(ref, at: at)
         l.effects.insert(nil, at: at); l.effectTokens.insert(token, at: at)
         var st = effectStatus[id] ?? []
@@ -1426,6 +2750,7 @@ final class InstrumentRack: ObservableObject {
     }
 
     func removeEffect(at index: Int, from id: UUID) {
+        HangWatchdog.mark("Effekt entfernen: Platz \(index)"); defer { HangWatchdog.mark("Effekt entfernen fertig") }
         guard let idx = channels.firstIndex(where: { $0.id == id }), let l = live[id],
               channels[idx].effects.indices.contains(index) else { return }
         let token = l.effectTokens[index]
@@ -1483,6 +2808,13 @@ final class InstrumentRack: ObservableObject {
     }
     private var tokenTransfer: [UUID: EffectTransfer] = [:]
 
+    /// Letzter Effekt eines ladenden Kanals fertig (geladen oder fehlend): jetzt an die Summe.
+    private func releaseHookHold(_ id: UUID) {
+        guard let l = live[id], l.holdHook, !(effectStatus[id]?.contains(.loading) ?? false) else { return }
+        l.holdHook = false
+        rewire(l)
+    }
+
     private func finishEffectLoad(_ token: UUID, ok: Bool) {
         guard let t = tokenTransfer[token], !t.done else { return }
         guard ok else { abortTransfer(t); return }
@@ -1529,7 +2861,7 @@ final class InstrumentRack: ObservableObject {
         guard let data = channel(id), data.effects.indices.contains(i) else { return nil }
         var ref = data.effects[i]
         if let l = live[id], l.effects.indices.contains(i), let unit = l.effects[i],
-           let state = PluginLifecycle.stateData(of: unit) { ref.state = state }
+           let state = parameterHands.capture(unit) { ref.state = state }
         return ref
     }
 
@@ -1590,6 +2922,8 @@ final class InstrumentRack: ObservableObject {
         channels[idx].effects[index].bypassed = bypassed
         l.effects[index]?.auAudioUnit.shouldBypassEffect = bypassed
         onProjectChange?()
+        // Plug-in-Kurven (R27-07): Überbrücken beendet bzw. öffnet die Bindung sofort.
+        if channels[idx].automation.contains(where: { !$0.target.isMixer }) { onAutomationChange?() }
     }
 
     private func loadEffect(_ ref: PluginRef, into id: UUID, at index: Int) {
@@ -1599,11 +2933,14 @@ final class InstrumentRack: ObservableObject {
         instantiate(ref) { [weak self] unit in
             // Position über das Token suchen: die Kette kann sich inzwischen verschoben haben.
             guard let self else { return }
+            defer { self.releaseHookHold(id) }
             guard let l = self.live[id], let i = l.effectTokens.firstIndex(of: token) else {
                 self.finishEffectLoad(token, ok: false); return
             }
             guard let unit else { self.effectStatus[id]?[i] = .missing; self.finishEffectLoad(token, ok: false); return }
-            PluginLifecycle.restoreState(ref.state, into: unit)
+            var clock = PluginLifecycle.LoadClock()
+            PluginLifecycle.restoreState(self.channel(id)?.effects[i].state ?? ref.state, into: unit)
+            let tState = clock.lap()
             // Aktuellen Bypass-Stand anwenden (kann sich während des Ladens geändert haben).
             let bypassed = self.channel(id).flatMap { $0.effects.indices.contains(i) ? $0.effects[i].bypassed : nil }
             unit.auAudioUnit.shouldBypassEffect = bypassed ?? ref.bypassed
@@ -1619,6 +2956,7 @@ final class InstrumentRack: ObservableObject {
             self.installEffectObserver(l, token: token, unit: unit)
             if !self.graph.isRunning { self.plugins.confirm(l.effectHostBindings[token], unit) }
             self.catalog.effectLoaded(unit, token: token)
+            PluginLifecycle.loadLog.notice("effect \(ref.name, privacy: .public) state=\(tState)ms rest=\(clock.lap())ms")
             self.effectStatus[id]?[i] = .ready
             self.finishEffectLoad(token, ok: true)
             self.onRoutingChange?()      // Parameterziele dieses Effekts werden auflösbar
@@ -1631,14 +2969,14 @@ final class InstrumentRack: ObservableObject {
     /// Liest den aktuellen Klangzustand aller geladenen Plug-ins in `channels` zurück.
     /// Vor jedem Speichern aufrufen. Nicht geladene (fehlende) Plug-ins behalten ihren
     /// zuletzt gespeicherten Zustand.
-    func captureStates() {
-        for idx in channels.indices {
+    func captureStates(only id: UUID? = nil) {
+        for idx in channels.indices where id == nil || channels[idx].id == id {
             guard let l = live[channels[idx].id] else { continue }
-            if let unit = l.instrument, let s = PluginLifecycle.stateData(of: unit) {
+            if let unit = l.instrument, let s = parameterHands.capture(unit) {
                 channels[idx].instrument?.state = s
             }
             for i in channels[idx].effects.indices where l.effects.indices.contains(i) {
-                if let unit = l.effects[i], let s = PluginLifecycle.stateData(of: unit) {
+                if let unit = l.effects[i], let s = parameterHands.capture(unit) {
                     channels[idx].effects[i].state = s
                 }
             }
@@ -1668,6 +3006,12 @@ final class InstrumentRack: ObservableObject {
     private var lastSound: [UUID: Date] = [:]
 
     /// Wächter: ruhen lassen oder wecken. `wakeOnly`: nur wecken (nach Modelländerungen).
+    /// Während eines Bounce schläft kein Instrument ein (v1.20.484): Einschlafen verdrahtet neu, der Abgriff des Kanals
+    /// bekäme eine Lücke (Abbruch „Kennung 8“, wenn eine Spur früher endet als die andere).
+    var bounceKeepsAwake = false {
+        didSet { if bounceKeepsAwake, !oldValue { updateSleep(wakeOnly: true) } }
+    }
+
     func updateSleep(wakeOnly: Bool = false) {
         let needed = neededChannels?() ?? Set(live.keys)
         let now = sleepNow()
@@ -1675,7 +3019,7 @@ final class InstrumentRack: ObservableObject {
         for (id, l) in live where l.instrument != nil && !l.frozen {
             let peak = l.meter.load()
             if lastSound[id] == nil || max(peak.left, peak.right) > Self.sleepThreshold { lastSound[id] = now }
-            let keepAwake = !sleepAllowed || needed.contains(id) || anyEditorOpen(id) || hasAux(parent: id)
+            let keepAwake = !sleepAllowed || bounceKeepsAwake || needed.contains(id) || anyEditorOpen(id) || hasAux(parent: id)
                 || channel(id)?.auxInput != nil || isRecoveringPlugins || graph.faulted != nil
                 || instrumentStatus[id] != .ready
             if l.sleeping {
@@ -1758,11 +3102,27 @@ final class InstrumentRack: ObservableObject {
         guard let l = live[id], l.frozen else { return nil }
         return (l.slot, freezeCore(l.slot).occupancyEpoch)
     }
-    /// Plug-ins eines Kanals für den Offline-Auftrag: Instrument und eingeschaltete Effekte.
+    /// Plug-ins eines Kanals für den Offline-Auftrag: Instrument und eingeschaltete Effekte
+    /// (nur das Instrument, wenn die Effekte live bleiben, v1.20.156).
     func freezePlugins(_ id: UUID) -> (instrument: PluginRef, effects: [PluginRef])? {
         guard let d = channel(id), let inst = d.instrument, !inst.bypassed, instrumentStatus[id] == .ready else { return nil }
-        return (inst, d.effects.filter { !$0.bypassed })
+        return (inst, freezeSourceOnly(id) ? [] : d.effects.filter { !$0.bypassed })
     }
+
+    /// Effekte bleiben beim Einfrieren live (v1.20.156).
+    func freezeSourceOnly(_ id: UUID) -> Bool { freezeModeRequest[id] ?? (channel(id)?.freezeSourceOnly == true) }
+    /// Angeforderter Modus während einer Freeze-Anfrage (R9zc-04): gilt für Prüfung und Auftragsbau, ohne das Projekt
+    /// zu ändern; erst eine angenommene Anfrage schreibt ihn mit `setFreezeSourceOnly`.
+    var freezeModeRequest: [UUID: Bool] = [:]
+    func setFreezeSourceOnly(_ id: UUID, _ on: Bool) { mutate(id) { $0.freezeSourceOnly = on ? true : nil } }
+    /// Effekte, die offline in einer zweiten Instanz anders klingen (Stephan: UADx Galaxy Tape Echo
+    /// und Pure Plate verzerrten eingefroren): Kanäle damit frieren standardmäßig nur das Instrument ein.
+    static let liveEffectManufacturers: Set<UInt32> = [0x5541_4478]       // 'UADx'
+    func prefersSourceFreeze(_ id: UUID) -> Bool {
+        channel(id)?.effects.contains { !$0.bypassed && Self.liveEffectManufacturers.contains($0.manufacturer) } ?? false
+    }
+    /// Hat der Kanal eingeschaltete Effekte (Menü „nur Instrument“)?
+    func hasActiveEffects(_ id: UUID) -> Bool { channel(id)?.effects.contains { !$0.bypassed } ?? false }
     /// Kann der Kanal eingefroren werden? (Instrument geladen, keine Aux-Ausgänge/-Eingänge.)
     func canFreeze(_ id: UUID) -> Bool {
         guard let d = channel(id), d.source.isInstrument, d.auxInput == nil, !hasAux(parent: id) else { return false }
@@ -1787,7 +3147,10 @@ final class InstrumentRack: ObservableObject {
         l.frozen = true
         l.sleeping = false
         sleepingChannels.remove(id)
-        if !rewire(l) { l.frozen = false; core.bind(nil); return nil }
+        // Effekte bleiben live (v1.20.156): ihre Kette wird umgehängt, solange sie rechnen kann —
+        // Plug-ins im Hilfsprozess nur bei angehaltener Engine (wie Aux, v1.20.149).
+        let pause = freezeSourceOnly(id) && rendersInHelperProcess(id)
+        if !graph.paused(if: pause, { rewire(l) }) { l.frozen = false; core.bind(nil); return nil }
         frozenChannels.insert(id)
         mutate(id) { $0.frozen = true }
         updateRouteLatencies()
@@ -1802,7 +3165,11 @@ final class InstrumentRack: ObservableObject {
         frozenChannels.remove(id)
         if channel(id)?.frozen == true { mutate(id) { $0.frozen = nil } }
         lastSound[id] = sleepNow()
-        if doRewire { rewire(l); updateRouteLatencies() }
+        if doRewire {
+            let pause = freezeSourceOnly(id) && rendersInHelperProcess(id)
+            graph.paused(if: pause) { _ = rewire(l) }
+            updateRouteLatencies()
+        }
         diagnostics.event("thaw", ["channel": channel(id)?.name ?? "?"])
     }
 
@@ -1917,7 +3284,9 @@ final class InstrumentRack: ObservableObject {
     }
 
     func openEffectEditor(_ id: UUID, index: Int) {
-        soundWillChange(id)
+        // Effekte live (v1.20.156): ihr Editor taut das eingefrorene Instrument nicht auf.
+        let effectsLive = freezeSourceOnly(id) && (live[id]?.frozen == true || freezeProgress[id] != nil)
+        if !effectsLive { soundWillChange(id) }
         guard let l = live[id], l.effects.indices.contains(index), let unit = l.effects[index] else { return }
         let name = channel(id)?.effects[index].name ?? ""
         plugins.openEditor(.effect(l.effectTokens[index]), unit: unit, title: "\(channel(id)?.name ?? "") — \(name)")
@@ -1954,15 +3323,23 @@ final class InstrumentRack: ObservableObject {
             removeMeterTap(l)
             e.disconnectNodeOutput(l.gain)
             if let gp = l.gatePost { e.disconnectNodeOutput(gp) }
-            e.disconnectNodeOutput(l.mixer); l.hooked = false
+            if let p = l.preSend { _ = graph.disconnectOutput(p); l.preBusses = [:] }   // v1.20.159
+            _ = graph.disconnectOutput(l.mixer); l.hooked = false       // Sends zuerst gelöst (v1.20.158)
+            // Trockene Stufe (R17-04): auch ihr Ausgang wird im neuen Format neu angeschlossen (`hook`).
+            if let d = l.dryDelay { _ = graph.disconnectOutput(d) }
+            // Send-Stufen (R23-05): Ausgang ebenso im neuen Format neu (`sendPoint` übernähme die alte Kante sonst).
+            for n in l.sendStages.values.map(\.node) + l.retiringStages.map(\.node) { _ = graph.disconnectOutput(n) }
             wireFader(l)
             hook(l)
             installMeterTap(l)
             if l.source != nil { installLoopSource(l) }   // neue Abtastrate → neue Quelle
+            if l.linearNode != nil { installLinearSource(l) }
             rewire(l)
             installObserver(l)
         }
+        rescaleBusPlan()
         loops.resample()
+        if metronomeNode != nil { installMetronome() }   // neue Abtastrate → neue Klickquelle
         updateEngineRunning()
         ioBufferObserved()        // Vorläufe der Clock an neuen Puffer anpassen (Codex R8)
     }
@@ -2099,6 +3476,8 @@ final class InstrumentRack: ObservableObject {
     var recoveryQuietTime: TimeInterval = 0.3
     /// Tests: jede Kette, die `rewire` verbindet.
     var _rewireObserver: (([AVAudioNode]) -> Void)?
+    /// Tests: gilt diese Einheit als Plug-in im Hilfsprozess? (Test-Instrumente laden im eigenen Prozess.)
+    var _outOfProcessOverride: ((AVAudioUnit) -> Bool)?
     /// Kanäle mit gelösten toten Plätzen bis zum Durchlauf: Instrument, Effektplätze (Token).
     private var pendingRecovery: [UUID: (instrument: Bool, effects: Set<UUID>)] = [:]
     private var recoveryGeneration = 0
@@ -2296,7 +3675,10 @@ final class InstrumentRack: ObservableObject {
             l.mainLink = nil
             let old = ([l.instrument, l.rateStage] + l.effects + [l.gatePre, l.branchDelay, node]).compactMap { $0 }
             guard graph.disconnect(old, from: l.gain) else { return false }
-            if let fault = graph.connectChain([node], into: l.gain, headFormat: nil, keepHeadOutputs: false, headTarget: nil) {
+            // Nur Instrument (v1.20.156): Quelle vor den live bleibenden Effekten.
+            let effectsLive = id.map { freezeSourceOnly($0) } == true
+            let chain: [AVAudioNode] = effectsLive ? ([node] + l.effects + [l.gatePre]).compactMap { $0 } : [node]
+            if let fault = graph.connectChain(chain, into: l.gain, headFormat: nil, keepHeadOutputs: false, headTarget: nil) {
                 connectFailed(l, fault); return false
             }
             if let fault = hook(l) { connectFailed(l, fault); return false }
@@ -2310,12 +3692,13 @@ final class InstrumentRack: ObservableObject {
             l.mainLink = nil
             return graph.disconnect(([inst, l.rateStage] + l.effects + [l.gatePre, l.branchDelay]).compactMap { $0 }, from: l.gain)
         }
-        let head: AVAudioNode? = l.instrument ?? l.source
+        let head: AVAudioNode? = l.instrument ?? l.source ?? l.linearNode ?? l.busInput
         // Eigene Rate des Instruments (v1.18.9): Umrechnungsstufe direkt dahinter.
         let rate = l.instrument != nil ? stageRate(l) : nil
         if rate != nil, l.rateStage == nil { let m = AVAudioMixerNode(); e.attach(m); l.rateStage = m }
         if rate == nil, let m = l.rateStage { e.disconnectNodeOutput(m); e.detach(m); l.rateStage = nil }
-        guard setBranchDelay(l, wanted: l.instrument != nil && id.map { wantsParentDelay($0) } == true, engine: e)
+        guard setBranchDelay(l, wanted: (l.instrument != nil && id.map { wantsParentDelay($0) } == true)
+                                 || l.busInput != nil, engine: e)
         else { return false }
         let chain: [AVAudioNode] = ([head, l.rateStage] + l.effects + [l.gatePre, l.branchDelay]).compactMap { $0 }
         guard head != nil else { return graph.disconnect(chain, from: l.gain) }
@@ -2353,11 +3736,474 @@ final class InstrumentRack: ObservableObject {
     ///   Zweig vor, also auch seine Plug-ins).
     @discardableResult
     private func hook(_ l: Live) -> String? {
-        guard !l.hooked, let e = engineStorage else { return nil }
-        if e.isRunning, l.instrument == nil, l.source == nil, l.freezeNode == nil, !auxHasSource(l) { return nil }
-        if let fault = graph.connect(l.mixer, to: e.mainMixerNode, format: mixFormat()) { return fault }
+        guard !l.hooked, !l.holdHook, let e = engineStorage else { return nil }
+        if e.isRunning, l.instrument == nil, l.source == nil, l.linearNode == nil, l.freezeNode == nil, !auxHasSource(l), !busHasSource(l) { return nil }
+        // Pegelanzeige erst am angeschlossenen Mixer (v1.20.162): ein Abgriff am unverbundenen Mixer
+        // misst dessen Standardformat (44,1 kHz) statt der Gerätefrequenz.
+        removeMeterTap(l)
+        // Trockener Abgang (v1.20.238): Stufe vor dem Anschluss anlegen; die Stufe hängt erst an der Summe,
+        // wenn der Mixer sie speist (Regel „Zweig braucht Quelle“).
+        if l.dryDelay == nil, let id = liveID(l), wantsDryStage(id, e: e) {
+            let u = AVAudioUnitEffect(audioComponentDescription: BranchDelayUnit.componentDescription)
+            if graph.attach(u) {
+                (u.auAudioUnit as? BranchDelayUnit)?.delayFrames.store(outputDelay(id), ordering: .relaxed)
+                l.dryDelay = u
+            }
+        }
+        // Send-Stufen beim ersten Anschluss aus dem Modell (R23-02): Laden/Duplizieren hält Kanäle mit Effekten bis zum
+        // letzten Effekt zurück, `syncAllSends` übergeht sie; ohne diesen Abgleich hinge der Send direkt am Handpegel.
+        var newStages: [AVAudioNode] = []
+        if let id = liveID(l), let data = channel(id), sendStagesDiffer(l, data) {
+            let before = Set(l.sendStages.values.map { ObjectIdentifier($0.node) })
+            reconcileSendStages(l, data: data)                    // Abgelöstes löst `finishSendRewire` nach dem Fan-out
+            newStages = l.sendStages.values.map(\.node).filter { !before.contains(ObjectIdentifier($0)) }
+        }
+        // Summe und Sends in einem Anschluss (v1.20.158).
+        if let fault = graph.connect(l.mixer, to: outputPoints(l, e: e), format: mixFormat()) { l.sendBusses = [:]; return fault }
+        defer {
+            // Nur tatsächlich verbundene neue Stufen vorbereiten (R24-02).
+            let connected = newStages.filter { n in l.sendStages.values.contains { $0.node === n } }
+            if !connected.isEmpty, l.hooked {
+                adoptNewNodes(connected)
+                updateFaderDisplayTimer()
+                onAutomationChange?()                        // Snapshot mit den Spuren der neuen Stufen
+            }
+        }
+        if let d = l.dryDelay, let id = liveID(l), !graph.outputPoints(d).contains(where: { $0.node === outputMixer(id, e) }) {
+            let main = outputMixer(id, e)
+            if let fault = graph.connect(d, to: [AVAudioConnectionPoint(node: main, bus: outputInputBus(main))],
+                                         format: mixFormat()) {
+                // Rückbau auf den direkten Weg (R17-03): die Stufe wird erst abgelöst, wenn der Mixer bestätigt
+                // nicht mehr auf sie zeigt; ohne Plug-in ist das kein Fall für „tote Plug-ins“.
+                diagnostics.event("dryStageFault", ["channel": liveID(l).flatMap { channel($0)?.name } ?? "?", "fault": fault])
+                l.dryDelay = nil
+                if graph.connect(l.mixer, to: outputPoints(l, e: e), format: mixFormat()) == nil,
+                   !graph.outputPoints(l.mixer).contains(where: { $0.node === d }) {
+                    if graph.disconnectOutput(d) { graph.detach(d) }
+                } else {
+                    l.sendBusses = [:]
+                    _ = graph.disconnectOutput(l.mixer)
+                    return fault
+                }
+            } else {
+                adoptNewNodes([d])
+            }
+        }
         l.hooked = true
+        installMeterTap(l)
+        if let id = liveID(l) { syncPreStage(l, id: id) }
+        finishSendRewire(l)
+        applySendLevels(l)
+        hookBusTargets(l)
         return nil
+    }
+
+    // MARK: Sends (v1.20.158)
+
+    private func liveID(_ l: Live) -> UUID? { live.first(where: { $0.value === l })?.key }
+
+    /// Ziele des Kanalmixers: die Summe (bisheriger Eingang bleibt) und je Send der Summierer des
+    /// Busses. Setzt `sendBusses` auf die belegten Eingänge.
+    private func outputPoints(_ l: Live, e: AVAudioEngine) -> [AVAudioConnectionPoint] {
+        let current = graph.outputPoints(l.mixer, bus: 0)
+        let main = e.mainMixerNode
+        // Trockener Abgang (v1.20.238): über die Stufe zur Summe, die Sends zweigen am Mixer davor ab.
+        var points: [AVAudioConnectionPoint]
+        if let d = l.dryDelay {
+            points = [AVAudioConnectionPoint(node: d, bus: 0)]
+        } else {
+            let mainBus = current.first { $0.node === main }?.bus ?? main.nextAvailableInputBus
+            points = [AVAudioConnectionPoint(node: main, bus: mainBus)]
+        }
+        var used: [UUID: AVAudioNodeBus] = [:]
+        if let id = liveID(l), let data = channel(id), !data.source.isBus {
+            for send in data.sends where !send.pre {
+                guard channel(send.bus)?.source.isBus == true, let input = live[send.bus]?.busInput,
+                      input.engine === e else { continue }
+                let p = sendPoint(l, bus: send.bus, input: input, current: current, e: e)
+                points.append(p.point)
+                used[send.bus] = p.bus
+            }
+        }
+        l.sendBusses = used
+        return points
+    }
+
+    /// Ziele der Pre-Fader-Stufe (v1.20.159): Eingang 0 des Kanalmixers und je Pre-Send der
+    /// Summierer des Busses. Setzt `preBusses`.
+    private func prePoints(_ l: Live, _ p: AVAudioMixerNode, e: AVAudioEngine) -> [AVAudioConnectionPoint] {
+        let current = graph.outputPoints(p, bus: 0)
+        var points = [AVAudioConnectionPoint(node: l.autoStage ?? l.mixer, bus: 0)]
+        var used: [UUID: AVAudioNodeBus] = [:]
+        if let id = liveID(l), let data = channel(id), !data.source.isBus {
+            for send in data.sends where send.pre {
+                guard channel(send.bus)?.source.isBus == true, let input = live[send.bus]?.busInput,
+                      input.engine === e else { continue }
+                let p = sendPoint(l, bus: send.bus, input: input, current: current, e: e)
+                points.append(p.point)
+                used[send.bus] = p.bus
+            }
+        }
+        l.preBusses = used
+        return points
+    }
+
+    private static func pointKeys(_ points: [AVAudioConnectionPoint]) -> Set<String> {
+        Set(points.compactMap { p in p.node.map { "\(ObjectIdentifier($0).hashValue)-\(p.bus)" } })
+    }
+
+    /// Braucht der Kanal die Pre-Fader-Stufe: ein Pre-Send auf einen vorhandenen Bus.
+    private func wantsPreStage(_ id: UUID, e: AVAudioEngine) -> Bool {
+        guard let data = channel(id), !data.source.isBus else { return false }
+        return data.sends.contains { s in s.pre && live[s.bus]?.busInput?.engine === e }
+    }
+
+    /// Ausgang der Pre-Fader-Stufe verbinden; scheitert es, nur an den Mixer (der Kanal bleibt hörbar).
+    private func connectPreStage(_ l: Live, _ p: AVAudioMixerNode, e: AVAudioEngine) {
+        let points = prePoints(l, p, e: e)
+        if let fault = graph.connect(p, to: points, format: mixFormat()) {
+            diagnostics.event("sendConnectFault", ["channel": liveID(l).flatMap { channel($0)?.name } ?? "?", "fault": fault])
+            l.preBusses = [:]
+            _ = graph.connect(p, to: [points[0]], format: mixFormat())
+        }
+    }
+
+    /// Pre-Fader-Stufe einsetzen, entfernen oder ihre Ziele angleichen (v1.20.159). Einsetzen und
+    /// Entfernen trennen kurz den Gain-Ausgang — wie beim Gate nach dem Fader; rechnet ein Plug-in
+    /// im Hilfsprozess, bei angehaltenem Renderweg (Absturzgrund v1.20.149).
+    /// Umbau der Send-Verbindungen bei laufender Engine immer bei angehaltenem Renderweg (Codex R75-01, Absturz im
+    /// Volllauf v1.20.333: Umschalten Pre/Post eines Loop-Kanals, `BranchDelayUnit` las beim Neuanschluss des Mixers
+    /// einen schon freigegebenen Eingang). Vorher nur, wenn ein Plug-in im Hilfsprozess rechnete.
+    private var sendRewirePause: Bool { graph.isRunning }
+
+    private func syncPreStage(_ l: Live, id: UUID) {
+        guard graph.faulted == nil, let e = engineStorage else { return }
+        let wanted = wantsPreStage(id, e: e)
+        if wanted, l.preSend == nil {
+            graph.paused(if: sendRewirePause) {
+                let m = AVAudioMixerNode()
+                e.attach(m)
+                removeMeterTap(l)
+                e.disconnectNodeOutput(faderFeed(l))
+                l.preSend = m
+                wireFader(l)
+                installMeterTap(l)
+                adoptNewNodes([m])
+            }
+            if let data = channel(id) { applyMix(data, to: l) }
+        } else if !wanted, let m = l.preSend {
+            graph.paused(if: sendRewirePause) {
+                removeMeterTap(l)
+                guard graph.disconnectOutput(m) else { return }
+                e.disconnectNodeOutput(faderFeed(l))
+                l.preSend = nil; l.preBusses = [:]
+                e.detach(m)
+                wireFader(l)
+                installMeterTap(l)
+            }
+        } else if let m = l.preSend {
+            let before = Self.pointKeys(graph.outputPoints(m, bus: 0))
+            if Self.pointKeys(prePoints(l, m, e: e)) != before {
+                graph.paused(if: sendRewirePause) { connectPreStage(l, m, e: e) }
+            }
+        }
+    }
+
+    /// Pegel je Send (Ziel des Mixers nach Fader und Panorama, bzw. der Pre-Fader-Stufe; nur Werte,
+    /// kein Umbau).
+    private func applySendLevels(_ l: Live) {
+        guard let id = liveID(l), let data = channel(id) else { return }
+        // Send-Stufen (v1.20.247): der Pegel liegt in der Stufe, der Eingang am Bus bleibt 1.
+        for (busID, st) in l.sendStages {
+            let r = automationRing(l.slot, lane: st.lane)
+            r.hand.store((data.sends.first { $0.bus == busID }?.level ?? 0).bitPattern, ordering: .relaxed)
+        }
+        for (busID, bus) in l.sendBusses where l.sendStages[busID] == nil {
+            guard let input = live[busID]?.busInput,
+                  let d = l.mixer.destination(forMixer: input, bus: bus) else { continue }
+            let level = data.sends.first { $0.bus == busID }?.level ?? 0
+            if d.volume != level { d.volume = level }
+        }
+        guard let p = l.preSend else { return }
+        for (busID, bus) in l.preBusses where l.sendStages[busID] == nil {
+            guard let input = live[busID]?.busInput,
+                  let d = p.destination(forMixer: input, bus: bus) else { continue }
+            let level = data.sends.first { $0.bus == busID }?.level ?? 0
+            if d.volume != level { d.volume = level }
+        }
+    }
+
+    /// Ein Bus hängt erst an der Summe, wenn ein angeschlossener Send ihn speist (Regel „Zweig
+    /// braucht Quelle“ bei laufender Engine, wie Aux).
+    private func busHasSource(_ l: Live) -> Bool {
+        guard l.busInput != nil, let id = liveID(l) else { return false }
+        return live.values.contains { $0.hooked && connectedBuses($0).contains(id) }
+    }
+
+    private func hookBusTargets(_ l: Live) {
+        for busID in connectedBuses(l) {
+            guard let b = live[busID], !b.hooked else { continue }
+            if let fault = hook(b) { connectFailed(b, fault) }
+        }
+    }
+
+    /// Sends eines Kanals an den Graph angleichen: Umbau nur, wenn sich die Ziele ändern (dann bei
+    /// angehaltenem Renderweg, falls ein Plug-in im Hilfsprozess rechnet), sonst nur Pegel.
+    /// Erst die Post-Ziele (gibt den Eingang am Bus frei, wenn ein Send auf Pre wechselt), dann die
+    /// Pre-Fader-Stufe.
+    private func syncSends(_ id: UUID) {
+        guard graph.faulted == nil, let l = live[id], l.hooked, let e = engineStorage else { return }
+        // Im Schlaf ist die Instrumentenkette vom Gain getrennt. Ein neuer Verteiler
+        // ohne Quelle kann in AVAudioEngine mit nur einem Zweig hängen bleiben:
+        // outputPoints wirft dann und der Bus lässt sich nicht mehr sicher ablösen.
+        if l.sleeping {
+            wake(id)
+            guard graph.faulted == nil, l.hooked else { return }
+        }
+        // Ein leerer Instrumentenkanal kann schon vor dem Start an der Summe
+        // hängen. Ohne Quelle behält AVAudioEngine den Verteiler beim Umstecken
+        // nicht zuverlässig. Erst hook mit dem Instrument baut alle Wege zusammen.
+        if l.instrument == nil, !l.frozen, l.dryDelay == nil, l.preSend == nil,
+           l.sendBusses.isEmpty, let data = channel(id), data.source.isInstrument,
+           data.out != nil || !data.sends.isEmpty {
+            graph.paused(if: sendRewirePause) {
+                removeMeterTap(l)
+                if graph.disconnectOutput(l.mixer) { l.hooked = false }
+            }
+            return
+        }
+        // Send-Stufen (v1.20.247): Ein-/Ausbau bei angehaltenem Renderweg, alte Knoten erst nach dem Umverdrahten lösen.
+        // Im Lauf baut `reconcileSendStages` nur ab, was keinen Send mehr hat; eine bloße Differenz (Send mit verwaister
+        // Kurve neu angelegt) hält den Renderweg dann nicht an (R23-04).
+        if let data = channel(id),
+           l.sendStages.keys.contains(where: { b in !data.sends.contains { $0.bus == b } }) || (!transportRunning && sendStagesDiffer(l, data)) {
+            let before = Set(l.sendStages.values.map { ObjectIdentifier($0.node) })
+            graph.paused(if: true) {
+                guard graph.faulted == nil else { return }       // gescheiterte Pause: Render evtl. noch aktiv (R24-03)
+                reconcileSendStages(l, data: data)
+                syncSendsWired(l, id: id, e: e)                    // endet mit `finishSendRewire`
+            }
+            let added = l.sendStages.values.map(\.node).filter { !before.contains(ObjectIdentifier($0)) }
+            if !added.isEmpty { adoptNewNodes(added) }
+            updateFaderDisplayTimer()
+            if faderDisplayTimer != nil { refreshFaderDisplays() }   // weggefallene Stufe: Anzeige sofort vom Handwert
+            onAutomationChange?()                            // Snapshot mit den Spuren der neuen Stufen
+            return
+        }
+        syncSendsWired(l, id: id, e: e)
+    }
+
+    private func syncSendsWired(_ l: Live, id: UUID, e: AVAudioEngine) {
+        // Send-Stufe, die die Seite wechselt (Pre ↔ Post): erst von der alten Quelle lösen — ihr Eingang hat genau eine
+        // Quelle (v1.20.247).
+        if let data = channel(id), !l.sendStages.isEmpty {
+            let sources: [(AVAudioNode?, Bool)] = [(l.mixer, false), (l.preSend, true)]
+            for case let (src?, pre) in sources {
+                let stale = Set(l.sendStages.compactMap { bus, st in
+                    data.sends.first { $0.bus == bus }?.pre == pre ? nil : ObjectIdentifier(st.node) })
+                let out = graph.outputPoints(src, bus: 0)
+                guard out.contains(where: { $0.node.map { stale.contains(ObjectIdentifier($0)) } ?? false }) else { continue }
+                let rest = out.filter { $0.node.map { !stale.contains(ObjectIdentifier($0)) } ?? false }
+                graph.paused(if: sendRewirePause) {
+                    if rest.isEmpty { _ = graph.disconnectOutput(src) }
+                    else if graph.connect(src, to: rest, format: mixFormat()) != nil { _ = graph.disconnectOutput(src) }
+                }
+            }
+        }
+        // Trockener Abgang (v1.20.238): Einsetzen/Entfernen baut den Fan-out selbst um.
+        let wantDry = wantsDryStage(id, e: e)
+        if wantDry != (l.dryDelay != nil) { setDryStage(l, id: id, wanted: wantDry, e: e) }
+        if let d = l.dryDelay {
+            let target = outputMixer(id, e)
+            (d.auAudioUnit as? BranchDelayUnit)?.delayFrames.store(outputDelay(id), ordering: .relaxed)
+            if !graph.outputPoints(d).contains(where: { $0.node === target }) {
+                graph.paused(if: sendRewirePause) {
+                    // Erst die Verteiler lösen. Der Wechsel des Hauptwegs auf einen
+                    // bereits per Send belegten Bus kann sonst dessen Verteiler zerstören.
+                    let pre = l.preSend
+                    if let pre, !graph.disconnectOutput(pre) { return }
+                    let post = !l.sendBusses.isEmpty
+                    if post, !graph.disconnectOutput(l.mixer) { return }
+                    guard graph.disconnectOutput(d) else { return }
+                    if post, let fault = graph.connect(l.mixer, to: [AVAudioConnectionPoint(node: d, bus: 0)], format: mixFormat()) {
+                        engineError = fault
+                        return
+                    }
+                    if let fault = graph.connect(d, to: [AVAudioConnectionPoint(node: target, bus: outputInputBus(target))], format: mixFormat()) {
+                        diagnostics.event("outputConnectFault", ["channel": channel(id)?.name ?? "?", "fault": fault])
+                        engineError = fault
+                    }
+                    if post { _ = graph.connect(l.mixer, to: outputPoints(l, e: e), format: mixFormat()) }
+                    if let pre { connectPreStage(l, pre, e: e) }
+                }
+            }
+        }
+        let before = Self.pointKeys(graph.outputPoints(l.mixer, bus: 0))
+        let points = outputPoints(l, e: e)
+        if before != Self.pointKeys(points) {
+            let fault = graph.paused(if: sendRewirePause) { graph.connect(l.mixer, to: points, format: mixFormat()) }
+            if let fault {
+                diagnostics.event("sendConnectFault", ["channel": channel(id)?.name ?? "?", "fault": fault])
+                l.sendBusses = [:]
+                _ = graph.connect(l.mixer, to: [points[0]], format: mixFormat())      // Summe bzw. trockene Stufe
+            }
+        }
+        syncPreStage(l, id: id)
+        finishSendRewire(l)
+        applySendLevels(l)
+        hookBusTargets(l)
+        // Routen sofort neu rechnen (R17-02): Send setzen und gleich Play spielt schon mit dem neuen Plan.
+        updateRouteLatencies()
+    }
+
+    /// Alle Sends auf den Bus `id` lösen (vor dem Ablösen des Busses): die Sender behalten ihre übrigen
+    /// Ziele (`AudioGraph.connect` trennt beim Verkleinern erst ganz und verbindet neu).
+    private func detachSends(to id: UUID, input: AVAudioMixerNode) {
+        for (sid, s) in live where s.sendBusses[id] != nil || s.preBusses[id] != nil {
+            guard graph.faulted == nil else { return }
+            let pause = sendRewirePause
+            let stage = s.sendStages[id]?.node
+            if s.sendBusses[id] != nil {
+                s.sendBusses[id] = nil
+                let rest = graph.outputPoints(s.mixer).filter { $0.node !== input && $0.node !== stage }
+                if rest.isEmpty {
+                    _ = graph.paused(if: pause) { graph.disconnectOutput(s.mixer) }; s.hooked = false
+                } else if let fault = graph.paused(if: pause, { graph.connect(s.mixer, to: rest, format: mixFormat()) }) {
+                    diagnostics.event("sendConnectFault", ["channel": channel(sid)?.name ?? "?", "fault": fault])
+                    // Kein Mehrfachanschluss darf auf den abzulösenden Summierer zeigen (R17-03).
+                    if graph.outputPoints(s.mixer).contains(where: { $0.node === input }) {
+                        _ = graph.paused(if: pause) { graph.disconnectOutput(s.mixer) }; s.hooked = false
+                    }
+                }
+            }
+            if s.preBusses[id] != nil, let p = s.preSend {
+                s.preBusses[id] = nil
+                let rest = graph.outputPoints(p).filter { $0.node !== input && $0.node !== stage }   // mindestens der Kanalmixer
+                if let fault = graph.paused(if: pause, { graph.connect(p, to: rest, format: mixFormat()) }) {
+                    diagnostics.event("sendConnectFault", ["channel": channel(sid)?.name ?? "?", "fault": fault])
+                    if graph.outputPoints(p).contains(where: { $0.node === input }) {
+                        _ = graph.paused(if: pause) { graph.disconnectOutput(p) }
+                    }
+                }
+            }
+            if let st = s.sendStages[id] {                   // Send-Stufe (v1.20.247) geht mit ihrem Bus
+                s.sendStages[id] = nil
+                s.retiringStages.append((id, st.node, st.lane))
+                _ = graph.paused(if: pause) { finishSendRewire(s) }   // nur, wenn keine Quelle mehr auf sie zeigt (R25-02)
+            }
+        }
+    }
+
+    private func syncAllSends() {
+        for c in channels where c.out != nil || !c.sends.isEmpty { syncSends(c.id) }
+    }
+
+    /// Main, unter Transportbesitz. Der Graph pausiert zum Umbau wie bei Sends.
+    func setChannelOutput(_ bus: UUID?, for id: UUID) {
+        guard !transportRunning, let c = channel(id), !c.source.isBus, c.out != bus,
+              bus.map({ channel($0)?.source.isBus == true }) ?? true else { return }
+        guard let l = live[id], l.hooked, let e = engineStorage else {
+            mutate(id) { $0.out = bus }     // hook verbindet mit der Quelle
+            return
+        }
+        graph.paused(if: sendRewirePause) {
+            guard graph.faulted == nil else { return }
+            mutate(id) { $0.out = bus }
+            guard l.hooked else { return }
+            let target = outputMixer(id, e)
+            let connected = graph.outputPoints((l.dryDelay as AVAudioNode?) ?? l.mixer).contains { $0.node === target }
+            if !connected || (bus != nil && l.dryDelay == nil) {
+                // Keine falsche Ausgangsanzeige und kein Undo für einen abgelehnten Anschluss.
+                mutate(id) { $0.out = c.out }
+            }
+        }
+    }
+
+    func restoreBus(_ bus: InstrumentChannelData, at index: Int) {
+        guard bus.source.isBus, channel(bus.id) == nil, canAddChannel, let slot = freeSlots.popLast() else { return }
+        channels.insert(bus, at: min(index, channels.count))
+        install(bus, slot: slot)
+        for (i, ref) in bus.effects.enumerated() { loadEffect(ref, into: bus.id, at: i) }
+        applyMixToAll()
+        onRoutingChange?(); onProjectChange?()
+        updateEngineRunning()
+    }
+
+    /// Bus-Kanäle in Mixer-Reihenfolge.
+    var busChannels: [InstrumentChannelData] { channels.filter { $0.source.isBus } }
+
+    /// Neuer Bus-Kanal am Ende des Mixers (v1.20.158).
+    @discardableResult
+    func addBusChannel(name: String, id: UUID? = nil) -> UUID? {
+        guard canAddChannel, id.map({ channel($0) == nil }) ?? true, let slot = freeSlots.popLast() else { return nil }
+        var data = InstrumentChannelData(name: name, source: .bus)
+        if let id { data.id = id }
+        channels.append(data)                 // vor dem Einbau: `rewire` liest die Kanaldaten
+        install(data, slot: slot)
+        diagnostics.event("busAdd", ["name": name])
+        onRoutingChange?(); onProjectChange?()
+        updateEngineRunning()
+        return data.id
+    }
+
+    /// Send `slot` eines Kanals auf `bus` (nil = Send entfernen). Ein Bus, der schon in einem anderen
+    /// Platz liegt, wechselt in diesen; ein neuer Send beginnt bei −6 dB.
+    func setSend(_ slot: Int, bus: UUID?, for id: UUID) {
+        guard (0..<Self.maxSendsPerChannel).contains(slot), let c = channel(id), !c.source.isBus else { return }
+        if let bus { guard bus != id, channel(bus)?.source.isBus == true else { return } }
+        // Der bisherige Send dieses Platzes fällt weg (entfernt oder umgehängt): seinen Durchgang vorher abschließen (R23-03).
+        if c.sends.indices.contains(slot), c.sends[slot].bus != bus,
+           bus.map({ b in !c.sends.indices.contains { $0 != slot && c.sends[$0].bus == b } }) ?? true {
+            onAutomationTargetsEnding?([(id, .send(bus: c.sends[slot].bus))], true, nil)
+        }
+        mutate(id) { d in
+            var sends = d.sends
+            guard let bus else { if sends.indices.contains(slot) { sends.remove(at: slot) }; d.sends = sends; return }
+            // Je Bus ein Send: liegt er schon in einem anderen Platz, bleibt alles, wie es ist.
+            guard !sends.indices.contains(where: { $0 != slot && sends[$0].bus == bus }) else { return }
+            if sends.indices.contains(slot) { sends[slot].bus = bus }
+            else { sends.append(ChannelSend(bus: bus, level: Self.defaultSendLevel)) }
+            d.sends = Array(sends.prefix(Self.maxSendsPerChannel))
+        }
+    }
+
+    /// Alle Sends eines Kanals auf einmal (v1.20.160, KI-Assistent): nur Busse, je Bus einer,
+    /// höchstens `maxSendsPerChannel`, Pegel begrenzt. Busse senden nicht.
+    func setSends(_ sends: [ChannelSend], for id: UUID) {
+        guard let c = channel(id), !c.source.isBus else { return }
+        var seen = Set<UUID>()
+        let valid = sends.filter { $0.bus != id && channel($0.bus)?.source.isBus == true && $0.level.isFinite && seen.insert($0.bus).inserted }
+            .prefix(Self.maxSendsPerChannel)
+            .map { ChannelSend(bus: $0.bus, level: max(0, min(Self.maxSendLevel, $0.level)), pre: $0.pre) }
+        let gone = c.sends.map(\.bus).filter { b in !valid.contains { $0.bus == b } }
+        if !gone.isEmpty { onAutomationTargetsEnding?(gone.map { (id, .send(bus: $0)) }, true, nil) }
+        mutate(id) { $0.sends = Array(valid) }
+    }
+
+    /// Send `slot` vor (true) oder nach dem Fader (v1.20.159, wie Logic „Pre Fader“/„Post Fader“).
+    func setSendPre(_ slot: Int, _ pre: Bool, for id: UUID) {
+        mutate(id) { d in
+            guard d.sends.indices.contains(slot) else { return }
+            d.sends[slot].pre = pre
+        }
+    }
+
+    /// Pegel des Sends auf `bus` (Regler, R23-03): an den Bus gebunden, nicht an den Platz — rückt nach dem Entfernen
+    /// eines Sends ein anderer nach, trifft eine späte Ausgabe der Geste ihn nicht. Ohne diesen Send: nichts.
+    func setSendLevel(bus: UUID, _ level: Float, for id: UUID) {
+        guard let slot = channel(id)?.sends.firstIndex(where: { $0.bus == bus }) else { return }
+        setSendLevel(slot, level, for: id)
+    }
+
+    func setSendLevel(_ slot: Int, _ level: Float, for id: UUID) {
+        guard level.isFinite else { return }
+        // Automation (v1.20.247): während des Arrangements nimmt die Engine den Zug als Übersteuerung bzw. Aufnahme.
+        if let sends = channel(id)?.sends, sends.indices.contains(slot), case let bus = sends[slot].bus,
+           faderInterceptor?(id, .send(bus: bus), max(0, min(Self.maxSendLevel, level))) == true { return }
+        mutate(id) { d in
+            guard d.sends.indices.contains(slot) else { return }
+            d.sends[slot].level = max(0, min(Self.maxSendLevel, level))
+        }
     }
 
     private func stageRateOf(_ l: Live) -> Double? { l.instrument != nil ? stageRate(l) : nil }
@@ -2391,6 +4237,15 @@ final class InstrumentRack: ObservableObject {
 
     /// Abtastrate des Ausgabegeräts (nil, solange keines bekannt ist).
     var outputSampleRate: Double? { graph.displaySampleRate }
+
+    /// Rate, die der Ausgang haben wird (Import vor dem ersten Kanal, Zeitachse Z1a, Codex 109-7): legt die Engine bei
+    /// Bedarf an, ohne sie zu starten — dieselbe Engine, an die der gleich angelegte Kanal kommt.
+    /// Immer frisch aus dem Ausgang, nie aus der zwischengespeicherten Anzeige (Codex 111-4): die neue Quelle liest
+    /// ihre Rate beim Einbau ebenso frisch.
+    func preparedOutputSampleRate() -> Double? {
+        _ = graph.engine()
+        return graph.mixFormat?.sampleRate
+    }
 
     /// Tatsächliche Rate des Instruments (Anzeige, Tests).
     func instrumentRenderRate(_ id: UUID) -> Double? { live[id]?.instrument?.outputFormat(forBus: 0).sampleRate }
@@ -2443,7 +4298,9 @@ final class InstrumentRack: ObservableObject {
 
     private func updateEngineRunning() {
         guard engineStorage != nil else { return }
-        let needed = live.values.contains { $0.instrument != nil || $0.source != nil }
+        if metronomeWanted, metronomeNode == nil, !isRecoveringPlugins { installMetronome() }
+        else if !metronomeWanted, metronomeNode != nil { removeMetronome() }
+        let needed = metronomeWanted || live.values.contains { $0.instrument != nil || $0.source != nil || $0.linearNode != nil }
         if needed, !graph.isRunning, !isRecoveringPlugins {
             graph.installMasterTap()
             graph.start()
@@ -2467,10 +4324,14 @@ final class InstrumentRack: ObservableObject {
     // ist, und IMMER entfernt, bevor ein Knoten neu verbunden oder abgehängt wird —
     // AVFAudio wirft sonst nicht abfangbare Ausnahmen.
 
+    /// Nur am angeschlossenen Mixer (v1.20.162, Format siehe `hook`); `hook` setzt sie beim Anschluss.
     private func installMeterTap(_ l: Live) {
-        guard !l.tapInstalled, mixFormat() != nil else { return }
+        guard !l.tapInstalled, l.hooked, mixFormat() != nil else { return }
         let meter = l.meter
-        l.mixer.installTap(onBus: 0, bufferSize: 1024, format: nil) { buffer, _ in meter.feed(buffer) }
+        l.mixer.installTap(onBus: 0, bufferSize: 1024, format: nil) { buffer, time in
+            meter.bounce.feed(buffer, time)
+            meter.feed(buffer)
+        }
         l.tapInstalled = true
     }
 
@@ -2554,37 +4415,128 @@ final class InstrumentRack: ObservableObject {
         return data.id
     }
 
-    /// Entnimmt einen Audio-Loop-Kanal samt Material (Undo von „Audio-Loop-Spur hinzufügen",
-    /// Codex M3). Rückgabe für `putAudioLoopChannel`.
-    func takeAudioLoopChannel(_ id: UUID) -> (data: InstrumentChannelData, index: Int, storage: AudioLoopStorage?)? {
-        guard let idx = channels.firstIndex(where: { $0.id == id }), channels[idx].audioLoop != nil
-        else { return nil }
-        let taken = (data: channels[idx], index: idx, storage: loops.assets[id])
-        removeChannel(id)
+    func restoreInstrument(_ data: InstrumentChannelData, at index: Int) {
+        guard data.source.isInstrument, channel(data.id) == nil, canAddChannel,
+              let slot = freeSlots.popLast() else { return }
+        channels.insert(data, at: min(index, channels.count))
+        install(data, slot: slot, holdHook: true)
+        if data.out != nil || !data.sends.isEmpty { syncSends(data.id) }
+        applyMixToAll()
+        if let ref = data.instrument { loadInstrument(ref, into: data.id) }
+        for (i, ref) in data.effects.enumerated() { loadEffect(ref, into: data.id, at: i) }
+        onRoutingChange?(); onProjectChange?()
+        updateEngineRunning()
+    }
+
+    struct TakenLoop {
+        let data: InstrumentChannelData
+        let index: Int
+        let storage: AudioLoopStorage?
+        let unrestored: AudioLoopFile?
+        let pass: (available: Bool, pass: UInt32)
+    }
+
+    func takeAudioLoopChannel(_ id: UUID) -> TakenLoop? {
+        guard let idx = channels.firstIndex(where: { $0.id == id }), channels[idx].audioLoop != nil,
+              let core = loops.core(for: id), core.isQuiescent, loops.settleTake(id) else { return nil }
+        captureStates()
+        let taken = TakenLoop(data: channels[idx], index: idx, storage: loops.assets[id],
+                              unrestored: loops.assets.unrestored[id], pass: core.passUndoState)
+        removeChannel(id, preserveTrackOutputs: true)
         return taken
     }
 
-    /// Setzt einen entnommenen Audio-Loop-Kanal mit derselben Identität und demselben
-    /// Material wieder ein (Redo).
-    func putAudioLoopChannel(_ data: InstrumentChannelData, index: Int, storage: AudioLoopStorage?) {
+    func putAudioLoopChannel(_ taken: TakenLoop) {
+        let data = taken.data
         guard channel(data.id) == nil, canAddChannel, let slot = freeSlots.popLast() else { return }
+        channels.insert(data, at: min(taken.index, channels.count))
         install(data, slot: slot)
-        channels.insert(data, at: min(index, channels.count))
-        loops.put(storage, for: data.id)
+        if data.out != nil || !data.sends.isEmpty { syncSends(data.id) }
+        loops.put(taken.storage, for: data.id)
+        if let file = taken.unrestored { loops.assets.retainUnrestored(file) }
+        loops.core(for: data.id)?.restorePassUndo(taken.pass)
+        for (i, ref) in data.effects.enumerated() { loadEffect(ref, into: data.id, at: i) }
         updateEngineRunning()
         onRoutingChange?(); onProjectChange?()
     }
 
-    /// Verbindet Gain → (Gate nach dem Fader) → Kanal-Mixer.
+    // MARK: - Lineare Audiokanäle (v1.20.175)
+
+    /// Legt einen linearen Audiokanal an (Quelle: Regionen auf dem Zeitstrahl).
+    @discardableResult
+    func addLinearChannel(name: String) -> UUID? {
+        guard canAddChannel, let slot = freeSlots.popLast() else { return nil }
+        // Eigene Farbe je Spur (15.12.2026): die nächste der Palette nach den vorhandenen Audiospuren.
+        var settings = LinearAudioSettings()
+        settings.colorIndex = (channels.filter { $0.audioLinear != nil }.count + 4) % VintageTheme.trackColors.count
+        let data = InstrumentChannelData(name: name, source: .audioLinear(settings))
+        install(data, slot: slot)
+        channels.append(data)
+        updateEngineRunning()
+        onRoutingChange?(); onProjectChange?()
+        return data.id
+    }
+
+    /// Entnimmt einen linearen Audiokanal (Undo des Anlegens, Entfernen mit Undo). Die Dateien bleiben.
+    func takeLinearChannel(_ id: UUID) -> (data: InstrumentChannelData, index: Int)? {
+        guard let idx = channels.firstIndex(where: { $0.id == id }), channels[idx].audioLinear != nil else { return nil }
+        captureStates()
+        let taken = (data: channels[idx], index: idx)
+        removeChannel(id)
+        return taken
+    }
+
+    /// Setzt einen entnommenen linearen Kanal mit derselben Identität wieder ein.
+    func putLinearChannel(_ data: InstrumentChannelData, index: Int) {
+        guard channel(data.id) == nil, canAddChannel, let slot = freeSlots.popLast() else { return }
+        install(data, slot: slot)
+        channels.insert(data, at: min(index, channels.count))
+        for (i, ref) in data.effects.enumerated() { loadEffect(ref, into: data.id, at: i) }
+        if data.out != nil || !data.sends.isEmpty { syncSends(data.id) }
+        updateEngineRunning()
+        onRoutingChange?(); onProjectChange?()
+    }
+
+    /// Einstellungen (Regionen) eines linearen Kanals setzen (Main). Undo trägt der Aufrufer.
+    func setLinearSettings(_ settings: LinearAudioSettings, for id: UUID) {
+        var new = settings; new.clamp()
+        mutate(id) { $0.audioLinear = new }
+    }
+
+    /// Verbindet Gain → (Pre-Fader-Stufe → Pre-Sends) → (Automationsstufe = Fader) → (Gate nach dem Fader) → Kanal-Mixer.
+    /// Erst die Zuleitung, dann der Ausgang der Stufe: der Zweig hat beim Anhängen schon eine Quelle.
+    ///
+    /// Gate nach dem Fader (v1.20.323, Codex R74-07): hinter der Automationsstufe, die dann den Fader trägt
+    /// (`wantsAutoStage`); der Mixer danach regelt nur Stumm/Solo. Bis die Stufe eingebaut ist (im Lauf zurückgestellt,
+    /// R18-05), sitzt das Gate wie bis v1.20.322 vor dem Pre-Abgriff.
     private func wireFader(_ l: Live) {
         guard let e = engineStorage else { return }
         let format = mixFormat()
-        if let gp = l.gatePost {
+        // Automationsstufe (v1.20.240) vor dem Mixer, hinter dem Pre-Abgriff: Pre-Sends folgen ihr nicht.
+        let faderIn: AVAudioNode = l.autoStage ?? l.mixer
+        let target: AVAudioNode = l.preSend ?? faderIn
+        if let gp = l.gatePost, l.autoStage == nil {
             e.connect(l.gain, to: gp, format: format)
-            e.connect(gp, to: l.mixer, format: format)
+            e.connect(gp, to: target, format: format)
         } else {
-            e.connect(l.gain, to: l.mixer, format: format)
+            e.connect(l.gain, to: target, format: format)
         }
+        if let a = l.autoStage {
+            if let gp = l.gatePost {
+                e.connect(a, to: gp, format: format)
+                e.connect(gp, to: l.mixer, format: format)
+            } else {
+                e.connect(a, to: l.mixer, format: format)
+            }
+        }
+        if let p = l.preSend { connectPreStage(l, p, e: e) }
+    }
+
+    /// Knoten, dessen Ausgang in Pre-Abgriff bzw. Fader führt: das Gate nach dem Fader nur, solange es (ohne Stufe)
+    /// davor sitzt.
+    private func faderFeed(_ l: Live) -> AVAudioNode {
+        if let gp = l.gatePost, l.autoStage == nil { return gp }
+        return l.gain
     }
 
     /// Quelle des Kanals: rendert Mithören und Loop des Kerns dieses Slots.
@@ -2633,15 +4585,148 @@ final class InstrumentRack: ObservableObject {
         rewire(l)
     }
 
+    // MARK: - Metronom (v1.20.333)
+
+    /// Klick-Erzeuger (Metronom und Einzähler); lebt so lange wie das Rack.
+    let metronome = MetronomeCore()
+    private var metronomeNode: AVAudioSourceNode?
+    /// Metronom oder Einzähler eingeschaltet (Main): die Engine läuft dann auch ohne Kanäle, die Klickquelle hängt
+    /// an der Summe. Aus: Quelle ab, Engine nur noch nach Bedarf der Kanäle.
+    var metronomeWanted = false {
+        didSet {
+            guard metronomeWanted != oldValue, graph.faulted == nil else { return }
+            if metronomeWanted, engineStorage == nil { _ = engine() }
+            updateEngineRunning()
+        }
+    }
+
+    /// Klickquelle im Format des Ausgangs an den Main-Mixer (neu bei Formatwechsel).
+    private func installMetronome() {
+        guard let e = engine() else { return }
+        removeMetronome()
+        let format = mixFormat() ?? AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)!
+        let sr = format.sampleRate
+        // Der Knoten hält Klick und Takt selbst (Codex R75-02): scheitert ein Anhalten, kann der Graph das Rack
+        // überleben. Gehalten über `keep` (Fang ohne Zugriff im Render), freigegeben mit dem Block.
+        let core = Unmanaged.passRetained(metronome)
+        let sync = Unmanaged.passRetained(hostSync)
+        let keep = RenderRetain { core.release(); sync.release() }
+        let tpfNominal = Self.hostTicksPerSecond / sr
+        let clock = DeviceClockBox()
+        clock.publish()
+        let node = AVAudioSourceNode(format: format) { [keep] _, timestamp, frameCount, abl -> OSStatus in
+            _ = keep
+            let list = UnsafeMutableAudioBufferListPointer(abl)
+            guard list.count > 0, let lp = list[0].mData?.assumingMemoryBound(to: Float.self) else { return noErr }
+            let rp = list.count > 1 ? (list[1].mData?.assumingMemoryBound(to: Float.self) ?? lp) : lp
+            let n = Int(frameCount)
+            lp.update(repeating: 0, count: n)
+            if rp != lp { rp.update(repeating: 0, count: n) }
+            let ts = timestamp.pointee
+            clock.acquire()
+            var host: UInt64 = 0, tpf = tpfNominal
+            if ts.mFlags.contains(.hostTimeValid) {
+                let sm = clock.clock.smooth(sampleTime: ts.mSampleTime, sampleValid: ts.mFlags.contains(.sampleTimeValid),
+                                            host: ts.mHostTime, frames: n, nominal: tpfNominal,
+                                            ticksPerSecond: Self.hostTicksPerSecond)
+                host = sm.host
+                let rate = sm.ticksPerFrame / tpfNominal
+                if rate > 0.98 && rate < 1.02 { tpf = sm.ticksPerFrame }
+            } else {
+                clock.clock.reset()
+            }
+            sync._withUnsafeGuaranteedRef { hs in
+                core._withUnsafeGuaranteedRef { $0.render(host: host, frames: n, tpf: tpf, sampleRate: sr, hostSync: hs,
+                                                           l: lp, r: rp) }
+            }
+            return noErr
+        }
+        // Über die abgesicherten Graph-Wege, bei laufender Engine mit angehaltenem Renderweg (Codex R75-01).
+        graph.paused(if: graph.isRunning) {
+            guard graph.attach(node) else { return }
+            if let fault = graph.connect(node, to: e.mainMixerNode, format: format) {
+                diagnostics.event("metronomeConnectFault", ["fault": fault])
+                graph.detach(node)
+                return
+            }
+            metronomeNode = node
+        }
+    }
+
+    private func removeMetronome() {
+        guard let n = metronomeNode else { return }
+        metronomeNode = nil
+        guard engineStorage != nil else { return }
+        graph.paused(if: graph.isRunning) {
+            guard graph.disconnectOutput(n) else { return }
+            graph.detach(n)
+        }
+    }
+
+    /// Quelle einer linearen Audiospur (v1.20.175): rendert die vorgeladenen Pakete an der Lage im Stück.
+    private func installLinearSource(_ l: Live) {
+        guard let e = engine() else { return }
+        if let old = l.linearNode { e.detach(old) }
+        let format = mixFormat() ?? AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)!
+        let sr = format.sampleRate
+        let src = Unmanaged.passUnretained(linear.source(slot: l.slot, rate: sr))   // lebt so lange wie der Controller
+        let tpfNominal = Self.hostTicksPerSecond / sr
+        let clock = DeviceClockBox()
+        clock.publish()
+        let node = AVAudioSourceNode(format: format) { _, timestamp, frameCount, abl -> OSStatus in
+            let list = UnsafeMutableAudioBufferListPointer(abl)
+            guard list.count > 0, let lp = list[0].mData?.assumingMemoryBound(to: Float.self) else { return noErr }
+            let rp = list.count > 1 ? (list[1].mData?.assumingMemoryBound(to: Float.self) ?? lp) : lp
+            let n = Int(frameCount)
+            lp.update(repeating: 0, count: n)
+            if rp != lp { rp.update(repeating: 0, count: n) }
+            guard src._withUnsafeGuaranteedRef({ $0.deviceEnabled.load(ordering: .relaxed) }) else { return noErr }
+            let ts = timestamp.pointee
+            clock.acquire()
+            var host: UInt64 = 0, tpf = tpfNominal, jump = false
+            if ts.mFlags.contains(.hostTimeValid) {
+                let sm = clock.clock.smooth(sampleTime: ts.mSampleTime, sampleValid: ts.mFlags.contains(.sampleTimeValid),
+                                            host: ts.mHostTime, frames: n, nominal: tpfNominal,
+                                            ticksPerSecond: Self.hostTicksPerSecond)
+                host = sm.host
+                jump = sm.discontinuity                    // Lücke im Gerätezähler: neu ansetzen (R9b-09)
+                let rate = sm.ticksPerFrame / tpfNominal
+                if rate > 0.98 && rate < 1.02 { tpf = sm.ticksPerFrame }
+            } else {
+                clock.clock.reset()
+            }
+            src._withUnsafeGuaranteedRef { $0.render(host: host, frames: n, tpf: tpf, discontinuity: jump, l: lp, r: rp) }
+            return noErr
+        }
+        e.attach(node)
+        l.linearNode = node
+        rewire(l)
+    }
+
     /// Einstellungen eines Audio-Loop-Kanals ändern (Länge nur, solange der Loop leer ist).
     func setAudioLoopSettings(_ s: AudioLoopSettings, for id: UUID) {
         guard let old = channel(id)?.audioLoop, old != s else { return }
         var new = s; new.clamp()
-        if new.bars != old.bars, loopCore(for: id)?.hasMaterial == true { new.bars = old.bars }
+        if let core = loopCore(for: id), core.hasMaterial || !core.isQuiescent {
+            new.bars = old.bars; new.meter = old.meter; new.clamp()
+        }
         mutate(id) { $0.audioLoop = new }
         loops.configure(id, new)
         loops.updateInputNeeded()
         loops.kickDisplays()
+    }
+
+    /// Kanal, der gerade eingebaut wird: seine Automationsstufe folgt den Daten des Einbaus, nicht `channels`.
+    private var installingChannel: UUID?
+
+    /// Gate der linearen Spur vor bzw. nach dem Fader (v1.20.321; am Eingang sitzt es in der Aufnahmeseite). Wie beim
+    /// Loop-Kanal; Latenzen neu nur, wenn ein Gate ein- oder ausgebaut wurde.
+    private func configureLinearGate(_ l: Live, id: UUID, _ g: GateSettings, syncStage: Bool = true) {
+        let before = (l.gatePre != nil, l.gatePost != nil)
+        setGate(.preFader, g, in: l)
+        setGate(.postFader, g, in: l)
+        if syncStage, !transportRunning { syncAutoStage(l, id: id) }   // Stufe für das Gate nach dem Fader (R74-07)
+        if before != (l.gatePre != nil, l.gatePost != nil) { updateRouteLatencies() }
     }
 
     /// Setzt das Gate an einem Ort (Pre/Post) ein, stellt es ein oder nimmt es heraus.
@@ -2665,6 +4750,7 @@ final class InstrumentRack: ObservableObject {
         } else {
             removeMeterTap(l)
             e.disconnectNodeOutput(l.gain)
+            if let a = l.autoStage { e.disconnectNodeOutput(a) }
             l.gatePost = unit
             wireFader(l)
             installMeterTap(l)
@@ -2682,6 +4768,7 @@ final class InstrumentRack: ObservableObject {
         } else if position == .postFader, let unit = l.gatePost {
             removeMeterTap(l)
             e.disconnectNodeOutput(l.gain)
+            if let a = l.autoStage { e.disconnectNodeOutput(a) }
             e.disconnectNodeOutput(unit)
             l.gatePost = nil
             e.detach(unit)
@@ -2693,23 +4780,39 @@ final class InstrumentRack: ObservableObject {
     // Aufnahme, Material, Transport, Latenzmessung, Speichern: `AudioLoopController`.
 
     /// Scharfschalten (true) oder Aufnahme beenden (false).
-    func setLoopRecording(_ on: Bool, for id: UUID, bpm: Double, quartersPerBar: Double = 4) {
-        loops.setRecording(on, for: id, bpm: bpm, quartersPerBar: quartersPerBar)
+    func setLoopRecording(_ on: Bool, for id: UUID, bpm: Double, quartersPerBar: Double = 4, pedalUnit: Int = 0) {
+        loops.setRecording(on, for: id, bpm: bpm, quartersPerBar: quartersPerBar, pedalUnit: pedalUnit)
     }
     /// Undo/Redo des letzten Durchlaufs (Rückgabe für den versionsgebundenen Dokument-Undo).
     @discardableResult
     func undoLoop(_ id: UUID) -> (old: AudioLoopStorage, new: AudioLoopStorage)? { loops.undo(id) }
     /// Löscht das Material (nur im Ruhezustand). Rückgabe: der gelöste Speicher (für Undo).
     @discardableResult
-    func clearLoop(_ id: UUID) -> AudioLoopStorage? { loops.clear(id) }
+    func clearLoop(_ id: UUID) -> AudioLoopStorage? {
+        let old = loops.clear(id)
+        if old != nil { dropSpontaneousMeter(id) }
+        return old
+    }
+
+    /// Leere Spur: eine aus einer spontanen Aufnahme übernommene Länge fällt weg (sonst sperrt sie die freie Aufnahme und
+    /// gilt beim nächsten Tritt als Vorgabe); eine im Menü gewählte Vorgabe bleibt (v1.20.479).
+    private func dropSpontaneousMeter(_ id: UUID) {
+        guard var s = channel(id)?.audioLoop, let m = s.meter, m.preset != true else { return }
+        s.meter = nil; s.clamp()
+        mutate(id) { $0.audioLoop = s }
+        loops.configure(id, s)
+        loops.kickDisplays()
+    }
     /// Versionsgebundener Tausch des Materials (Dokument-Undo, Codex M2).
     @discardableResult
     func exchangeLoop(_ id: UUID, expected: AudioLoopStorage?, with new: AudioLoopStorage?,
                       keepUndo: Bool) -> Bool {
         guard loops.exchange(id, expected: expected, with: new, keepUndo: keepUndo) else { return false }
+        if new == nil { dropSpontaneousMeter(id) }
         // Geladene Datei (v1.20.33) bringt ihre eigene Taktzahl mit: Einstellung folgt dem Material.
-        if let st = new, var s = channel(id)?.audioLoop, s.bars != st.bars {
-            s.bars = st.bars; s.clamp()
+        if let st = new, var s = channel(id)?.audioLoop,
+           case let m = st.meter.map({ var m = $0; m.preset = s.meter?.preset; return m }), s.bars != st.bars || s.meter != m {
+            s.meter = m; s.bars = st.bars; s.clamp()
             mutate(id) { $0.audioLoop = s }
             loops.configure(id, s)
             loops.kickDisplays()
@@ -2725,9 +4828,23 @@ final class InstrumentRack: ObservableObject {
         hostSync.stop(at: host, session: session)   // Songende hat der Tick schon gesetzt (A17-01)
         loops.transportStopped(at: host)
         transportRunning = false
+        // Automation (v1.20.240): Stufen kehren zum Handwert zurück, übrige Stützpunkte verfallen.
+        // Automation (R18-01): Rückgabe an der Stoppkante dieser Sitzung; spätere Sitzungen bleiben gültig.
+        for l in live.values {
+          for (_, k) in stagedLanes(l) {
+            let r = automationRing(l.slot, lane: k)
+            let a = r.advanceHost.load(ordering: .relaxed)
+            r.releaseSession.store(session ?? r.lastSession.load(ordering: .relaxed), ordering: .relaxed)
+            r.releaseAt.store(max(1, host > a ? host - a : 1), ordering: .releasing)
+          }
+        }
+        updateFaderDisplayTimer()
+        // Im Lauf zurückgestellte Ein-/Ausbauten der Stufe.
+        for (id, l) in live where (l.autoStage != nil) != (channel(id).map(wantsAutoStage) ?? false) { syncAutoStage(l, id: id) }
+        for (id, l) in live where channel(id).map({ sendStagesDiffer(l, $0) }) == true { syncSends(id) }
         updateRouteLatencies()      // ausstehende Zweigpläne, sofern der Transport schon ruht
     }
-    func transportStarted() { transportRunning = true; loops.transportStarted() }
+    func transportStarted() { transportRunning = true; loops.transportStarted(); updateFaderDisplayTimer() }
 
     static var probeTimeout: TimeInterval { AudioLoopController.probeTimeout }
     func measureLoopLatency(_ id: UUID) { loops.measureLatency(id) }
@@ -2740,7 +4857,6 @@ final class InstrumentRack: ObservableObject {
     }
     @discardableResult
     func restoreLoops(_ files: [AudioLoopFile]) -> Int { loops.restore(files) }
-    func loopWaveform(_ id: UUID, buckets: Int) -> [AudioLoopDisplay.WaveBucket] { loops.waveform(id, buckets: buckets) }
     func loopFrames(_ id: UUID) -> Int { loops.frames(id) }
 
     // MARK: - Test-Zugang
@@ -2751,12 +4867,56 @@ final class InstrumentRack: ObservableObject {
     func _liveInstrument(_ id: UUID) -> AVAudioUnit? { live[id]?.instrument }
     /// Gain-Stufe des Kanals (Tap vor Stumm/Panorama, Messungen).
     func _liveGain(_ id: UUID) -> AVAudioNode? { live[id]?.gain }
+    func _isHooked(_ id: UUID) -> Bool { live[id]?.hooked ?? false }
     func _liveMixer(_ id: UUID) -> AVAudioNode? { live[id]?.mixer }
+    func _liveGatePost(_ id: UUID) -> AVAudioNode? { live[id]?.gatePost }
+    func _liveAutoStageNode(_ id: UUID) -> AVAudioNode? { live[id]?.autoStage }
+    /// Summierer eines Bus-Kanals (v1.20.158).
+    func _busInput(_ id: UUID) -> AVAudioMixerNode? { live[id]?.busInput }
+    /// Sendziele des Kanalmixers im Graph: Summierer der Busse mit Pegel.
+    /// Tests (R24-02): Anschlussfehler am Graphen einspeisen.
+    var _connectFault: ((AVAudioNode) -> String?)? {
+        get { graph._connectFault } set { graph._connectFault = newValue }
+    }
+    /// Tests: Zahl der Stufen, die auf ihr Ablösen warten (R24-02).
+    func _retiringStages(_ id: UUID) -> Int { live[id]?.retiringStages.count ?? 0 }
+    func _sendTargets(_ id: UUID) -> [(bus: UUID, volume: Float, pre: Bool)] {
+        guard let l = live[id] else { return [] }
+        func targets(_ from: AVAudioMixerNode?, _ map: [UUID: AVAudioNodeBus], pre: Bool) -> [(bus: UUID, volume: Float, pre: Bool)] {
+            guard let from else { return [] }
+            return map.compactMap { busID, bus in
+                guard let input = live[busID]?.busInput, let e = engineStorage,
+                      graph.outputPoints(from, bus: 0).contains(where: { $0.node === input && $0.bus == bus })
+                else { return nil }
+                return (busID, from.destination(forMixer: input, bus: bus)?.volume ?? -1, pre)
+            }
+        }
+        return targets(l.mixer, l.sendBusses, pre: false) + targets(l.preSend, l.preBusses, pre: true)
+    }
+    /// Abfragen der Verbindungen, die warfen (v1.20.159; muss 0 bleiben).
+    var _outputQueryFaults: Int { graph.outputQueryFaults }
+    /// Pre-Fader-Stufe vorhanden und zwischen Gain und Kanalmixer (v1.20.159).
+    func _preStage(_ id: UUID) -> (present: Bool, feedsMixer: Bool, volume: Float) {
+        guard let l = live[id], let p = l.preSend, let e = engineStorage else { return (false, false, 0) }
+        let feeds = graph.outputPoints(p, bus: 0).contains { $0.node === l.mixer && $0.bus == 0 }
+        return (true, feeds, p.outputVolume)
+    }
+    func _channelAudible(_ id: UUID) -> Bool { (live[id]?.mixer.outputVolume ?? 0) > 0 }
+    /// Neuaufbau wie nach einem Gerätewechsel (Tests).
+    func _rebuildGraph() { rebuildGraph() }
     func _liveMainLink(_ id: UUID) -> AVAudioNode? { live[id]?.mainLink }
     /// Erster Knoten des Aux-Zweigs (Ratenstufe, sonst erster Effekt, sonst Gain).
     func _liveAuxTarget(_ id: UUID) -> AVAudioNode? { live[id].map { auxHead($0) } }
     func _liveBranchDelay(_ id: UUID) -> BranchDelayUnit? { live[id]?.branchDelay?.auAudioUnit as? BranchDelayUnit }
     func _appliedBranchPlan(_ id: UUID) -> BranchPlan? { appliedBranchPlans[id] }
+    /// Busausgleich (v1.20.238): trockene Stufe eines Kanals, Ziele seines Mixers.
+    func _liveDryDelay(_ id: UUID) -> BranchDelayUnit? { live[id]?.dryDelay?.auAudioUnit as? BranchDelayUnit }
+    func _mixerTargets(_ id: UUID) -> [AVAudioNode] { live[id].map { graph.outputPoints($0.mixer).compactMap(\.node) } ?? [] }
+    func _dryNode(_ id: UUID) -> AVAudioNode? { live[id]?.dryDelay }
+    func _dryFeedsSum(_ id: UUID) -> Bool {
+        guard let d = live[id]?.dryDelay, let e = engineStorage else { return false }
+        return graph.outputPoints(d).contains { $0.node === e.mainMixerNode }
+    }
     var _engineRunning: Bool { engineStorage?.isRunning ?? false }
     /// Neu gesetzte Host-Blöcke des Instruments seit dem Laden (Diagnose).
     func _instrumentHostReinstalls(_ id: UUID) -> Int? {
@@ -2769,11 +4929,19 @@ final class InstrumentRack: ObservableObject {
     /// Starts der Engine seit Anlegen und ihr echter Laufzustand (Tests, v1.18.38).
     var _graphStarts: Int { graph.starts }
     var _graphIsRunning: Bool { graph.isRunning }
+    var _pausedRebuilds: Int { graph.pausedRebuilds }
     func _liveEffect(_ id: UUID, at i: Int) -> AVAudioUnit? {
         guard let l = live[id], l.effects.indices.contains(i) else { return nil }
         return l.effects[i]
     }
     var _engineIsRunning: Bool { engineStorage?.isRunning ?? false }
+    /// Knoten hinter der Freeze-Quelle (nil = keiner).
+    func _nodeAfterFreeze(_ id: UUID) -> AVAudioNode? {
+        guard let n = live[id]?.freezeNode, let e = engineStorage else { return nil }
+        return graph.outputPoints(n, bus: 0).first?.node
+    }
+    func _gain(_ id: UUID) -> AVAudioNode? { live[id]?.gain }
+    func _freezeAdvance(_ id: UUID) -> UInt64 { live[id].map { freezeCore($0.slot).queue.latencyAdvance } ?? 0 }
     var _engineStarts: Int { graph.starts }
     /// Renderressourcen der Kanalknoten (Diagnose): Instrument, Gain, Mixer.
     func _allocation(_ id: UUID) -> String {
@@ -2860,11 +5028,23 @@ extension InstrumentRack: AudioLoopHost {
         guard let l = live[id] else { return }
         setGate(.preFader, settings.gate, in: l)
         setGate(.postFader, settings.gate, in: l)
+        // Stufe für das Gate nach dem Fader (R74-07) — nur mit dem Stand im Modell (beim Einbau baut `install` sie nach
+        // seinen Daten, dort kann `channels` noch den alten Stand tragen, R19-06).
+        if !transportRunning, installingChannel != id { syncAutoStage(l, id: id) }
         updateRouteLatencies()
     }
     func loopSettingsMeasured(_ settings: AudioLoopSettings, for id: UUID) { setAudioLoopSettings(settings, for: id) }
     func loopProjectChanged() { onProjectChange?() }
-    func loopTakeFinished(_ id: UUID, before: AudioLoopStorage?, after: AudioLoopStorage) { onLoopTake?(id, before, after) }
+    func loopTakeFinished(_ id: UUID, before: AudioLoopStorage?, after: AudioLoopStorage) {
+        if var m = after.meter, var s = channel(id)?.audioLoop {
+            m.preset = s.meter?.preset                     // Vorgabe bleibt Vorgabe (v1.20.479)
+            guard s.meter != m else { onLoopTake?(id, before, after); return }
+            s.meter = m; s.clamp()
+            mutate(id) { $0.audioLoop = s }
+            loops.configure(id, s)
+        }
+        onLoopTake?(id, before, after)
+    }
 }
 
 // MARK: - Aux-Kanäle (v1.19.0, Multi-Out wie in Logic)
@@ -2936,11 +5116,11 @@ extension InstrumentRack {
             guard graph.faulted == nil else { auxParentsToRepair.removeAll(); return }
             guard let p = live[parent], let unit = p.instrument, let e = unit.engine else { continue }
             let mainLost = p.mainLink.map { m in
-                !e.outputConnectionPoints(for: unit, outputBus: 0).contains { $0.node === m }
+                !graph.outputPoints(unit, bus: 0).contains { $0.node === m }
             } ?? false
             let lostAux = auxRouting.links.filter { _, link in
                 link.parent == parent && !(link.target.map { t in
-                    e.outputConnectionPoints(for: unit, outputBus: AVAudioNodeBus(link.bus)).contains { $0.node === t }
+                    graph.outputPoints(unit, bus: AVAudioNodeBus(link.bus)).contains { $0.node === t }
                 } ?? false)
             }.map(\.key)
             guard mainLost || !lostAux.isEmpty else { continue }
@@ -3037,7 +5217,24 @@ extension InstrumentRack {
     /// Legt einen Aux für den nächsten freien Ausgang des Instruments an („+“ am Kanalzug).
     /// Rechts neben dem Elternkanal und dessen übrigen Aux eingereiht.
     @discardableResult
+    /// Rechnet auf diesem Kanal ein Plug-in im Hilfsprozess (v1.20.149)? Dann baut ein Aux-Umbau
+    /// bei angehaltenem Renderweg um (`AudioGraph.paused`): er trennt den Hauptzweig des Instruments,
+    /// und ein gleichzeitiger Durchlauf in das Plug-in ließ FoF unter macOS 12 abstürzen. Laden und
+    /// Effekte bleiben ohne Pause (lückenlos, v1.18.10); das Ruhen ebenso.
+    private func rendersInHelperProcess(_ id: UUID) -> Bool {
+        guard graph.isRunning, let l = live[id], !l.sleeping else { return false }
+        return ([l.instrument] + l.effects).contains { u in
+            guard let u else { return false }
+            let outOfProcess = _outOfProcessOverride?(u) ?? !u.auAudioUnit.isLoadedInProcess
+            return outOfProcess && u.auAudioUnit.renderResourcesAllocated
+        }
+    }
+
     func addAuxChannel(for parent: UUID) -> UUID? {
+        graph.paused(if: rendersInHelperProcess(parent)) { addAuxChannelNow(for: parent) }
+    }
+
+    private func addAuxChannelNow(for parent: UUID) -> UUID? {
         guard let (bus, name) = nextAuxBus(for: parent), let slot = freeSlots.popLast() else { return nil }
         if live[parent]?.frozen == true || freezeProgress[parent] != nil { onFrozenWake?(parent) }   // Aux braucht das Plug-in (R29-13)
         let data = InstrumentChannelData(name: name, source: .aux(AuxInput(channel: parent, bus: bus)))
@@ -3058,6 +5255,10 @@ extension InstrumentRack {
 
     /// Neuer Eingang eines Aux (Buswechsel, Neuzuordnung eines verwaisten Aux).
     func setAuxInput(_ input: AuxInput, for id: UUID) {
+        graph.paused(if: rendersInHelperProcess(input.channel)) { setAuxInputNow(input, for: id) }
+    }
+
+    private func setAuxInputNow(_ input: AuxInput, for id: UUID) {
         guard input.bus >= 1, let idx = channels.firstIndex(where: { $0.id == id }),
               channels[idx].auxInput != nil, channels[idx].auxInput != input else { return }
         if live[input.channel]?.frozen == true || freezeProgress[input.channel] != nil { onFrozenWake?(input.channel) }
@@ -3126,7 +5327,7 @@ extension InstrumentRack {
         // Buchführung allein genügt nicht: die Verbindung muss im Graph tatsächlich bestehen (ein
         // gescheiterter Anschluss eines Geschwisterbusses kann sie gelöst haben).
         let present = unit.engine.map { e in
-            e.outputConnectionPoints(for: unit, outputBus: AVAudioNodeBus(input.bus)).contains { $0.node === target }
+            graph.outputPoints(unit, bus: AVAudioNodeBus(input.bus)).contains { $0.node === target }
         } ?? false
         if !present || !auxRouting.isCurrent(id, source: unit, generation: p.instrumentGeneration, bus: input.bus,
                                              target: target, rate: rate, channels: channels) {
@@ -3157,7 +5358,4 @@ extension InstrumentRack {
         return true
     }
 
-    private func isFailedState(_ id: UUID) -> Bool {
-        if case .failed = auxRouting.states[id] { return true } else { return false }
-    }
 }

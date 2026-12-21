@@ -97,20 +97,20 @@ struct CCLaneBodyView: View {
                     // ── Beat-Linien (lane-neutral, identisch zur Step-Lane) ──
                     StepBeatLinesView(stepWidthSize: stepWidthState.size, meter: projectMeter)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .laneScrollShift()
+                        .laneScrollShift(stepWidthState.preview)
                         .allowsHitTesting(false)
 
                     // ── Knob-Reihe + LEDs + CornerHandles (gescrollt) ───────
                     knobRow
-                        .laneScrollShift()
-                        .background(StepWindowReader(viewport: geo.size.width, count: track.lane.stepCount,
+                        .laneScrollShift(stepWidthState.preview)
+                        .background(StepWindowReader(preview: stepWidthState.preview, viewport: geo.size.width, count: track.lane.stepCount,
                                                      slot: slot, window: $stepWindow))
 
                     // ── CC-Kurve (gescrollt, nicht hittestbar) ──────────────
                     if showCCCurve {
                         curveCanvas
                             .frame(height: rowHeight)
-                            .laneScrollShift()
+                            .laneScrollShift(stepWidthState.preview)
                             .allowsHitTesting(false)
                     }
 
@@ -124,7 +124,7 @@ struct CCLaneBodyView: View {
                             .frame(width: drawOverlayWidth,
                                    height: rowHeight,
                                    alignment: .leading)
-                            .laneScrollShift()
+                            .laneScrollShift(stepWidthState.preview)
                     }
                 }
                 // G01: wie StepGridView — scrollender Bereich auf die gemessene Viewport-Größe layouten,

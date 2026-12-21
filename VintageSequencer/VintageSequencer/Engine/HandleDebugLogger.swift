@@ -22,9 +22,7 @@ final class HandleDebugLogger: ObservableObject {
     // MARK: — Live state (read by HandleDebugOverlayView)
 
     @Published private(set) var currentTotalX:       CGFloat = 0
-    @Published private(set) var currentStepCount:    Int     = 0
     @Published private(set) var currentOffset:       CGFloat = 0
-    @Published private(set) var isEdgeScrollActive:  Bool    = false
     @Published private(set) var isDragging:          Bool    = false
 
     // Newest-first, capped at maxLines.
@@ -60,13 +58,6 @@ final class HandleDebugLogger: ObservableObject {
         defer_mut { s in s.currentTotalX = tx; s.push(line) }
     }
 
-    /// Called after every track.stepCount assignment.
-    func logStepCount(old: Int, new: Int) {
-        let n    = new
-        let line = stamp("◆ stepCount  \(old) → \(new)")
-        defer_mut { s in s.currentStepCount = n; s.push(line) }
-    }
-
     /// Called wherever hScrollOffset changes.
     /// - Parameter source: "edgeScroll" | "trackpad" | "scrollbar"
     func logScrollChange(old: CGFloat, new: CGFloat, source: String) {
@@ -75,26 +66,6 @@ final class HandleDebugLogger: ObservableObject {
         let line = stamp(String(format: "⟳ scroll[%@]  %.1f→%.1f  Δ%+.1f",
                                  source, old, new, new - old))
         defer_mut { s in s.currentOffset = n; s.push(line) }
-    }
-
-    /// Called every time the edge-scroll timer fires in HandleNSView.
-    func logEdgeScroll(velocity: CGFloat) {
-        let active = velocity != 0
-        let line   = active
-            ? stamp(String(format: "⤏ edgeScroll  vel=%+.1f", velocity))
-            : nil
-        defer_mut { s in
-            s.isEdgeScrollActive = active
-            if let l = line { s.push(l) }
-        }
-    }
-
-    /// Called from StepGridView.onChange(of: hScrollOffset).
-    /// - Parameter blocked: true when isHandleDragging suppressed the callback.
-    func logOnChange(old: CGFloat, new: CGFloat, blocked: Bool) {
-        let tag  = blocked ? "BLOCKED" : "pass"
-        let line = stamp(String(format: "Δ onChange  %.1f→%.1f  [%@]", old, new, tag))
-        defer_mut { s in s.push(line) }
     }
 
     // MARK: — Private helpers

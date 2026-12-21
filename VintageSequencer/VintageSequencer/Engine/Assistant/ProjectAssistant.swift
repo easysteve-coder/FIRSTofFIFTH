@@ -9,7 +9,7 @@ import Foundation
 
 enum ProjectAssistant {
     /// Steigt, wenn Anleitung, Beispiele oder Antwortregeln sich ändern.
-    static let guideVersion = 12
+    static let guideVersion = 14
     /// Anfragen je Wunsch (die erste plus Reparaturen).
     static let maximumRequests = 3
     static let maximumAnswerBytes = 256 * 1024
@@ -37,7 +37,15 @@ enum ProjectAssistant {
                 if !c.presets.isEmpty { line += "\n  factory presets: " + c.presets.map { "\"\($0)\"" }.joined(separator: ", ") }
                 if !c.parameters.isEmpty { line += "\n  parameters: " + c.parameters.map { "\"\($0.name)\"" }.joined(separator: ", ") }
                 if !c.effects.isEmpty { line += "\n  effects: " + c.effects.joined(separator: ", ") }
+                if !c.sends.isEmpty {
+                    line += "\n  sends: " + c.sends.map { "\"\($0.busName)\" \(Int($0.decibels.rounded())) dB" + ($0.pre ? " pre" : "") }.joined(separator: ", ")
+                }
                 return line
+            }.joined(separator: "\n")
+        let busses = context.busses.isEmpty
+            ? "(none — create one with \"busses\" when several channels should share a reverb or delay)"
+            : context.busses.map { b in
+                "- \"\(b.name)\"" + (b.effects.isEmpty ? ": no effects" : ": " + b.effects.joined(separator: ", "))
             }.joined(separator: "\n")
         let installed = context.installed.isEmpty
             ? "(none — leave out \"instruments\")"
@@ -120,6 +128,9 @@ enum ProjectAssistant {
         Instrument channels of the open project:
         \(channels)
 
+        Bus channels of the open project (targets of "sends"; they stay in a new project too):
+        \(busses)
+
         Installed AU instruments (\(room)):
         \(installed)
 
@@ -132,7 +143,7 @@ enum ProjectAssistant {
 
         ===== Guide (guide version \(guideVersion)) =====
         \(AssistantGuide.text)
-        ===== Example recipes =====
+        \(context.installed.contains { CardinalCatalog.isCardinalSynth($0.ref) } ? CardinalCatalog.guideText + "\n" : "")===== Example recipes =====
         \(AssistantGuide.examples.map { "```json\n\($0)\n```" }.joined(separator: "\n"))
         """
         return .success(text)
@@ -201,6 +212,8 @@ enum ProjectAssistant {
         var corrections: [RecipeCorrection] = []
         /// Neues Projekt: Kanäle, die bleiben (v1.20.91); nil = alle.
         var keepChannels: Set<UUID>?
+        /// Busse und Sends (v1.20.160), beim Übernehmen angewandt.
+        var routing = AssistantRouting()
     }
 
     enum Outcome {
@@ -212,7 +225,8 @@ enum ProjectAssistant {
     }
 
     /// Antwort → Rezept-Compiler → Kodieren → strikter Decoder des Projektformats → Vorschlag.
-    static func check(answer: String, context: AssistantContext, target: AssistantTarget) -> Outcome {
+    static func check(answer: String, context: AssistantContext, target: AssistantTarget,
+                      arrangementMode: Bool = ArrangementSwitch.isOn) -> Outcome {
         let recipe: Data
         do { recipe = try recipeData(fromAnswer: answer) }
         catch let e as AnswerError { return .unreadable(e) }
@@ -226,10 +240,27 @@ enum ProjectAssistant {
         let data: Data
         switch target {
         case .newProject:
+            // Mit Umschaltung (Codex 118 §.402): die Rezeptfolge über denselben Konverter wie Altdateien; ohne Folge ein
+            // leeres Arrangement — keine erfundenen Clips.
+            var arrangement: ArrangementModel?
+            var song = compiled.song ?? Song()
+            if arrangementMode {
+                // Auch ohne Folge über den Konverter (Codex 128-5): Taktart des ersten Patterns, Modus wie bisher, keine
+                // Clips oder Marker. Plätze wie beim Laden in der Projekttaktart aufgefüllt.
+                let meter = compiled.patterns.first?.timeSignature ?? .common
+                let fill = Array(Pattern.defaultSlots().dropFirst(compiled.patterns.count))
+                for p in fill { p.timeSignature = meter }
+                do {
+                    arrangement = try ArrangementModel.convertLegacy(
+                        song: song, patterns: compiled.patterns + fill, projectMeter: meter, contentEnd: 0).0
+                } catch { return repair(["the song could not be placed on the timeline: \(error)"]) }
+                song = Song(enabled: song.enabled)
+            }
             guard let encoded = PresetManager().encode(bpm: compiled.tempo ?? context.tempo, swing: compiled.swing ?? 50,
-                                                       patterns: compiled.patterns, song: compiled.song ?? Song(),
+                                                       patterns: compiled.patterns, song: song,
                                                        timeSignature: compiled.patterns.first?.timeSignature ?? .common,
-                                                       switchOnBar: true) else { return repair(["the recipe could not be encoded"]) }
+                                                       switchOnBar: true, arrangement: arrangement)
+            else { return repair(["the recipe could not be encoded"]) }
             // Derselbe strikte Decoder wie beim Öffnen einer Datei.
             switch PresetManager().decode(encoded) {
             case .success(.modern): data = encoded
@@ -249,7 +280,7 @@ enum ProjectAssistant {
                                   preview: AssistantPreview(compiled, context: context),
                                   fingerprint: context.fingerprint(for: target), recipe: recipe,
                                   instruments: compiled.instruments, removeTracks: compiled.removeTracks,
-                                  corrections: compiled.corrections))
+                                  corrections: compiled.corrections, routing: compiled.routing))
     }
 }
 
@@ -281,17 +312,27 @@ struct AssistantPreview: Equatable {
         let preset: String?
         /// Klang aus dem Katalog (v1.20.75).
         var sound: String? = nil
+        /// Cardinal-Patch (v1.20.161): Module, Kabel, Stimmen, Erklärung.
+        var cardinal: CardinalPatch? = nil
         let parameters: Int
         let effects: [String]
     }
     var instruments: [Instrument] = []
+    /// Busse und Sends (v1.20.160).
+    struct Bus: Equatable { let name: String; let isNew: Bool; let effects: [String]? }
+    struct Send: Equatable { let from: String; let to: String; let decibels: Double; let pre: Bool }
+    var busses: [Bus] = []
+    var sends: [Send] = []
 
     init(_ c: CompiledRecipe, context: AssistantContext) {
+        busses = c.routing.busses.map { Bus(name: $0.name, isNew: $0.isNew, effects: $0.effects == nil ? nil : $0.effectLabels) }
+        sends = c.routing.sends.map { Send(from: $0.channel, to: $0.bus, decibels: $0.decibels, pre: $0.pre) }
         tempo = c.tempo
         swing = c.swing.map { ($0 - 50) * 4 }
         instruments = c.instruments.map {
             Instrument(channel: $0.channel, plugin: $0.pluginLabel, isNew: $0.isNew, preset: $0.sound.preset,
-                       sound: $0.sound.catalogName, parameters: $0.sound.parameters.count, effects: $0.effectLabels)
+                       sound: $0.sound.catalogName, cardinal: $0.sound.cardinal,
+                       parameters: $0.sound.parameters.count, effects: $0.effectLabels)
         }
         let names = Dictionary((context.channels.map { ($0.id, $0.name) }) + c.instruments.map { ($0.channelID, $0.channel) },
                                uniquingKeysWith: { a, _ in a })

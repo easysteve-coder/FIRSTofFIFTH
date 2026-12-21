@@ -112,6 +112,12 @@ struct MenuKey<Label: View>: View {
 }
 
 extension NSMenu {
+    /// Folgemenü aus einem Kontextmenü-Eintrag: öffnet nach dem Schließen des Kontextmenüs an der Maus. Ersetzt ein
+    /// SwiftUI-`Menu` im `.contextMenu` — das stürzt unter macOS 12 beim Rechtsklick ab (iMac, v1.20.360).
+    static func popUpAtMouse(_ build: @escaping () -> NSMenu) {
+        DispatchQueue.main.async { build().popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil) }
+    }
+
     /// Menü aus fertigen Einträgen; Einträge schalten sich nicht selbst aus.
     static func of(_ items: [NSMenuItem]) -> NSMenu {
         let m = NSMenu()

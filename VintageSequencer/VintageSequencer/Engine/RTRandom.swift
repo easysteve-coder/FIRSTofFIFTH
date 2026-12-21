@@ -11,6 +11,17 @@ import Foundation
 struct RTRandom {
     private var state: UInt64
 
+    /// Feste Würfelart (v1.20.199, Etappe 4): Generator für Würfel Nr. `index` einer Spur mit Startwert `seed` und
+    /// Zweck (1 = Richtung, 2 = Wahrscheinlichkeit/Humanize). Gleiche Stelle → gleiche Folge, auch nach einem Sprung
+    /// und im Export. SplitMix64-Mischung; RT-sicher.
+    @inline(__always)
+    static func keyed(_ seed: UInt64, _ index: Int, _ purpose: UInt64) -> RTRandom {
+        var z = seed &+ UInt64(bitPattern: Int64(index)) &* 0x9E3779B97F4A7C15 &+ purpose &* 0xD1B54A32D192ED03
+        z = (z ^ (z >> 30)) &* 0xBF58476D1CE4E5B9
+        z = (z ^ (z >> 27)) &* 0x94D049BB133111EB
+        return RTRandom(seed: z ^ (z >> 31))
+    }
+
     init(seed: UInt64) {
         // xorshift64* verlangt einen von 0 verschiedenen State.
         self.state = seed != 0 ? seed : 0x9E3779B97F4A7C15

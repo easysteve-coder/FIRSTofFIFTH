@@ -14,14 +14,10 @@ gebürstetem Metall, satiniertem Aluminium, plastischen Kunststofftastern,
 versenkten Anzeigen und geriffelten Fadergriffen/Drehknöpfen. Beleuchtung
 links oben; ruhige Arbeitsflächen, gezielte Akzente.
 
-**Stand der Umsetzung:** Materialpilot FoF v1.12.13, `f0af3bd`.
-Transportkorrektur GUI-01-R1, Round `FOF-CX-2026-10-20-004`, geliefert in
-`548159c` / v1.12.14; Transportausschnitt bei 920 pt vom Supervisor angesehen.
-Live-/Keyboard-/VoiceOver-Prüfung weiterhin offen.
-GUI-/Handling-Review `FOF-RV-2026-10-20-001` abgeschlossen (Code/Bilder);
-mehrere offene Korrekturen, siehe [Roadmap](../VintageSequencer/ROADMAP.md). Sichtbare Pilotausschnitte
-sind Anschauungsmaterial, kein Nachweis einer insgesamt abgenommenen GUI.
-Nachfolgekorrekturen ändern nicht automatisch diese Materialrichtung.
+Die Beispiele stammen aus dem Materialpilot 1.12.13 und den Korrekturen
+bis 1.12.17. Sie zeigen die Gestaltung, keine verbindliche Anordnung
+der heutigen Bedienfelder. Live-, Tastatur- und VoiceOver-Prüfungen
+sind gesondert nachzuweisen. Siehe [Roadmap](../VintageSequencer/ROADMAP.md).
 
 ## 1. Aufbau der Oberflächen
 
@@ -101,7 +97,7 @@ Skala und Griff bilden eine Einheit; Min/Mitte/Max beziehen sich auf die
 Griffmitte. Endstellungen bleiben im vorgesehenen Bewegungsraum.
 
 Vorbild aus Planarium/Sick: `LogicFaderCap` und `LogicVerticalFader` in
-[HelmutChannelSurface.swift](../../Sick/Sources/SickPLSMonitor/HelmutChannelSurface.swift).
+`Sick/Sources/SickPLSMonitor/HelmutChannelSurface.swift` (externes Projekt).
 FoF interpretiert den vertikalen 17 × 35-pt-Griff horizontal als 35 × 17 pt.
 Sichtbare Griffgröße und Trefferfläche sind getrennte Größen; der Pilot
 hat 30 pt Trefferhöhe. Das ist kein allgemeiner Mindestgrößennachweis.
@@ -157,7 +153,7 @@ nebeneinander addiert sich der Effekt zu einem Muster, die rechte Seite jeder Ta
   Zustandsmarken (Auswahl, Learn, Playback-LED) bleiben kontrastreich und getrennt.
 - Das Standard-Tasterprofil (einzelne Buttons, Play, Pattern) darf stärker plastisch bleiben; die dezente Variante ist ein
   eigenes Profil, kein pauschales Abflachen aller Controls.
-- Referenz: `GUI_REFERENCES/GUI-02/` (vorher/nachher, WIDTH 30/54/120; `detail-w120-amber-before-over-after.png`).
+- Referenz: Bildnachweis GUI-02 im privaten Archiv (vorher/nachher, WIDTH 30/54/120).
 
 Die Tabelle ist der Gestaltungssollzustand. Der aktuelle Pilot beweist noch
 nicht alle Fokus-/Deaktiviert-/Accessibility-Zustände. Vor Übernahme prüfen.
@@ -180,12 +176,9 @@ dem tatsächlichen iMac/Display bei 100 Prozent bestimmt die Zielgröße.
 - Drag, Abbruch, Undo und Auswahl benötigen eigene Interaktionsverträge.
   Materialänderungen ändern keine Kennlinien, Koordinaten oder Commands.
 
-**Nicht als Muster übernehmen:** die aktuelle Überlappung von Steps/CCs
-mit der rechten Ratio-/Stepzahl-Zone, kleine wenig erkennbare Corner-Handles,
-offene Escape-/Session-/Rubberband-Fragen und verdeckende Debug-Overlays.
-Diese Punkte sind als GR-01 bis GR-15 im Revisorbericht und in der
-[Roadmap](../VintageSequencer/ROADMAP.md) erfasst, keine gewollte Gestaltung. Die Transportkorrektur ist bildlich geprüft; ihre Live-Bedienung bleibt
-separat zu verifizieren.
+Im Pilot überlappten Steps und CCs mit der rechten Bedienzone.
+Bei der Übernahme freie Trefferflächen, sichtbare Griffe, Abbruch und
+Auswahl unter Playback prüfen. Weitere [Prüfziele](../VintageSequencer/ROADMAP.md).
 
 ## 6. Technische Übernahme in Planarium
 
@@ -204,19 +197,13 @@ separat zu verifizieren.
 Für neue Texturen/Shapes eigene Assets erzeugen. Der Re-Rebirth-Screenshot
 ist ausschließlich Anschauungsmaterial; weder ausgeschnittene Texturen,
 Logos, Webcode noch andere Fremdassets als Produktbestandteil übernehmen.
-Die bestehende Sick-/FoF-Referenzbeziehung ist in
-[GUI_REFERENCES/README.md](GUI_REFERENCES/README.md) dokumentiert.
+Die Sick-/FoF-Referenzbeziehung und die Bildnachweise der Runden GUI-01/02 und G01 liegen seit v1.20.331
+im privaten Archiv, nicht im Repo.
 
 ## 7. Bildnachweise und Abnahme für eine Übernahme
 
-Materialbeispiele (FoF-Pilot, echte App-Views offscreen gerendert):
-
-![Korrigierter FoF-Transport bei 920 pt: gleiche Plattenhöhe, vollständiger Name, keine Zusatzzahlen](GUI_REFERENCES/GUI-01-R1/after-main-de-min-w120-transport.png)
-
-![Dezente Patina im Vergleich; oben ohne, unten mit Alterung](GUI_REFERENCES/GUI-01/patina-100pct-track.png)
-
-Weitere Detailbilder und Vorher-/Nachhervergleiche:
-[Referenzindex](GUI_REFERENCES/README.md). Das Transportbild zeigt v1.12.14; Patina-Details stammen aus dem Materialpilot
+Materialbeispiele (FoF-Pilot, echte App-Views offscreen gerendert) und Vorher-/Nachhervergleiche liegen im
+privaten Archiv. Das Transportbild zeigt v1.12.14; Patina-Details stammen aus dem Materialpilot
 v1.12.13. Achtung GT-01: Im mit DE konfigurierten Transportbild sind die
 Transporttexte weiterhin englisch/hart codiert. Dieses Bild belegt Material
 und Geometrie, keine abgeschlossene Lokalisierung. Sie ist vor Übernahme

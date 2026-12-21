@@ -59,6 +59,33 @@ struct PluginRef: Codable, Equatable {
     }
 }
 
+// MARK: - ChannelSend
+
+/// Send eines Kanals auf einen Bus-Kanal (v1.20.158): nach Fader und Panorama, Pegel linear
+/// 0 … +6 dB. Format `{"bus":"<uuid>","level":0.5}`, beide Pflicht.
+/// Pre-Fader (v1.20.159): optionaler Schlüssel `pre`, nur geschrieben, wenn wahr — der Send greift
+/// vor Fader und Panorama ab; Stumm und Solo wirken weiter. Ältere Versionen lesen ihn als Post.
+struct ChannelSend: Codable, Equatable {
+    var bus: UUID
+    var level: Float
+    var pre: Bool = false
+    init(bus: UUID, level: Float, pre: Bool = false) { self.bus = bus; self.level = level; self.pre = pre }
+
+    private enum CodingKeys: String, CodingKey { case bus, level, pre }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        bus = try c.decode(UUID.self, forKey: .bus)
+        level = try c.decode(Float.self, forKey: .level)
+        pre = (try? c.decodeIfPresent(Bool.self, forKey: .pre)) ?? false
+    }
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(bus, forKey: .bus)
+        try c.encode(level, forKey: .level)
+        if pre { try c.encode(true, forKey: .pre) }
+    }
+}
+
 // MARK: - InstrumentChannelData
 
 /// Ein Instrumentenkanal des Projekts: ein AU-Instrument, eine geordnete Kette von
@@ -83,10 +110,41 @@ struct InstrumentChannelData: Codable, Identifiable, Equatable {
     /// Eingefroren (v1.20.113): nach dem Laden friert FoF den Kanal wieder ein, sobald das
     /// Instrument bereit ist. Optionaler Schlüssel `frozen`, nur geschrieben, wenn gesetzt.
     var frozen: Bool? = nil
+    /// Nur das Instrument eingefroren, die Effekte bleiben live (v1.20.156, wie Logic „Source Only“).
+    /// Optionaler Schlüssel `freezeSource`, nur bei eingefrorenem Kanal geschrieben.
+    var freezeSourceOnly: Bool? = nil
     static let renderRates: [Double] = [44_100, 48_000, 88_200, 96_000]
     /// Kanal-EQ (v1.18.11). Optionaler Schlüssel `eq`, nur geschrieben, wenn er von der
     /// Grundeinstellung abweicht; ältere Projekte laden mit neutralem EQ.
     var eq = ChannelEQ()
+    /// Sends auf Bus-Kanäle (v1.20.158), höchstens `InstrumentRack.maxSendsPerChannel`, je Bus einer.
+    /// Optionaler Schlüssel `sends`, nur geschrieben, wenn belegt; Busse selbst senden nicht.
+    var sends: [ChannelSend] = []
+    /// Hauptausgang hinter Panorama und Fader. nil = Summe.
+    var out: UUID?
+
+    func feeds(_ bus: UUID) -> Bool { out == bus || sends.contains { $0.bus == bus } }
+    /// Hüllkurven über das Stück (v1.20.240, Etappe 6), je Ziel höchstens eine, höchstens `maxAutomationLanes`.
+    /// Optionaler Schlüssel `automation`, nur geschrieben, wenn belegt. Ältere Versionen ignorieren ihn (und verlieren
+    /// ihn beim erneuten Speichern). MIDI-CC-Kurven (B3, v1.20.385) stehen in derselben Liste, werden aber unter dem
+    /// eigenen Schlüssel `ccAutomation` gespeichert: ältere Versionen ignorieren ihn und laden das Projekt ohne sie
+    /// (Entscheid Stephan 16.12.2026); unter `automation` ließe ihr Ziel `cc` die ganze Datei scheitern.
+    var automation: [AutomationLane] = []
+    static let maxAutomationLanes = 32
+    /// Controller-Zuweisungen (v1.20.453): eingehende Regler steuern Parameter der Plug-ins dieses Kanals live.
+    /// Optionaler Schlüssel `controls`, nur geschrieben, wenn belegt; ältere Versionen ignorieren ihn.
+    var controls: [ControllerMapping] = []
+    /// Altdateien ab v1.20.458. Beim Laden in das Projektpedal überführt. Optionaler Schlüssel `looperPedal`; ältere Versionen ignorieren ihn.
+    var looperPedal: LooperPedal? = nil
+
+    /// Hüllkurve eines Ziels (nil = keine).
+    func automationLane(_ target: AutomationTarget) -> AutomationLane? { automation.first { $0.target.same(as: target) } }
+    /// Ziele im Kanalzug (v1.20.247): Lautstärke, Panorama, je Send der Bus, dazu Hüllkurven früherer Sends.
+    var mixerTargets: [AutomationTarget] {
+        var buses = sends.map(\.bus)
+        for l in automation { if let b = l.target.sendBus, !buses.contains(b) { buses.append(b) } }
+        return AutomationTarget.stageTargets + buses.map { .send(bus: $0) }
+    }
 
     init(name: String, source: ChannelSource = .instrument(nil)) {
         self.name = name; self.source = source
@@ -112,6 +170,8 @@ struct InstrumentChannelData: Codable, Identifiable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case id, name, source, effects, volume, pan, isMuted, isSoloed, renderRate, eq, frozen
+        case freezeSourceOnly = "freezeSource"
+        case out, sends, automation, ccAutomation, parameterAutomation, controls, looperPedal
     }
 
     func encode(to encoder: Encoder) throws {
@@ -122,7 +182,17 @@ struct InstrumentChannelData: Codable, Identifiable, Equatable {
         try c.encode(isMuted, forKey: .isMuted); try c.encode(isSoloed, forKey: .isSoloed)
         if !source.isAux { try c.encodeIfPresent(renderRate, forKey: .renderRate) }   // Aux folgt dem Instrument
         if frozen == true { try c.encode(true, forKey: .frozen) }
+        if frozen == true, freezeSourceOnly == true { try c.encode(true, forKey: .freezeSourceOnly) }
         if eq != ChannelEQ() { try c.encode(eq, forKey: .eq) }
+        try c.encodeIfPresent(out, forKey: .out)
+        if !sends.isEmpty { try c.encode(sends, forKey: .sends) }
+        let mixer = automation.filter { $0.target.isMixer }, cc = automation.filter { $0.target.isCC }
+        let parameters = automation.filter { $0.target.isParameter }
+        if !mixer.isEmpty { try c.encode(mixer, forKey: .automation) }
+        if !parameters.isEmpty { try c.encode(parameters, forKey: .parameterAutomation) }
+        if !cc.isEmpty { try c.encode(cc, forKey: .ccAutomation) }
+        if !controls.isEmpty { try c.encode(controls, forKey: .controls) }
+        try c.encodeIfPresent(looperPedal, forKey: .looperPedal)
     }
 
     // `source` ist ab v1.16.0 Pflicht (ältere Presets laden nicht); die übrigen später
@@ -139,7 +209,40 @@ struct InstrumentChannelData: Codable, Identifiable, Equatable {
         isSoloed   = try c.decodeIfPresent(Bool.self, forKey: .isSoloed) ?? false
         renderRate = source.isAux ? nil : try? c.decodeIfPresent(Double.self, forKey: .renderRate)
         frozen = (try? c.decodeIfPresent(Bool.self, forKey: .frozen)) == true && source.isInstrument ? true : nil
+        freezeSourceOnly = frozen == true && (try? c.decodeIfPresent(Bool.self, forKey: .freezeSourceOnly)) == true ? true : nil
         eq         = (try? c.decodeIfPresent(ChannelEQ.self, forKey: .eq)) ?? ChannelEQ()
+        // Ein unlesbares Ziel wie einen ungültigen Eigensprung beim Rack-Aufbau melden.
+        do { out = try c.decodeIfPresent(UUID.self, forKey: .out) } catch { out = id }
+        sends      = (try? c.decodeIfPresent([ChannelSend].self, forKey: .sends)) ?? []
+        // Fehlerhafte Hüllkurve: Datei abgelehnt statt still verloren (ein Speichern danach löschte sie).
+        automation = try c.decodeIfPresent([AutomationLane].self, forKey: .automation) ?? []
+        // Ziele unter dem falschen Schlüssel: Datei abgelehnt (ein CC-Ziel unter `automation` bräche ältere Leser).
+        if automation.contains(where: { $0.target.isCC }) {
+            throw DecodingError.dataCorruptedError(forKey: .automation, in: c, debugDescription: "cc under automation")
+        }
+        // Ältere Projekte enthalten Regler unter automation. Neue Leser behalten deren Reihenfolge.
+        let params = try c.decodeIfPresent([AutomationLane].self, forKey: .parameterAutomation) ?? []
+        guard params.allSatisfy({ $0.target.isParameter }),
+              params.isEmpty || (automation.count + params.count <= Self.maxAutomationLanes
+                && Set((automation + params).map(\.target.key)).count == automation.count + params.count) else {
+            throw DecodingError.dataCorruptedError(forKey: .parameterAutomation, in: c, debugDescription: "invalid parameter lanes")
+        }
+        automation += params
+        let cc = try c.decodeIfPresent([AutomationLane].self, forKey: .ccAutomation) ?? []
+        guard cc.allSatisfy({ $0.target.isCC }) else {
+            throw DecodingError.dataCorruptedError(forKey: .ccAutomation, in: c, debugDescription: "non-cc target")
+        }
+        // Neues Format ohne stilles Kürzen (Codex 105 B3a-2): doppelte CC-Nummer oder mehr Kurven als erlaubt lehnen ab.
+        guard Set(cc.map(\.target.key)).count == cc.count,
+              automation.count + cc.count <= Self.maxAutomationLanes || cc.isEmpty else {
+            throw DecodingError.dataCorruptedError(forKey: .ccAutomation, in: c, debugDescription: "cc lanes over limit")
+        }
+        automation += cc
+        controls = try c.decodeIfPresent([ControllerMapping].self, forKey: .controls) ?? []
+        guard controls.count <= ControllerMapping.maxPerChannel, Set(controls.map(\.id)).count == controls.count else {
+            throw DecodingError.dataCorruptedError(forKey: .controls, in: c, debugDescription: "controls over limit")
+        }
+        looperPedal = try c.decodeIfPresent(LooperPedal.self, forKey: .looperPedal)
     }
 
     mutating func clampToValidRanges() {
@@ -148,5 +251,16 @@ struct InstrumentChannelData: Codable, Identifiable, Equatable {
         if let r = renderRate, !Self.renderRates.contains(r) || source.isAux { renderRate = nil }
         eq.clamp()
         if case .audioLoop(var s) = source { s.clamp(); source = .audioLoop(s) }
+        if case .audioLinear(var s) = source { s.clamp(); source = .audioLinear(s) }
+        // Sends (v1.20.158): Busse senden nicht, je Bus einer, nie auf sich selbst, Pegel begrenzt.
+        if source.isBus { sends = [] }
+        var seen = Set<UUID>()
+        sends = sends.filter { $0.bus != id && seen.insert($0.bus).inserted && $0.level.isFinite }
+            .prefix(InstrumentRack.maxSendsPerChannel)
+            .map { ChannelSend(bus: $0.bus, level: max(0, min(InstrumentRack.maxSendLevel, $0.level)), pre: $0.pre) }   // wie Regler und Automation (R23-08)
+        // Automation: je Ziel eine (die erste), begrenzte Zahl.
+        var lanes: [AutomationLane] = []
+        for l in automation where !lanes.contains(where: { $0.target.same(as: l.target) }) { lanes.append(l) }
+        automation = Array(lanes.prefix(Self.maxAutomationLanes))
     }
 }

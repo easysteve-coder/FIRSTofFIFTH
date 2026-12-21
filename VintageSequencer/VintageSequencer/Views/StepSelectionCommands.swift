@@ -13,6 +13,8 @@ import AppKit
 /// gerade Text (Spurname, Suchfeld), geht der Befehl an das Textfeld weiter — sonst ginge dort
 /// ⌘A/⌘C/⌘V/⌫ verloren. Ziel ist `StepSelectionState.target`.
 struct StepSelectionCommands: View {
+    /// Im Arrangement gehört ⌫ den Clips und Regionen (L5b, Codex 89-9).
+    @ObservedObject var workspace: WorkspaceState
     @EnvironmentObject private var selection: StepSelectionState
     @EnvironmentObject private var pes: PresetEditorState
     @Environment(\.sequencerEngine) private var engineRef
@@ -25,17 +27,18 @@ struct StepSelectionCommands: View {
 
     var body: some View {
         ZStack {
-            key("a", .command, enabled: true, text: #selector(NSText.selectAll(_:))) {
+            // Auch ⌘A und Escape nur mit aktivem Editor (Codex 97-3): sonst wüchse oder schwände eine alte Auswahl.
+            key("a", .command, enabled: workspace.editorActive, text: #selector(NSText.selectAll(_:))) {
                 selection.target?.selectAll()
             }
-            key("c", .command, enabled: hasSelection, text: #selector(NSText.copy(_:))) { copy() }
-            key("v", .command, enabled: hasSelection && !pes.stepClipboard.isEmpty,
+            key("c", .command, enabled: hasSelection && workspace.editorActive, text: #selector(NSText.copy(_:))) { copy() }
+            key("v", .command, enabled: hasSelection && workspace.editorActive && !pes.stepClipboard.isEmpty,
                 text: #selector(NSText.paste(_:))) { paste() }
-            key(.delete, [], enabled: hasSelection, text: #selector(NSText.deleteBackward(_:))) { clear() }
-            key("i", .command, enabled: hasSelection, text: nil) {
+            key(.delete, [], enabled: hasSelection && workspace.editorActive, text: #selector(NSText.deleteBackward(_:))) { clear() }
+            key("i", .command, enabled: hasSelection && workspace.editorActive, text: nil) {
                 selection.active?.showMultiEdit = true
             }
-            key(.escape, [], enabled: hasSelection, text: nil) {
+            key(.escape, [], enabled: hasSelection && workspace.editorActive, text: nil) {
                 selection.active?.selectedSteps = []
             }
         }
@@ -83,12 +86,13 @@ struct StepSelectionCommands: View {
 
 /// Hinweis in der Statusleiste, solange Steps markiert sind (v1.20.17).
 struct StepSelectionStatus: View {
+    @ObservedObject var workspace: WorkspaceState
     @EnvironmentObject private var selection: StepSelectionState
     @EnvironmentObject private var pes: PresetEditorState
     @AppStorage("appLanguage") private var lang: String = "en"
 
     var body: some View {
-        if selection.count > 0 {
+        if selection.count > 0, workspace.editorActive {
             Text(Str(lang).stepSelectionStatus(selection.count, canPaste: !pes.stepClipboard.isEmpty))
                 .font(VintageTheme.monoSmall)
                 .foregroundColor(Color(red: 0.45, green: 0.70, blue: 1.0))

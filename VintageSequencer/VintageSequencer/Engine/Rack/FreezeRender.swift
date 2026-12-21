@@ -43,6 +43,19 @@ final class FreezeRenderer {
     static let maxTailSeconds = 8.0
     static let silenceSeconds = 0.5
     static let silenceLevel: Float = 1e-4            // −80 dBFS
+    /// Bereitschaftsprobe (v1.20.152): höchstens so lange (Wanduhr) auf ein klingendes Plug-in warten.
+    nonisolated(unsafe) static var maxReadySeconds = 10.0
+    static let probeSeconds = 0.1
+    /// Plug-ins, die nur in Echtzeit-Tempo sauber offline rechnen (v1.20.154): die TUS-Emulatoren
+    /// (Osirus, OsTIrus, Xenia, Vavra, JE8086) betreiben den nachgebildeten DSP auf eigenem Strang;
+    /// schneller als Echtzeit (und unter Last) entstanden hörbare Verzerrungen (Stephan, Xenia).
+    static let realtimeManufacturers: Set<OSType> = [0x5475_7350]      // 'TusP'
+    /// Tests: Tempo-Bremse auch für andere Plug-ins.
+    nonisolated(unsafe) static var _forcePaced = false
+    static func needsRealtime(_ units: [AVAudioUnit]) -> Bool {
+        _forcePaced || units.contains { realtimeManufacturers.contains($0.audioComponentDescription.componentManufacturer) }
+    }
+    static let probePause: TimeInterval = 0.05
 
     /// Höchster Speicherbedarf eines Auftrags in Byte (vor dem Rendern geprüft, R29-05): je Pattern
     /// Vorlauf + Schleife + Noten-Ende + Latenz (1 s) + Ausklang, Stereo Float.
@@ -147,6 +160,39 @@ final class FreezeRenderer {
             }
             for ch in 0..<16 { _ = midi?(AUEventSampleTimeImmediate, 0, 3, [0xB0 | UInt8(ch), 123, 0]) }
             pos.moving.store(false, ordering: .relaxed)
+            // Bereitschaft (v1.20.152, Stephan: „es fehlen die ersten Töne“): Frische Instanzen laden
+            // nach dem Zustand oft in Wanduhrzeit nach (Decent Sampler: Samples; TUS: Firmware). Das
+            // Offline-Rendern ist schneller als Echtzeit, das Einschwingen allein reichte nicht. Erste
+            // Note des Patterns als Probe, bis sie klingt (höchstens `maxReadySeconds`), dann
+            // Ausklang, zurücksetzen, weiter wie bisher.
+            if let first = pj.events.first(where: { $0.midi.map { $0.0 & 0xF0 == 0x90 && $0.2 > 0 } ?? false }),
+               let m = first.midi {
+                let deadline = Date().addingTimeInterval(Self.maxReadySeconds)
+                var ready = false
+                while !ready, !cancelled() {
+                    _ = midi?(AUEventSampleTimeImmediate, 0, 3, [m.0, m.1, m.2])
+                    var left = Int(Self.probeSeconds * job.sampleRate)
+                    while left > 0 {
+                        let n = min(blockFrames, left)
+                        guard try block(n) == .success, let ch = buf.floatChannelData else { break }
+                        for i in 0..<Int(buf.frameLength) where abs(ch[0][i]) > Self.silenceLevel { ready = true; break }
+                        left -= n
+                    }
+                    _ = midi?(AUEventSampleTimeImmediate, 0, 3, [0x80 | (m.0 & 0x0F), m.1, 0])
+                    if ready || Date() >= deadline { break }
+                    Thread.sleep(forTimeInterval: Self.probePause)      // Hintergrund: Zeit zum Nachladen
+                }
+                if cancelled() { throw FreezeRenderError.cancelled }
+                for ch in 0..<16 { _ = midi?(AUEventSampleTimeImmediate, 0, 3, [0xB0 | UInt8(ch), 123, 0]) }
+                var tail = Int(Self.maxTailSeconds * job.sampleRate), quietFrames = 0
+                while tail > 0, quietFrames < Int(Self.silenceSeconds * job.sampleRate) {
+                    guard try block(blockFrames) == .success, let ch = buf.floatChannelData else { break }
+                    let loud = (0..<Int(buf.frameLength)).contains { abs(ch[0][$0]) > Self.silenceLevel }
+                    quietFrames = loud ? 0 : quietFrames + blockFrames
+                    tail -= blockFrames
+                }
+                for u in units { u.auAudioUnit.reset() }
+            }
             pos.sample.store(-job.prerollFrames - Int(settleSeconds * job.sampleRate), ordering: .relaxed)
             var settle = Int(settleSeconds * job.sampleRate)
             while settle > 0 {
@@ -167,6 +213,9 @@ final class FreezeRenderer {
             audio[pj.index] = FreezeTake.Buffer(left: l, right: r, frames: 0, capacity: capacity, contentEnd: contentEnd)
             var count = 0
             var frame = 0, ev = 0, quiet = 0
+            // Echtzeit-Tempo für Emulatoren: nie schneller als die Wanduhr.
+            let paced = Self.needsRealtime(units)
+            let wallStart = DispatchTime.now().uptimeNanoseconds
             let silenceFrames = Int(silenceSeconds * job.sampleRate)
             while frame < hardEnd {
                 if cancelled() { throw FreezeRenderError.cancelled }
@@ -200,6 +249,11 @@ final class FreezeRenderer {
                     l[count] = a; r[count] = bb; count += 1; peak = max(peak, abs(a), abs(bb))
                 }
                 frame += got
+                if paced {
+                    let due = wallStart + UInt64(Double(frame) / job.sampleRate * 1_000_000_000)
+                    let now = DispatchTime.now().uptimeNanoseconds
+                    if due > now { Thread.sleep(forTimeInterval: Double(due - now) / 1_000_000_000) }
+                }
                 pos.sample.wrappingIncrement(by: got, ordering: .relaxed)
                 doneFrames += got
                 progress(min(0.99, Double(doneFrames) / Double(totalFrames)))

@@ -12,9 +12,7 @@ import SwiftUI
 //
 // Color coding:
 //   cyan    — drag start / end
-//   yellow  — stepCount change
 //   orange  — scroll change
-//   red     — edge-scroll velocity
 //   gray    — onChange BLOCKED by isHandleDragging
 //   white   — everything else
 
@@ -27,13 +25,11 @@ struct HandleDebugOverlayView: View {
             // ── Status bar ──────────────────────────────────────────────
             HStack(spacing: 10) {
                 pill("drag",  active: log.isDragging,         color: .green)
-                pill("edge",  active: log.isEdgeScrollActive, color: .orange)
 
                 Divider().frame(height: 12)
                     .overlay(Color.white.opacity(0.2))
 
                 kv("totalX",  String(format: "%+.1f", log.currentTotalX))
-                kv("steps",   "\(log.currentStepCount)")
                 kv("offset",  String(format: "%.1f",  log.currentOffset))
             }
             .padding(.horizontal, 8)

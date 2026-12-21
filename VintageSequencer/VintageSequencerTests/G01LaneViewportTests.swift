@@ -36,7 +36,8 @@ struct G01LaneViewportTests {
     }
 
     private func mainView(_ engine: SequencerEngine, notes: NotesStore) -> some View {
-        MainView()
+        engine.workspaceState.showsArrangement = false   // Pattern-Ansicht: ein neues Projekt startet seit v1.20.163 im Arrangement.
+        return MainView()
             .environmentObject(notes)
             .environmentObject(engine)
             .environmentObject(engine.transportState)

@@ -53,6 +53,7 @@ struct PositionDisplayView: View {
                     .font(.system(size: 8, design: .monospaced))
                     .foregroundColor(VintageTheme.textSecondary)
                     .fixedSize()
+                    SectionTempoBadge(songState: engine.songState, transport: ts)
                 }
             }
             TapButton(set: { engine.setBPM($0) })
@@ -207,6 +208,30 @@ private struct TempoField: View {
         .help(help)
         .accessibilityLabel("BPM")
         .accessibilityValue(String(format: "%.2f", bpm))
+    }
+}
+
+// MARK: - Abschnittstempo
+
+/// Tempo des spielenden Abschnitts, wenn es vom Projekttempo abweicht (v1.20.315). Blatt-View: beobachtet nur den
+/// Song-Zustand (spielende Szene) und den Transport; die Engine liefert das Tempo der Sitzung (`sceneTempo`).
+private struct SectionTempoBadge: View {
+    @ObservedObject var songState: SongState
+    @ObservedObject var transport: TransportState
+    @EnvironmentObject private var engine: SequencerEngine
+    @AppStorage("appLanguage") private var lang = "en"
+    @AppStorage("showTooltips") private var showTooltips = true
+
+    var body: some View {
+        let s = Str(lang)
+        let t = songState.playingScene.map { engine.sceneTempo($0) } ?? 0
+        if transport.isPlaying, t > 0, abs(t - transport.bpm) > 0.005 {
+            Text(s.sectionTempoBadge(t))
+                .font(.system(size: 9, design: .monospaced))
+                .foregroundColor(VintageTheme.textAmber)
+                .fixedSize()
+                .help(showTooltips ? s.sectionTempoBadgeTip : "")
+        }
     }
 }
 

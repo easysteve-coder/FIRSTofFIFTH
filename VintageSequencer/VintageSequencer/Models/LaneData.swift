@@ -163,6 +163,11 @@ final class LaneData: Identifiable {
     /// Regionen in der Schleife der Spur (`MIDIRegion.swift`). Länge der Schleife: ein Step
     /// mit `stepLengthNumerator` Sechzehnteln.
     var regions: [MIDIRegion] = [] { didSet { regionsRevision &+= 1; midiBudgetCache = nil } }
+    /// Lineare MIDI-Spur (Etappe 5, v1.20.220): Regionen an fester Lage im Stück statt in einer Schleife; die
+    /// Schleifenlänge ist die Höchstlänge des Stücks. Optionaler Schlüssel `linear` (nur bei MIDI-Spuren).
+    var isLinear = false
+    /// Grenze für Lage und Länge der Regionen und Noten.
+    var maxRegionTicks: Int { isLinear ? MIDITime.maxLinearTicks : MIDITime.maxLoopTicks }
     /// Zählt jede Änderung der Regionen (Cache des MIDI-Snapshots, R29d-05). Nicht im Format.
     private(set) var regionsRevision = 0
     /// Letzter Bau von `midiEventsBudgeted` mit Schlüssel (Revision, Schleifenlänge).
@@ -211,6 +216,7 @@ extension LaneData: Codable {
         case ccValues, ccNumber, ccLabel, ccIsMuted, ccParameter
         // midi payload (v1.20.93)
         case regions
+        case linear
     }
 
     func encode(to encoder: Encoder) throws {
@@ -240,6 +246,7 @@ extension LaneData: Codable {
             try c.encodeIfPresent(ccParameter, forKey: .ccParameter)
         case .midi:
             try c.encode(regions, forKey: .regions)
+            if isLinear { try c.encode(true, forKey: .linear) }
         }
     }
 
@@ -279,6 +286,7 @@ extension LaneData: Codable {
             self.ccIsMuted = try c.decode(Bool.self,   forKey: .ccIsMuted)
             self.ccParameter = try c.decodeIfPresent(ParameterRef.self, forKey: .ccParameter)
         case .midi:
+            self.isLinear = ((try? c.decodeIfPresent(Bool.self, forKey: .linear)) ?? nil) ?? false
             self.regions = try c.decode([MIDIRegion].self, forKey: .regions)
             guard regions.count <= MIDITime.maxRegionsPerLane else {
                 throw DecodingError.dataCorruptedError(forKey: .regions, in: c,
@@ -333,13 +341,14 @@ extension LaneData {
                 ccValues[i] = max(0, min(127, ccValues[i]))
             }
         case .midi:
-            // Ein Step = die Schleife; vorwärts, ganze Sechzehntel, höchstens 64 Takte 4/4.
+            // Ein Step = die Schleife; vorwärts, ganze Sechzehntel, höchstens 64 Takte 4/4 (linear: das Stück).
             stepCount = 1
             direction = .forward
             stepGroup = false; groups = nil; stepWidth = 0
-            stepLengthNumerator = max(1, min(MIDITime.maxLoopSixteenths, stepLengthNumerator / max(1, stepLengthDenominator)))
+            stepLengthNumerator = isLinear ? MIDITime.maxLinearSixteenths
+                : max(1, min(MIDITime.maxLoopSixteenths, stepLengthNumerator / max(1, stepLengthDenominator)))
             stepLengthDenominator = 1
-            regions = MIDIRegion.clamped(regions)
+            regions = MIDIRegion.clamped(regions, maxTicks: maxRegionTicks)
         }
     }
 

@@ -18,6 +18,17 @@ private func near(_ a: Double, _ b: Double, _ eps: Double = 1e-6) -> Bool { abs(
 
 struct HostSyncTests {
 
+    /// Der bestätigte Puls bleibt erkennbar, auch wenn die Lage danach hochgerechnet wird (Performance-Ende, R34-02).
+    @Test func anchorPulseMarksConfirmedProgress() {
+        let sync = HostSync()
+        let t0: UInt64 = secs(100)
+        sync.beginSession(1)
+        sync.publish(pulse: 0, host: t0, bpm: 120)
+        sync.publish(pulse: 1, host: t0 + secs(0.5 / 24), bpm: 120)
+        let late = sync.state(at: t0 + secs(4))                           // keine weiteren Pulse (Clock aus)
+        #expect(late.anchorPulse == 1 && late.pulse > 100, "hochgerechnet, Anker bleibt beim letzten Puls")
+    }
+
     /// Position folgt den Pulsankern; vor dem ersten Puls und nach dem Ende steht der
     /// Transport, die Position bleibt am Ende stehen; im Stillstand gilt das Leerlauftempo.
     @Test func beatPositionFollowsAnchorsAndStops() {
@@ -203,7 +214,8 @@ struct HostSyncTests {
             componentType: kAudioUnitType_Effect, componentSubType: kAudioUnitSubType_Delay,
             componentManufacturer: kAudioUnitManufacturer_Apple, componentFlags: 0, componentFlagsMask: 0),
             name: "AUDelay"), to: id)
-        let deadline = Date().addingTimeInterval(60)
+        // Im Volllauf ist Main stark belegt (Abschluss je Ladeauftrag mehrere Sekunden später, v1.20.246: 67 s).
+        let deadline = Date().addingTimeInterval(150)
         while (rack.instrumentStatus[id] == .loading || rack.effectStatus[id]?.first == .loading), Date() < deadline {
             try await Task.sleep(nanoseconds: 50_000_000)
         }

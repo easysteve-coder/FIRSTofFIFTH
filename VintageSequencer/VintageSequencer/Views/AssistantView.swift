@@ -23,8 +23,11 @@ struct AssistantPanel: View {
     static let defaultWidth: CGFloat = 480
     static let widths: ClosedRange<CGFloat> = 320...1200
     @AppStorage("assistantWidth") private var width: Double = Double(AssistantPanel.defaultWidth)
-    @State private var dragStart: Double?
+    @EnvironmentObject private var engine: SequencerEngine
     @ObservedObject var model: AssistantModel
+    /// Höchstbreite aus dem verfügbaren Platz (Codex 97-7): der Mixer behält Summe und einen Kanalzug. Die gemerkte
+    /// Wunschbreite bleibt unberührt.
+    var maxWidth: CGFloat = .infinity
     @AppStorage("appLanguage") private var lang: String = "en"
     @AppStorage("showAssistant") private var showAssistant = false
     @State private var showSettings = false
@@ -39,7 +42,8 @@ struct AssistantPanel: View {
             Divider()
             inputRow
         }
-        .frame(width: CGFloat(min(max(width, Double(Self.widths.lowerBound)), Double(Self.widths.upperBound))))
+        .frame(width: min(max(160, maxWidth),
+                          CGFloat(min(max(width, Double(Self.widths.lowerBound)), Double(Self.widths.upperBound)))))
         .background(VintageTheme.panelDark)
         .overlay(alignment: .leading) { widthGrip }
         .sheet(isPresented: $showSetup) { AssistantSetupView(model: model, s: s) { showSetup = false } }
@@ -50,19 +54,11 @@ struct AssistantPanel: View {
         }
     }
 
-    /// Unsichtbarer Griff am linken Rand: nach links ziehen = breiter.
     private var widthGrip: some View {
-        Color.clear.frame(width: 6).frame(maxHeight: .infinity)
-            .contentShape(Rectangle())
-            .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                .onChanged { g in
-                    let start = dragStart ?? width
-                    dragStart = start
-                    width = min(max(start - g.translation.width, Double(Self.widths.lowerBound)), Double(Self.widths.upperBound))
-                }
-                .onEnded { _ in dragStart = nil })
-            .onHover { inside in if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() } }
-            .help(s.assistantResizeWidth)
+        let upper = min(Self.widths.upperBound, max(160, maxWidth))
+        return SplitGrip(value: $width, limits: min(upper, Self.widths.lowerBound)...upper,
+                         standard: Self.defaultWidth, label: s.assistantResizeWidth,
+                         vertical: true, workspace: engine.workspaceState)
     }
 
     // MARK: Kopf
@@ -467,6 +463,14 @@ private struct AssistantBubble: View {
             Text(s.assistantInstrumentLine(i)).font(.caption).foregroundColor(VintageTheme.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
         }
+        ForEach(Array(p.preview.busses.enumerated()), id: \.offset) { _, b in
+            Text(s.assistantBusLine(b)).font(.caption).foregroundColor(VintageTheme.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        ForEach(Array(p.preview.sends.enumerated()), id: \.offset) { _, snd in
+            Text(s.assistantSendLine(snd)).font(.caption).foregroundColor(VintageTheme.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
         ForEach(Array(p.preview.patterns.enumerated()), id: \.offset) { _, pattern in
             VStack(alignment: .leading, spacing: 3) {
                 Text(pattern.title).font(.caption.bold()).foregroundColor(VintageTheme.textPrimary)
@@ -673,7 +677,7 @@ private struct AssistantLiveText: View {
     /// Höhe des Fensters, mit dem Griff darunter ziehbar und gemerkt (v1.20.84, Stephan: „könnte
     /// doch etwas größer sein, der Bereich“).
     @AppStorage("assistantLiveHeight") private var height: Double = 260
-    @State private var dragStart: Double?
+    @EnvironmentObject private var engine: SequencerEngine
     static let heights: ClosedRange<Double> = 120...1000
 
     var body: some View {
@@ -706,17 +710,7 @@ private struct AssistantLiveText: View {
     }
 
     private var grip: some View {
-        Capsule().fill(VintageTheme.textSecondary.opacity(0.5)).frame(width: 36, height: 4)
-            .frame(maxWidth: .infinity, minHeight: 12)
-            .contentShape(Rectangle())
-            .gesture(DragGesture(minimumDistance: 1)
-                .onChanged { g in
-                    let start = dragStart ?? height
-                    dragStart = start
-                    height = min(max(start + g.translation.height, Self.heights.lowerBound), Self.heights.upperBound)
-                }
-                .onEnded { _ in dragStart = nil })
-            .onHover { inside in if inside { NSCursor.resizeUpDown.push() } else { NSCursor.pop() } }
-            .help(s.assistantLiveResize)
+        SplitGrip(value: $height, limits: Self.heights, standard: 260, label: s.assistantLiveResize,
+                  leading: true, workspace: engine.workspaceState)
     }
 }

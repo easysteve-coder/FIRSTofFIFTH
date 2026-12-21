@@ -75,6 +75,9 @@ final class AuxRouting: ObservableObject {
     /// Schlüssel: Elternkanal.
     @Published private(set) var compensation: [UUID: Compensation] = [:]
     func setCompensation(_ new: [UUID: Compensation]) { if new != compensation { compensation = new } }
+    /// Busausgleich je Bus-Kanal (v1.20.238).
+    @Published private(set) var busCompensation: [UUID: BusPlan.Display] = [:]
+    func setBusCompensation(_ new: [UUID: BusPlan.Display]) { if new != busCompensation { busCompensation = new } }
     /// Soll-Zustand aus der letzten Auflösung.
     private(set) var desired: [UUID: State] = [:]
     private(set) var links: [UUID: Link] = [:]

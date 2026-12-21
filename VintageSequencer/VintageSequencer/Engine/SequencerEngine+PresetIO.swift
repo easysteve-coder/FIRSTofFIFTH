@@ -3,6 +3,9 @@ import Combine
 import AppKit
 import UniformTypeIdentifiers
 
+/// Beleg des vollständigen Dokumenttauschs (Codex 125-9): nur dieser Dateiteil kann ihn erzeugen.
+struct DocumentReplaceToken { fileprivate init() {} }
+
 // MARK: - Preset I/O
 
 extension SequencerEngine {
@@ -47,6 +50,57 @@ extension SequencerEngine {
         confirmDiscardOrSave(message: s.unsavedMessage) { [weak self] in self?.loadPreset(from: url) }
     }
 
+    /// DAWproject importieren (v1.20.235): Datei wählen, bei ungesicherten Änderungen fragen, im Hintergrund lesen und
+    /// prüfen, dann über den gewöhnlichen Ladeweg als neues, ungesichertes Projekt übernehmen.
+    func importDAWprojectInteractive() {
+        let s = strings
+        let panel = NSOpenPanel()
+        panel.message = s.dawImportMessage
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.allowedFileTypes = ["dawproject"]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        // Erst lesen und prüfen (Hintergrund, auch das Kodieren), dann — mit dem dann aktuellen Stand — nach dem
+        // Speichern fragen und sofort übernehmen (Codex R16-01). Nur der zuletzt begonnene Import zählt.
+        dawImportTicket &+= 1
+        let ticket = dawImportTicket
+        showTransportHint(s.dawImportRunning, beep: false)
+        DispatchQueue.global(qos: .userInitiated).async {
+            let accessing = url.startAccessingSecurityScopedResource()
+            let result = DAWProjectImport.read(url: url)
+            if accessing { url.stopAccessingSecurityScopedResource() }
+            let encoded = result.map { r in (r, try? JSONEncoder().encode(r.file)) }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, ticket == self.dawImportTicket else { return }
+                let name = url.deletingPathExtension().lastPathComponent
+                if case .success = encoded {
+                    self.confirmDiscardOrSave(message: s.unsavedMessage) { [weak self] in
+                        guard let self, ticket == self.dawImportTicket else { return }
+                        self.finishDAWImport(encoded, name: name)
+                    }
+                } else {
+                    self.finishDAWImport(encoded, name: name)
+                }
+            }
+        }
+    }
+
+    /// Übernahme auf Main: ein Ladevorgang wie beim Öffnen einer Datei; danach ungesichert, ohne Dateipfad.
+    func finishDAWImport(_ result: Result<(DAWProjectImport.Result, Data?), DAWProjectImport.ProblemError>, name: String) {
+        let s = strings
+        switch result {
+        case .failure(let e):
+            showError(s.dawImportProblem(e.problem))
+        case .success(let (r, data)):
+            guard let data else { showError(s.errPresetEncode); return }
+            guard loadData(data) else { showError(lastErrorMessage ?? s.errTransportBusy); return }
+            currentPresetURL = nil
+            hasUnsavedChanges = true
+            showTransportHint(s.dawImportDone(name, r.tracks, r.notes), beep: false)
+            if !r.skipped.isEmpty { showError(s.dawImportSkipped(Set(r.skipped))) }
+        }
+    }
+
     /// Loads a preset directly from a URL (used by "Open Recent").
     func loadPreset(from url: URL) {
         let accessing = url.startAccessingSecurityScopedResource()
@@ -77,12 +131,15 @@ extension SequencerEngine {
             return nil
         }
         let toSave = patterns
-        guard let data = presetManager.encode(bpm: bpm, swing: swing, patterns: toSave,
+        guard let data = presetManager.encode(bpm: projectBPM, swing: swing, patterns: toSave,
                                               instruments: rack.channels,
                                               masterVolume: rack.masterVolume,
-                                              song: song,
+                                              song: songForSaving,
                                               audioLoops: loops, timeSignature: timeSignature,
-                                              switchOnBar: switchOnBar) else {
+                                              switchOnBar: switchOnBar,
+                                              showsArrangement: workspaceState.showsArrangement, layout: workspaceState.layout.rawValue, linearMIDI: linearMIDI.tracks,
+                                              automationOpen: automationOpenForSaving, arrangement: arrangementModel,
+                                              looperPedal: controllers.projectPedal) else {
             lastErrorMessage = strings.errPresetEncode
             return nil
         }
@@ -109,18 +166,24 @@ extension SequencerEngine {
             }
         }
         guard !pending.isEmpty else {
-            let data = presetManager.encode(bpm: bpm, swing: swing, patterns: toSave,
+            let data = presetManager.encode(bpm: projectBPM, swing: swing, patterns: toSave,
                                             instruments: rack.channels, masterVolume: rack.masterVolume,
-                                            song: song, audioLoops: ready, timeSignature: timeSignature,
-                                            switchOnBar: switchOnBar)
+                                            song: songForSaving, audioLoops: ready, timeSignature: timeSignature,
+                                            switchOnBar: switchOnBar,
+                                              showsArrangement: workspaceState.showsArrangement, layout: workspaceState.layout.rawValue, linearMIDI: linearMIDI.tracks,
+                                              automationOpen: automationOpenForSaving, arrangement: arrangementModel,
+                                              looperPedal: controllers.projectPedal)
             if data == nil { lastErrorMessage = strings.errPresetEncode }
             done(data); return
         }
         // Modellstand jetzt (Main) — ohne Loops; die kommen im Hintergrund dazu.
-        guard let base = presetManager.encode(bpm: bpm, swing: swing, patterns: toSave,
+        guard let base = presetManager.encode(bpm: projectBPM, swing: swing, patterns: toSave,
                                               instruments: rack.channels, masterVolume: rack.masterVolume,
-                                              song: song, audioLoops: [], timeSignature: timeSignature,
-                                              switchOnBar: switchOnBar) else {
+                                              song: songForSaving, audioLoops: [], timeSignature: timeSignature,
+                                              switchOnBar: switchOnBar,
+                                              showsArrangement: workspaceState.showsArrangement, layout: workspaceState.layout.rawValue, linearMIDI: linearMIDI.tracks,
+                                              automationOpen: automationOpenForSaving, arrangement: arrangementModel,
+                                              looperPedal: controllers.projectPedal) else {
             lastErrorMessage = strings.errPresetEncode
             done(nil); return
         }
@@ -149,19 +212,58 @@ extension SequencerEngine {
     }
 
     /// Verstoß einer Datei gegen den Rack-Vertrag (v1.19.0), sonst nil.
+    /// Song mit Zellen in neuer Form (R1d, Codex R1d-5): seit dem Fall der Ladesperre die Eingangsprüfung, die sonst die
+    /// Befehle leisten — Quellen auf vorhandene Slots mit einer Spur der Zeile, Regionen im Abschnitt, keine doppelten Zellen,
+    /// Audio-Loops nur ganz, ohne Schnitt und in ihrer Taktart, Spurplätze je Abschnitt ungekürzt. Zellen in alter Form
+    /// behalten ihren bisherigen Vertrag (begrenzen statt ablehnen).
+    static func songRegionViolation(_ song: Song, patterns: [Pattern]) -> ((Str) -> String)? {
+        guard song.scenes.contains(where: { $0.rows.contains { !$0.isLegacyShaped } }) else { return nil }
+        // Grenzen, die `Song.clamp` beim Projektwechsel erzwingt (Codex 95-3): hier ablehnen statt Regionen still zu kürzen.
+        guard song.scenes.count <= Song.maxScenes else { return { $0.errSongRegions(Song.maxScenes + 1) } }
+        for (i, sc) in song.scenes.enumerated() {
+            let bad: (Str) -> String = { $0.errSongRegions(i + 1) }
+            guard SongScene.barRange.contains(sc.bars) else { return bad }
+            guard sc.rows.contains(where: { !$0.isLegacyShaped }) else { continue }
+            guard Set(sc.rows.map(\.row)).count == sc.rows.count else { return bad }
+            guard patterns.indices.contains(sc.pattern) else { return bad }
+            let meter = sc.meter ?? patterns[sc.pattern].timeSignature
+            for c in sc.rows where !c.isLegacyShaped {
+                for r in c.regions {
+                    guard patterns.indices.contains(r.pattern), r.from < sc.bars, (r.to ?? sc.bars) <= sc.bars else { return bad }
+                    // Ohne Spur der Zeile im Quell-Pattern (Codex 95-1: Spur gelöscht, Regionen bleiben für Undo stehen)
+                    // spielt die Region still — wie Layout und Tick sie behandeln, kein Grund zur Ablehnung.
+                    guard let t = patterns[r.pattern].tracks.first(where: { $0.row == c.row }) else { continue }
+                    if t.isAudioLoop, r.from != 0 || r.to != nil || r.cut || patterns[r.pattern].timeSignature != meter {
+                        return bad
+                    }
+                }
+            }
+        }
+        let layout = ArrangementLayout.build(song: song, patterns: patterns, fallbackPattern: 0)
+        for (i, cells) in layout.cells.enumerated() where Set(cells.map(\.trackID)).count > maxTracksPerPattern {
+            return { $0.errSongRegions(i + 1) }
+        }
+        return nil
+    }
+
     static func rackViolation(instruments: [InstrumentChannelData],
                               patterns: [Pattern]) -> ((Str) -> String)? {
         if instruments.count > InstrumentRack.maxChannels {
             let n = instruments.count
             return { $0.errPresetTooManyChannels(n, max: InstrumentRack.maxChannels) }
         }
-        let aux = Set(instruments.filter { $0.source.isAux }.map(\.id))
-        guard !aux.isEmpty else { return nil }
+        let aux = Set(instruments.filter { $0.source.isAux || $0.source.isBus }.map(\.id))   // Bus: v1.20.158
+        let linear = Set(instruments.filter { $0.source.isAudioLinear }.map(\.id))           // v1.20.177
+        guard !aux.isEmpty || !linear.isEmpty else { return nil }
         for p in patterns {
             for t in p.tracks {
                 if let id = t.output.channelID, aux.contains(id) {
                     let name = t.name
                     return { $0.errPresetTrackOnAux(name) }
+                }
+                if let id = t.output.channelID, linear.contains(id) {
+                    let name = t.name
+                    return { $0.errPresetTrackOnLinear(name) }
                 }
             }
         }
@@ -172,45 +274,80 @@ extension SequencerEngine {
     /// Returns true on success, false on decode failure (lastErrorMessage set).
     /// Invalid field values are clamped (B4) — no crash on manipulated presets.
     /// `startPattern`: danach dieser Platz (sonst bleibt der Index, falls gültig).
-    @discardableResult
-    func loadData(_ data: Data, startPattern: Int? = nil) -> Bool {
+    /// Vollständig geprüfter Stand einer Datei, noch nichts ersetzt (Codex 118 §.401, 125-4): Laden und Wiederherstellen
+    /// prüfen damit vor jedem Nebeneffekt.
+    struct PreparedProject {
+        var slots: [Pattern]
+        var tempo: (bpm: Double, swing: Double)?
+        var instruments: [InstrumentChannelData]
+        var master: Float
+        var song: Song
+        var loops: [AudioLoopFile]
+        var pedal: LooperPedal?
+        var meter: TimeSignature
+        var switchOnBar: Bool
+        var layout: WorkspaceState.Layout
+        var linearMIDI: [TrackData]
+        var automationOpen: Set<UUID>
+        var arrangement: ArrangementModel?
+        /// Verluste der Umwandlung eines Altsongs (nur mit Umschaltung), einmal nach der Übernahme gemeldet.
+        var conversion: ArrangementMigrationReport?
+        /// Platz, der nach der Übernahme spielt (aufgelöst wie in `replaceProject`, Codex 128-1).
+        var startSlot: Int
+    }
+
+    /// Datei lesen und prüfen, ohne etwas zu ersetzen. nil = Fehler (`lastErrorMessage` gesetzt).
+    func prepareProject(_ data: Data, startPattern: Int? = nil,
+                        arrangementMode: Bool = ArrangementSwitch.isOn) -> PreparedProject? {
         let loaded: [Pattern]
         var fileTempo: (bpm: Double, swing: Double)?
         var fileInstruments: [InstrumentChannelData] = []
         var fileMaster: Float = 1
         var fileSong = Song()
         var fileLoops: [AudioLoopFile] = []
+        var filePedal: LooperPedal?
         var fileMeter = TimeSignature.common
         var fileSwitchOnBar = false              // ältere Dateien: Ende Spur 1 (E3)
+        var fileLayout = WorkspaceState.Layout.pattern   // ältere Dateien: Pattern-Ansicht
+        var fileLinearMIDI: [TrackData] = []
+        var fileAutomationOpen: Set<UUID> = []
+        var fileArrangement: ArrangementModel?
         switch presetManager.decode(data) {
         case .success(.modern(let file)):
             loaded    = file.patterns
             fileTempo = PresetManager.validTempo(bpm: file.bpm, swing: file.swing)
-            fileInstruments = file.instruments ?? []
+            fileInstruments = (file.instruments ?? []).filter { !$0.source.isAudioLinear }
+                + (file.linearChannels ?? []).filter { $0.source.isAudioLinear }
             fileMaster = file.masterVolume ?? 1
             fileSong = file.song ?? Song()
             fileLoops = file.audioLoops ?? []
+            filePedal = file.looperPedal
             fileMeter = (file.timeSignature ?? .common).clamped
             fileSwitchOnBar = file.patternSwitch == "bar"
+            fileLayout = file.layout.flatMap(WorkspaceState.Layout.init(rawValue:))
+                ?? (file.view == WorkspaceState.arrangementKey ? .split : .pattern)
+            fileLinearMIDI = file.linearMIDI ?? []
+            fileAutomationOpen = Set(file.automationOpen ?? [])
+            fileArrangement = file.arrangement
         case .success(.legacy(let legacy)):
             // Legacy format: bpm and swing are not serialized — preserve current values.
             loaded = legacy
         case .failure(let error):
             lastErrorMessage = strings.errPresetLoad(PresetManager.describe(error))
-            return false
+            return nil
         }
         // Die App arbeitet mit 16 Pattern-Slots (A–P; bis v1.13.19 A–D). Eine Datei ohne Pattern
         // ist kein gültiges Preset; fehlende Slots werden mit leeren Patterns aufgefüllt,
         // damit kein Pattern-Index ins Leere zeigt.
         guard !loaded.isEmpty else {
             lastErrorMessage = strings.errPresetLoad(strings.errPresetNoPatterns)
-            return false
+            return nil
         }
         // Rack-Vertrag (v1.19.0): höchstens `maxChannels` Kanäle — vor jeder Änderung abgelehnt
         // statt still gekürzt (Aux belegen Plätze); keine Spur zeigt auf einen Aux.
         if let reason = Self.rackViolation(instruments: fileInstruments, patterns: loaded) {
             lastErrorMessage = strings.errPresetLoad(reason(strings))
-            return false
+            return nil
         }
         var slots = loaded
         let slotNames = Pattern.slotNames
@@ -218,7 +355,116 @@ extension SequencerEngine {
         while slots.count < slotNames.count { slots.append(Pattern(name: slotNames[slots.count])) }
         // Zeilen (v1.18.6): ältere Dateien und aufgefüllte Plätze bekommen sie nach Zeilennummer.
         Pattern.assignMissingRows(slots)
+        // Frühere Versionen ließen beim Löschen den Kanal samt Material zurück.
+        // Pro verwaistem Kanal eine stumme Zeile, bevorzugt in allen Patterns mit Platz.
+        let owners = Set(slots.flatMap(\.tracks).filter(\.isAudioLoop).compactMap(\.instrumentID))
+        for c in fileInstruments where c.audioLoop != nil && !owners.contains(c.id) {
+            let row = UUID()
+            let targets = slots.filter { $0.tracks.count < Self.maxTracksPerPattern }
+            guard !targets.isEmpty else { lastErrorMessage = strings.loopRecoveryFull; return nil }
+            for p in targets {
+                let t = TrackData(name: c.name, midiChannel: 1, row: row, lane: LaneData())
+                t.output = .audioLoop(c.id)
+                t.isMuted = true
+                p.tracks.append(t)
+            }
+        }
+        // Regionen im Song (R1d): vor jeder Änderung prüfen, mit der Taktart, die die Patterns gleich bekommen.
+        for p in slots where !p.timeSignatureFromFile { p.timeSignature = fileMeter }
+        if let reason = Self.songRegionViolation(fileSong, patterns: slots) {
+            lastErrorMessage = strings.errPresetLoad(reason(strings))
+            return nil
+        }
+        // Arrangement der Datei (Z2a-3b, Codex 125): Modell und Spurplätze je Clip ungekürzt — vor jeder Ersetzung, kein
+        // Rückfall, keine Kürzung. Das Nahtrecht wirkt erst in der Wiedergabe gegen den Nachlauf (Codex 126).
+        if let a = fileArrangement {
+            if let reason = arrangementViolation(a, slots: slots, linearMIDI: fileLinearMIDI, channels: fileInstruments,
+                                                 projectBPM: fileTempo?.bpm ?? projectBPM) {
+                lastErrorMessage = strings.errPresetLoad("arrangement: \(reason)")
+                return nil
+            }
+        }
+        // Altsong als Arrangement (Umschaltung, Codex 118 §.401): Länge wie bisher gespielt, Verluste gemeldet; nicht
+        // darstellbar → Fehler vor der Ersetzung.
+        var conversion: ArrangementMigrationReport?
+        let startSlot = startPattern.flatMap { slots.indices.contains($0) ? $0 : nil }
+            ?? (slots.indices.contains(currentPatternIndex) ? currentPatternIndex : 0)
+        if arrangementMode, fileArrangement == nil {
+            do {
+                // Ohne Abschnitte spielte bisher die Taktart des Startplatzes (`syncMeter`), nicht die Dateivorgabe.
+                let (model, report) = try ArrangementModel.convertLegacy(
+                    song: fileSong, patterns: slots, projectMeter: slots[startSlot].timeSignature, projectBPM: fileTempo?.bpm ?? projectBPM,
+                    linearMIDI: fileLinearMIDI, channels: fileInstruments)
+                if let reason = arrangementViolation(model, slots: slots, linearMIDI: fileLinearMIDI,
+                                                     channels: fileInstruments, projectBPM: fileTempo?.bpm ?? projectBPM) {
+                    lastErrorMessage = strings.errPresetLoad("arrangement: \(reason)")
+                    return nil
+                }
+                fileArrangement = model
+                conversion = report
+                fileSong = Song(enabled: fileSong.enabled)
+            } catch {
+                lastErrorMessage = strings.errPresetLoad("arrangement: \(error)")
+                return nil
+            }
+        }
+        return PreparedProject(slots: slots, tempo: fileTempo, instruments: fileInstruments, master: fileMaster,
+                               song: fileSong, loops: fileLoops, pedal: filePedal, meter: fileMeter, switchOnBar: fileSwitchOnBar,
+                               layout: fileLayout, linearMIDI: fileLinearMIDI, automationOpen: fileAutomationOpen,
+                               arrangement: fileArrangement, conversion: conversion, startSlot: startSlot)
+    }
 
+    /// Prüfung eines Arrangements aus einer Datei gegen die eingehenden Patterns und linearen Daten; nil = gültig.
+    func arrangementViolation(_ a: ArrangementModel, slots: [Pattern], linearMIDI: [TrackData],
+                              channels: [InstrumentChannelData], projectBPM: Double) -> String? {
+        do { try a.validate(patternCount: slots.count) } catch { return "\(error)" }
+        for c in a.clips where slots[c.pattern].tracks.count > Self.maxTracksPerPattern {
+            return "pattern \(Pattern.slotNames[c.pattern]) has more tracks than one pass can play"
+        }
+        return nil
+    }
+
+    /// Inhaltsende aus eingehenden Daten (nicht aus dem offenen Rack): MIDI-Regionen und Audio über die Tempokarte des
+    /// Arrangements im Projekttempo, ohne EXT- oder Aufnahmereserve (Codex 125-6).
+    static func preparedContentEnd(linearMIDI: [TrackData], channels: [InstrumentChannelData],
+                                   arrangement a: ArrangementModel, projectBPM: Double) -> Double {
+        var end = 0.0
+        for t in linearMIDI where t.lane.isLinear {
+            for r in t.lane.regions { end = max(end, Double(r.end) / Double(MIDITime.ticksPerPulse)) }
+        }
+        var pts = a.tempi.map { (pulse: $0.pulse, bpm: $0.bpm) }
+        if let f = pts.first, f.pulse > 0 { pts.insert((0, projectBPM), at: 0) }
+        let map = pts.isEmpty ? nil : TempoMap(version: 0, tempi: pts)
+        for ch in channels {
+            guard case .audioLinear(let st) = ch.source else { continue }
+            for r in st.regions where r.sampleRate.isFinite && r.sampleRate >= 1 && r.start.isFinite && r.length > 0 {
+                let seconds = Double(r.length) / r.sampleRate
+                let e = map.map { $0.pulse(atSeconds: $0.seconds(atPulse: r.start) + seconds) }
+                    ?? r.start + seconds / TempoMap.secondsPerPulse(bpm: max(1, projectBPM))
+                if e.isFinite { end = max(end, e) }
+            }
+        }
+        return end
+    }
+
+    /// Loads a preset from raw JSON data.
+    /// Returns true on success, false on decode failure (lastErrorMessage set).
+    /// Invalid field values are clamped (B4) — no crash on manipulated presets.
+    /// `startPattern`: danach dieser Platz (sonst bleibt der Index, falls gültig).
+    @discardableResult
+    func loadData(_ data: Data, startPattern: Int? = nil, arrangementMode: Bool = ArrangementSwitch.isOn) -> Bool {
+        // Grenze der Ersetzung (R9i-03): keine Aufnahme, die nicht ausdrücklich bestätigt ist.
+        guard !rack.linear.busyBeyondAccepted else { lastErrorMessage = strings.linearBusyReplace; return false }
+        guard !performanceBlocksReplacement() else { return false }   // Mitschrift entscheidet erst beim Stopp (R36-04)
+        guard let prepared = prepareProject(data, startPattern: startPattern, arrangementMode: arrangementMode) else { return false }
+        return installPreparedProject(prepared)
+    }
+
+    /// Einen vorbereiteten Stand einsetzen: erst jetzt anhalten, dann im Besitz des ruhenden Transports alles zusammen.
+    func installPreparedProject(_ p: PreparedProject) -> Bool {
+        // Unmittelbar vor dem Anhalten (Codex 126): eine seit der Vorbereitung begonnene Mitschrift entscheidet erst.
+        guard !performanceBlocksReplacement() else { return false }
+        guard !rack.linear.busyBeyondAccepted else { lastErrorMessage = strings.linearBusyReplace; return false }
         stop()
         // Projektwechsel nur unter dem Besitz des ruhenden Transports (Codex R12-05/R13-01):
         // Zwischenstände (Song, Rack, Startpattern) bereiten keine EXT-Sitzung vor; erst der fertige
@@ -226,26 +472,43 @@ extension SequencerEngine {
         // auf einen Tick, der Master hat im selben Moment neu gestartet), wird der Wechsel
         // abgelehnt — das offene Projekt bleibt unverändert, nichts wird ohne Besitz ersetzt.
         let done = withQuiescentTransport(rearmExternal: true) {
-            replaceProject(slots: slots, tempo: fileTempo, meter: fileMeter, switchOnBar: fileSwitchOnBar,
-                           song: fileSong, instruments: fileInstruments, master: fileMaster, loops: fileLoops,
-                           startPattern: startPattern)
+            // Fokus aus dem gespeicherten Modus (Plan A3, Codex A-8): Song an → Arrangement, sonst Editor; der Bereich mit
+            // Fokus wird sichtbar.
+            let songFocus = p.song.enabled
+            workspaceState.layout = songFocus ? (p.layout == .pattern ? .split : p.layout)
+                                              : (p.layout == .arrangement ? .split : p.layout)
+            workspaceState.setFocusQuietly(songFocus ? .arrangement : .editor)
+            workspaceState.automationOpen = []
+            pendingFocusSong = nil
+            replaceProject(slots: p.slots, tempo: p.tempo, meter: p.meter, switchOnBar: p.switchOnBar,
+                           song: p.song, instruments: p.instruments, master: p.master, loops: p.loops, pedal: p.pedal,
+                           startPattern: p.startSlot, linearMIDI: p.linearMIDI, arrangement: p.arrangement)
+            workspaceState.automationOpen = p.automationOpen
         }
         guard done else {
             lastErrorMessage = strings.errPresetLoad(strings.errTransportBusy)
             return false
+        }
+        // Einmal je Übernahme (Codex 118 §.401): verlorene Zeilenabweichungen und Bindungen getrennt.
+        if let r = p.conversion, !r.rowLosses.isEmpty || !r.bindingLosses.isEmpty {
+            showTransportHint(strings.arrangementConversionLosses(rows: Set(r.rowLosses.map(\.scene)).count,
+                                                                  bindings: r.bindingLosses.count))
         }
         return true
     }
 
     private func replaceProject(slots: [Pattern], tempo fileTempo: (bpm: Double, swing: Double)?, meter fileMeter: TimeSignature,
                                 switchOnBar fileSwitchOnBar: Bool, song fileSong: Song, instruments fileInstruments: [InstrumentChannelData],
-                                master fileMaster: Float, loops fileLoops: [AudioLoopFile], startPattern: Int?) {
+                                master fileMaster: Float, loops fileLoops: [AudioLoopFile], pedal: LooperPedal?, startPattern: Int?,
+                                linearMIDI fileLinearMIDI: [TrackData] = [], arrangement: ArrangementModel? = nil) {
         cancelInteractionSession()
+        resetProjectPedal()
         // Undo-Einträge und Learn-Ziel gehören zum abgelösten Projekt.
         undoManager?.removeAllActions()
         learnTarget = nil
         if let sp = startPattern, slots.indices.contains(sp) { currentPatternIndex = sp }
         if !slots.indices.contains(currentPatternIndex) { currentPatternIndex = 0 }
+        transportState.editedPatternIndex = currentPatternIndex   // neues Projekt: Editor zeigt, was spielt (Plan A1)
         if let t = fileTempo {
             bpm   = t.bpm
             swing = t.swing
@@ -258,20 +521,37 @@ extension SequencerEngine {
             for track in pattern.tracks { track.clampToValidRanges() }
         }
         patterns = slots
+        for t in fileLinearMIDI { t.clampToValidRanges() }
+        replaceLinearMIDI(fileLinearMIDI)
         pendingMetersReset()
         replaceSwitchOnBar(fileSwitchOnBar)
         replaceSong(fileSong)
         // Das Rack gehört zum Projekt: Kanäle ersetzen, Plug-ins laden (asynchron).
-        rack.replaceAll(fileInstruments, masterVolume: fileMaster)
+        let legacy = fileInstruments.filter { $0.audioLoop != nil && $0.looperPedal != nil }
+        let assignment = pedal ?? legacy.first?.looperPedal
+        var channels = fileInstruments
+        for i in channels.indices { channels[i].looperPedal = nil }
+        rack.replaceAll(channels, masterVolume: fileMaster)
         bindLegacyEffectTargets()
         let lostLoops = rack.restoreLoops(fileLoops)
-        loadWarning = lostLoops > 0 ? strings.errLoopRestore(lostLoops) : nil
+        let reset = fileInstruments.filter { $0.out != nil && rack.channel($0.id)?.out == nil }.map(\.name)
+        var warnings: [String] = []
+        let target = legacy.first?.id ?? currentPattern.tracks.first(where: { $0.isAudioLoop })?.instrumentID
+        installProjectPedal(assignment, target: target)
+        if legacy.contains(where: { $0.looperPedal != assignment }) { warnings.append(strings.pedalMigration) }
+        if lostLoops > 0 { warnings.append(strings.errLoopRestore(lostLoops)) }
+        if !reset.isEmpty { warnings.append(strings.outputReset(reset.joined(separator: ", "))) }
+        loadWarning = warnings.isEmpty ? nil : warnings.joined(separator: "\n")
         // $patterns fired when patterns was replaced above → rebuildAllTrackSubs.
         hasUnsavedChanges = false
         // Slice G: alle ViewModels verwerfen — die geladenen Tracks sind neue Instanzen
         // (auch bei gleicher UUID, z. B. beim erneuten Öffnen derselben Datei).
         resetVMCache()
+        replaceDocumentArrangement(arrangement, DocumentReplaceToken())   // Dateipaar (Z2a-3b); Altdatei: Songmodus
+        songState.punch = false
+        songState.startBar = 0       // keine Startlage aus dem vorigen Dokument (Codex 123-7)
         documentEpoch &+= 1          // anderes Dokument: offene Speicherrückrufe gelten nicht mehr
+        regionSelection.clear()      // Kennungen gehören zum vorigen Dokument (Codex 162-5)
         dropAllFreezes()
         _midiRecorder?.structureDidChange()   // Take des alten Dokuments verwerfen (R28-03)
         syncMeter()
@@ -283,10 +563,19 @@ extension SequencerEngine {
     /// (v1.16.1): der Dialog zuerst, dann Kodieren ohne Main-Blockade, dann Schreiben.
     func savePreset(_ done: ((Bool) -> Void)? = nil) {
         let s = Str(UserDefaults.standard.string(forKey: "appLanguage") ?? "en")
-        guard let url = presetManager.chooseSaveURL(
-            title: s.saveDialogTitle,
-            suggestedName: currentPresetURL?.lastPathComponent ?? s.defaultPreset
-        ) else { done?(false); return }   // user cancelled
+        var chosen: URL?
+        #if DEBUG
+        if let pick = _chooseSaveURL { chosen = pick() } else {
+            chosen = presetManager.chooseSaveURL(title: s.saveDialogTitle,
+                                                 suggestedName: currentPresetURL?.lastPathComponent ?? s.defaultPreset,
+                                                 current: currentPresetURL)
+        }
+        #else
+        chosen = presetManager.chooseSaveURL(title: s.saveDialogTitle,
+                                             suggestedName: currentPresetURL?.lastPathComponent ?? s.defaultPreset,
+                                             current: currentPresetURL)
+        #endif
+        guard let url = chosen else { done?(false); return }   // user cancelled
         write(to: url, scoped: false) { [weak self] ok in
             if ok, let self {
                 self.currentPresetURL = url
@@ -306,6 +595,7 @@ extension SequencerEngine {
     private func write(to url: URL, scoped: Bool, _ done: ((Bool) -> Void)?) {
         guard !saveInFlight else { done?(false); return }
         saveInFlight = true
+        flushAutomationSessions(keepOpen: true)            // vor dem Stand der Änderungen (R20-01)
         let epoch = presetEditorState.changeEpoch
         let document = documentEpoch
         saveDataAsync { [weak self] encoded in
@@ -346,7 +636,33 @@ extension SequencerEngine {
     }
 
     /// Ungespeicherte Änderungen: fragen, ggf. speichern, dann `proceed` (Main).
-    private func confirmDiscardOrSave(message: String, then proceed: @escaping () -> Void) {
+    private func confirmDiscardOrSave(message: String, settled: Bool = false, then proceedReplace: @escaping () -> Void) {
+        guard !performanceBlocksReplacement() else { return }   // vor der Frage (R36-04)
+        guard settleMIDIRecordingForReplacement() else { return }
+        flushAutomationSessions(keepOpen: false)           // Automationsdurchgänge zählen für die Frage (R19-05)
+        // Bleibt das Dokument (Abbruch, Dateiauswahl abgebrochen, Speichern gescheitert): Schreiben wieder frei (R21-04).
+        let doc = documentEpoch
+        let unblockIfKept: () -> Void = { [weak self] in
+            guard let self, self.documentEpoch == doc else { return }
+            self.automationWritingBlocked = false
+        }
+        // Nach Dialog und Speichern erneut: eine inzwischen begonnene Mitschrift hält den Wechsel an (R36-04).
+        let proceed: () -> Void = { [weak self] in
+            guard let self, !self.performanceBlocksReplacement() else { unblockIfKept(); return }
+            proceedReplace(); unblockIfKept()
+        }
+        // Laufende Aufnahme der linearen Spuren zuerst abschließen: ihre Takes gehören in dieses Projekt und
+        // zählen für die Frage nach dem Speichern (R9e-06).
+        if !settled, rack.linear.isRecording {
+            // Der Auftrag gilt für das Dokument, in dem er begann — auch über die Wartezeit (R9j-03).
+            let document = documentEpoch
+            rack.linear.settle { [weak self] ok in
+                guard let self, self.documentEpoch == document else { return }
+                guard ok || self.confirmUnsettledRecording() else { unblockIfKept(); return }
+                self.confirmDiscardOrSave(message: message, settled: true, then: proceedReplace)
+            }
+            return
+        }
         guard hasUnsavedChanges else { proceed(); return }
         let s = Str(UserDefaults.standard.string(forKey: "appLanguage") ?? "en")
         let alert = NSAlert()
@@ -361,11 +677,13 @@ extension SequencerEngine {
             // geändert → Projekt behalten (R13-03).
             let document = documentEpoch
             savePresetInPlace { [weak self] ok in
-                guard let self, ok, self.documentEpoch == document, !self.hasUnsavedChanges else { return }
+                guard let self, ok, self.documentEpoch == document, !self.hasUnsavedChanges else { unblockIfKept(); return }
+                // Während des Speicherns wieder scharfgeschaltet: nicht ersetzen (R9f-02).
+                guard !self.rack.linear.busyBeyondAccepted else { self.showTransportHint(self.strings.linearBusyReplace); return }
                 proceed()
             }
         case .alertSecondButtonReturn: proceed()   // discard
-        default: return                            // cancel
+        default: unblockIfKept(); return           // cancel
         }
     }
 
@@ -374,7 +692,7 @@ extension SequencerEngine {
         confirmDiscardOrSave(message: s.unsavedMessage) { [weak self] in
             guard let self else { return }
             do {
-                guard let result = try self.presetManager.runOpenPanel(title: s.loadDialogTitle)
+                guard let result = try self.presetManager.runOpenPanel(title: s.loadDialogTitle, current: self.currentPresetURL)
                 else { return }   // user cancelled
                 if self.loadData(result.data) {
                     self.currentPresetURL = result.url
@@ -401,29 +719,51 @@ extension SequencerEngine {
         }
     }
 
+    /// Programmstart (Codex 118 §.405): das leere Startdokument ist ein neues Projekt im Modus des Schalters.
+    func prepareLaunchDocument() {
+        guard ArrangementSwitch.isOn, arrangementModel == nil, currentPresetURL == nil, !hasUnsavedChanges else { return }
+        _ = resetToNewProject()
+    }
+
     /// „Neu“ wie Laden nur unter dem Besitz des ruhenden Transports (Codex R14-03); sonst nichts
     /// ersetzt (false). Der vorausgehende Stopp kann den alten Transport schon angehalten haben.
     @discardableResult
     func resetToNewProject() -> Bool {
+        guard !rack.linear.busyBeyondAccepted else { lastErrorMessage = strings.linearBusyReplace; return false }
+        guard !performanceBlocksReplacement() else { return false }
         stop()
         return withQuiescentTransport(rearmExternal: true) { replaceWithNewProject() }
     }
 
     private func replaceWithNewProject() {
+        resetProjectPedal()
         cancelInteractionSession()
         undoManager?.removeAllActions()
         learnTarget = nil
         bpm      = 120.0
         swing    = 50.0
-        patterns = Pattern.defaultSlots()
+        patterns = Pattern.defaultSlots(trackCount: 0)   // leer wie Logic (v1.20.473, Stephan)
         replaceTimeSignature(.common)
         replaceSwitchOnBar(true)                 // neue Projekte: nächster Taktstrich (E3)
-        replaceSong(Song())
+        workspaceState.layout = .split           // neue Projekte: Arrangement oben, Pattern unten (Plan A2)
+        workspaceState.setFocusQuietly(.arrangement)   // passt zu `enabled` des neuen Songs (A3)
+        workspaceState.automationOpen = []
+        pendingFocusSong = nil
+        var freshSong = Song()
+        freshSong.enabled = true                 // Fokus im Arrangement: Play spielt den Song (Plan A3)
+        replaceSong(freshSong)
+        replaceLinearMIDI([])
         rack.replaceAll([])
         currentPatternIndex = 0
+        transportState.editedPatternIndex = 0
         currentPresetURL    = nil
         hasUnsavedChanges   = false
+        // Neues Dokument im Modus des Schalters (Codex 118 §.405): leeres Arrangement.
+        replaceDocumentArrangement(ArrangementSwitch.isOn ? ArrangementModel() : nil, DocumentReplaceToken())
+        songState.punch = false
+        songState.startBar = 0
         documentEpoch &+= 1
+        regionSelection.clear()
         dropAllFreezes()
         _midiRecorder?.structureDidChange()
         // $patterns fired when patterns was replaced above →
@@ -459,7 +799,7 @@ extension SequencerEngine {
     func copyCurrentPattern() {
         let s = Str(UserDefaults.standard.string(forKey: "appLanguage") ?? "en")
         do {
-            clipboard = try JSONDecoder().decode(Pattern.self, from: try JSONEncoder().encode(currentPattern))
+            clipboard = try JSONDecoder().decode(Pattern.self, from: try JSONEncoder().encode(editedPattern))
         } catch {
             // Nicht still den alten Inhalt behalten (R28c-04): leeren und den Grund zeigen.
             clipboard = nil
@@ -477,12 +817,12 @@ extension SequencerEngine {
             showTransportHint(s0.patternPasteFailed(PresetManager.describe(error)))
             return
         }
-        copy.name = currentPattern.name   // Namen A/B/C/D behalten
+        copy.name = editedPattern.name   // Namen A/B/C/D behalten
         // Frische Track-/Lane-Identitäten: der JSON-Roundtrip behält die UUIDs der Quelle.
         // Ohne neue IDs teilten sich Quell- und Ziel-Pattern ViewModels und ForEach-IDs.
         copy.tracks = copy.tracks.map { $0.freshCopy() }
         let s = Str(UserDefaults.standard.string(forKey: "appLanguage") ?? "en")
-        if !replacePatternUndoable(at: currentPatternIndex, with: copy, actionName: s.pastePattern) {
+        if !replacePatternUndoable(at: editedPatternIndex, with: copy, actionName: s.pastePattern) {
             // Nicht modal in der Statusleiste: die Wiedergabe läuft (Taktvertrag „nur im Stillstand“).
             showTransportHint(s.patternStopFirst)
         }
@@ -521,8 +861,13 @@ extension SequencerEngine {
                     .prefix(80).map { AssistantContext.Param(name: $0.name, address: $0.address) }
             }
             ch.effects = $0.effects.map(\.name)
+            ch.sends = $0.sends.map { snd in
+                AssistantContext.Send(bus: snd.bus, busName: rack.channel(snd.bus)?.name ?? "?",
+                                      decibels: snd.level > 0 ? 20 * log10(Double(snd.level)) : -96, pre: snd.pre)
+            }
             return ch
         }
+        c.busses = rack.busChannels.map { AssistantContext.Bus(id: $0.id, name: $0.name, effects: $0.effects.map(\.name)) }
         c.installed = rack.installedInstruments().map {
             AssistantContext.Installed(label: "\($0.manufacturer): \($0.ref.name)", ref: $0.ref)
         }
@@ -531,7 +876,7 @@ extension SequencerEngine {
         }
         c.freeChannels = max(0, InstrumentRack.maxChannels - rack.channels.count)
         c.document = documentEpoch
-        c.tempo = bpm
+        c.tempo = projectBPM
         c.swing = (swing - 50) * 4
         c.meter = currentPattern.timeSignature
         c.patternMeters = patterns.indices.map { intendedMeter(at: $0) }
@@ -557,16 +902,23 @@ extension SequencerEngine {
     /// Vorschlag zurück, wird nichts ersetzt (`cancelled`). Gesichert muss genau das Dokument
     /// sein, das bei der Rückfrage offen war (`documentEpoch`).
     func adoptAssistantProject(_ data: Data, fingerprint: String, instruments: [AssistantInstrumentPlan] = [],
-                               keep: Set<UUID>? = nil,
+                               routing: AssistantRouting = .init(), keep: Set<UUID>? = nil,
                                isWanted: @escaping () -> Bool,
                                done: @escaping (AssistantAdoptOutcome) -> Void) {
+        guard !performanceBlocksReplacement() else { done(.cancelled); return }
+        flushAutomationSessions(keepOpen: false)           // Automationsdurchgänge zählen für die Frage (R20-04)
         let document = documentEpoch
+        let outerDone = done
+        let done: (AssistantAdoptOutcome) -> Void = { [weak self] outcome in
+            if let self, self.documentEpoch == document { self.automationWritingBlocked = false }   // R21-04
+            outerDone(outcome)
+        }
         let proceed: () -> Void = { [weak self] in
             guard let self else { done(.cancelled); return }
             guard isWanted() else { done(.cancelled); return }
             guard self.documentEpoch == document,
                   self.assistantContext().keepingChannels(keep).fingerprint(for: .newProject) == fingerprint else { done(.changed); return }
-            if self.loadAssistantProject(data, instruments: instruments, keep: keep) { done(.adopted) }
+            if self.loadAssistantProject(data, instruments: instruments, routing: routing, keep: keep) { done(.adopted) }
             else { done(self.lastErrorMessage == self.strings.errPresetLoad(self.strings.errTransportBusy) ? .busy : .failed) }
         }
         guard isWanted() else { done(.cancelled); return }
@@ -598,7 +950,10 @@ extension SequencerEngine {
     /// Instrumentenkanäle (samt zugehöriger Aux) mit ihrem aktuellen Klangzustand; Loop-Kanäle
     /// gehören zum alten Projekt. Danach ungesichert ohne Datei, Pattern A gewählt.
     @discardableResult
-    func loadAssistantProject(_ data: Data, instruments plans: [AssistantInstrumentPlan] = [], keep: Set<UUID>? = nil) -> Bool {
+    func loadAssistantProject(_ data: Data, instruments plans: [AssistantInstrumentPlan] = [], routing: AssistantRouting = .init(),
+                              keep: Set<UUID>? = nil) -> Bool {
+        // Ersetzt das Dokument: nicht, solange eine Aufnahme der linearen Spuren läuft (R9f-01).
+        guard !rack.linear.busyBeyondAccepted else { lastErrorMessage = strings.linearBusyReplace; return false }
         guard case .success(.modern(var file)) = presetManager.decode(data) else {
             lastErrorMessage = strings.errPresetEncode
             return false
@@ -609,7 +964,7 @@ extension SequencerEngine {
         var kept = rack.channels.filter { ch in
             if ch.source.isInstrument { return instruments.contains(ch.id) }
             if let a = ch.auxInput { return instruments.contains(a.channel) }
-            return false
+            return ch.source.isBus                  // Busse (v1.20.158) bleiben: Hall und Delay gehören zum Mixer
         }
         // Belegungen des Assistenten (v1.20.70): anderes Instrument ersetzt den Klang, gleiches behält
         // ihn; neue Kanäle mit der im Rezept vergebenen Kennung. Der Klang folgt beim Laden.
@@ -623,6 +978,22 @@ extension SequencerEngine {
                 ch.effects = plan.effects ?? []
                 kept.append(ch)
             }
+        }
+        // Busse und Sends (v1.20.160): neue Busse hinten, Sends je Kanal (gleicher Bus ersetzt).
+        for bus in routing.busses {
+            if let i = kept.firstIndex(where: { $0.id == bus.channelID && $0.source.isBus }) {
+                if let fx = bus.effects { kept[i].effects = fx }
+            } else if bus.isNew, kept.count < InstrumentRack.maxChannels {
+                var ch = InstrumentChannelData(name: bus.name, source: .bus)
+                ch.id = bus.channelID
+                ch.effects = bus.effects ?? []
+                kept.append(ch)
+            }
+        }
+        let busIDs = Set(kept.filter { $0.source.isBus }.map(\.id))
+        for i in kept.indices where !kept[i].source.isBus {
+            guard let sends = routing.sends(for: kept[i].id, from: kept[i].sends) else { continue }
+            kept[i].sends = sends.filter { busIDs.contains($0.bus) }
         }
         file.instruments = kept.isEmpty ? nil : kept
         file.masterVolume = kept.isEmpty ? nil : rack.masterVolume
@@ -643,7 +1014,8 @@ extension SequencerEngine {
     /// Spur n des Ziels (sonst eines anderen Patterns, sonst eine neue); Identitäten sind frisch.
     /// Takt und EXT-Start wie bei jedem Patterntausch über `installPattern` (R11-03).
     func adoptAssistantPattern(_ data: Data, at slot: Int, fingerprint: String,
-                               instruments plans: [AssistantInstrumentPlan] = []) -> AssistantAdoptOutcome {
+                               instruments plans: [AssistantInstrumentPlan] = [],
+                               routing: AssistantRouting = .init()) -> AssistantAdoptOutcome {
         guard patterns.indices.contains(slot) else { return .failed }
         guard assistantContext().fingerprint(for: .pattern(slot)) == fingerprint else { return .changed }
         guard let decoded = try? JSONDecoder().decode(Pattern.self, from: data) else { return .failed }
@@ -656,20 +1028,14 @@ extension SequencerEngine {
         // Zeilen nach Namen (v1.20.85): „Kick“ übernimmt die Zeile der Kick der anderen Patterns.
         Pattern.assignRowsByName([decoded], known: Pattern.rowsByName([patterns[slot]] + patterns))
         decoded.nextTrackOrdinal = decoded.tracks.count + 1
-        let old = patterns[slot]
         // Kanäle vorab prüfen (R26-01): alle bestehenden da, Platz für alle neuen — sonst nichts ändern.
-        guard canApplyAssistantInstruments(plans) else { return .changed }
+        guard canApplyAssistantInstruments(plans, routing: routing) else { return .changed }
         // Vorher/Nachher als beabsichtigte Taktart, auch wenn sie noch vorgemerkt ist (R12-06).
         // Ganzes Pattern nur im Stillstand (v1.20.65). Rack-Belegung, Pattern und Snapshot unter
-        // demselben Transportbesitz (R26-01). Rack-Änderungen haben kein Undo (Schreibwege-Vertrag).
-        guard installPattern(decoded, at: slot, select: true, prepare: { [plans] in self.applyAssistantInstruments(plans) }) else {
+        // demselben Transportbesitz (R26-01). Neu angelegte KI-Kanäle bleiben bei Undo bestehen (Schreibwege-Vertrag).
+        guard replacePatternUndoable(at: slot, with: decoded, actionName: strings.assistantUndoPattern,
+                                     select: true, prepare: { self.applyAssistantInstruments(plans, routing: routing) }) else {
             return isPlaying ? .meterWhilePlaying : .busy
-        }
-        if let um = undoManager {
-            registerReversibleUndo(um: um, target: self, actionName: strings.assistantUndoPattern,
-                                   tag: .quiet,
-                                   forward: { $0.installPattern(decoded, at: slot) },
-                                   backward: { $0.installPattern(old, at: slot) })
         }
         return .adopted
     }
@@ -697,7 +1063,8 @@ extension SequencerEngine {
     /// bleiben (als Kopien mit ihrer Zeile), gleichnamige werden an ihrer Stelle ersetzt, genannte
     /// entfallen, neue kommen hinten dazu. Gilt nur für den Inhalt, den die KI gesehen hat.
     func adoptAssistantExtension(_ data: Data, at slot: Int, fingerprint: String, remove: [String] = [],
-                                 instruments plans: [AssistantInstrumentPlan] = []) -> AssistantAdoptOutcome {
+                                 instruments plans: [AssistantInstrumentPlan] = [],
+                                 routing: AssistantRouting = .init()) -> AssistantAdoptOutcome {
         guard patterns.indices.contains(slot) else { return .failed }
         guard assistantContext().fingerprint(for: .extendPattern(slot)) == fingerprint else { return .changed }
         guard let added = try? JSONDecoder().decode(Pattern.self, from: data),
@@ -726,32 +1093,47 @@ extension SequencerEngine {
         }
         guard merged.tracks.count <= RecipeCompiler.maxTracks else { return .failed }
         merged.nextTrackOrdinal = max(old.nextTrackOrdinal, merged.tracks.count + 1)
-        guard canApplyAssistantInstruments(plans) else { return .changed }
-        guard installPattern(merged, at: slot, select: true, prepare: { [plans] in self.applyAssistantInstruments(plans) }) else {
+        guard canApplyAssistantInstruments(plans, routing: routing) else { return .changed }
+        guard replacePatternUndoable(at: slot, with: merged, actionName: strings.assistantUndoPattern,
+                                     select: true, prepare: { self.applyAssistantInstruments(plans, routing: routing) }) else {
             return isPlaying ? .meterWhilePlaying : .busy
-        }
-        if let um = undoManager {
-            registerReversibleUndo(um: um, target: self, actionName: strings.assistantUndoPattern,
-                                   tag: .quiet,
-                                   forward: { $0.installPattern(merged, at: slot) },
-                                   backward: { $0.installPattern(old, at: slot) })
         }
         return .adopted
     }
 
     /// Alle Belegungen lassen sich einsetzen: bestehende Kanäle gibt es (als Instrumentenkanal),
     /// neue Kennungen sind frei und passen ins Rack, Effektketten passen in die Plätze.
-    func canApplyAssistantInstruments(_ plans: [AssistantInstrumentPlan]) -> Bool {
+    func canApplyAssistantInstruments(_ plans: [AssistantInstrumentPlan], routing: AssistantRouting = .init()) -> Bool {
         let new = plans.filter(\.isNew)
-        guard rack.channels.count + new.count <= InstrumentRack.maxChannels,
+        let newBusses = routing.busses.filter(\.isNew)
+        guard rack.channels.count + new.count + newBusses.count <= InstrumentRack.maxChannels,
               new.allSatisfy({ rack.channel($0.channelID) == nil }),
-              plans.allSatisfy({ ($0.effects?.count ?? 0) <= InstrumentRack.maxEffectsPerChannel }) else { return false }
+              newBusses.allSatisfy({ rack.channel($0.channelID) == nil }),
+              plans.allSatisfy({ ($0.effects?.count ?? 0) <= InstrumentRack.maxEffectsPerChannel }),
+              routing.busses.allSatisfy({ ($0.effects?.count ?? 0) <= InstrumentRack.maxEffectsPerChannel }) else { return false }
+        guard routing.busses.filter({ !$0.isNew }).allSatisfy({ rack.channel($0.channelID)?.source.isBus == true }) else { return false }
+        // Sends (v1.20.160): Quelle ist ein Instrumentenkanal (bestehend oder neu), höchstens zwei je Kanal.
+        let newIDs = Set(new.map(\.channelID))
+        for id in Set(routing.sends.map(\.channelID)) {
+            let existing = rack.channel(id)?.sends ?? []
+            guard newIDs.contains(id) || rack.channel(id)?.source.isInstrument == true,
+                  routing.sends(for: id, from: existing) != nil else { return false }
+        }
         return plans.filter { !$0.isNew }.allSatisfy { rack.channel($0.channelID)?.source.isInstrument == true }
     }
 
     /// Kanäle anlegen bzw. umbelegen und den Klang einstellen (Pattern-Ziel), innerhalb von
     /// `installPattern` unter Transportbesitz. Vorher mit `canApplyAssistantInstruments` geprüft.
-    func applyAssistantInstruments(_ plans: [AssistantInstrumentPlan]) {
+    func applyAssistantInstruments(_ plans: [AssistantInstrumentPlan], routing: AssistantRouting = .init()) {
+        // Busse zuerst (v1.20.160): Sends brauchen ihr Ziel.
+        for bus in routing.busses {
+            if bus.isNew {
+                guard rack.addBusChannel(name: bus.name, id: bus.channelID) != nil else { continue }
+            } else {
+                guard rack.channel(bus.channelID)?.source.isBus == true else { continue }
+            }
+            if let fx = bus.effects { rack.replaceEffects(fx, in: bus.channelID) }
+        }
         for plan in plans {
             if plan.isNew {
                 guard rack.addChannel(name: plan.channel, id: plan.channelID) != nil else { continue }
@@ -761,6 +1143,11 @@ extension SequencerEngine {
             if let fx = plan.effects { rack.replaceEffects(fx, in: plan.channelID) }
             // Nach Komponente entschieden, nicht nach Ladezustand (R27-02).
             rack.assignAssistantInstrument(plan.plugin, sound: plan.sound, to: plan.channelID)
+        }
+        // Sends zuletzt: Quelle (auch ein neuer Kanal) und Ziel stehen jetzt.
+        for id in Set(routing.sends.map(\.channelID)) {
+            guard let ch = rack.channel(id), let sends = routing.sends(for: id, from: ch.sends) else { continue }
+            rack.setSends(sends, for: id)
         }
     }
 }

@@ -58,9 +58,10 @@ private let barTicks = UInt64(2.0 * tps)          // 120 BPM, 1 Takt = 2 s = 200
         let nominal = tps / sr, real = nominal / 1.00008
         var clock = DeviceClock()
         var worst = 0.0
+        var rng = SeededRNG(seed: 0x5EED)                      // fester Zufall: reproduzierbar (v1.20.171)
         for k in 0..<4_000 {                                   // ≈ 43 s
             let trueHost = 1e12 + Double(k * n) * real
-            let jitter = Double.random(in: -3...3) * nominal
+            let jitter = Double.random(in: -3...3, using: &rng) * nominal
             let sm = clock.smooth(sampleTime: Double(k * n), sampleValid: true, host: UInt64(trueHost + jitter),
                                   frames: n, nominal: nominal, ticksPerSecond: tps)
             if k > 1_200 { worst = max(worst, abs(Double(sm.host) - trueHost) / nominal) }
@@ -310,5 +311,18 @@ private let barTicks = UInt64(2.0 * tps)          // 120 BPM, 1 Takt = 2 s = 200
         let ticks = try? #require(core.latencyProbeTicks)
         #expect(ticks == back + UInt64(10 * tpf) - out)
         #expect(!core.isProbing)
+    }
+}
+
+/// Einfacher Zufallsgenerator mit festem Startwert (SplitMix64).
+private struct SeededRNG: RandomNumberGenerator {
+    var state: UInt64
+    init(seed: UInt64) { state = seed }
+    mutating func next() -> UInt64 {
+        state &+= 0x9E3779B97F4A7C15
+        var z = state
+        z = (z ^ (z >> 30)) &* 0xBF58476D1CE4E5B9
+        z = (z ^ (z >> 27)) &* 0x94D049BB133111EB
+        return z ^ (z >> 31)
     }
 }

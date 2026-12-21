@@ -26,9 +26,11 @@ struct AssistantSound: Equatable, Sendable {
     /// Oder der JUCE-Plug-in-Zustand des Katalogklangs (v1.20.148, `jucePluginState`), ersetzt den Klang
     /// vollständig; Parameter wirken danach.
     var pluginState: Data?
+    /// Cardinal-Patch aus dem Rezept (v1.20.161), ersetzt den ganzen Patch des Kanals.
+    var cardinal: CardinalPatch?
     /// Kennung für den Bericht: der Chat zeigt nur Berichte seiner eigenen Übernahmen (R26-06).
     var token = UUID()
-    var isEmpty: Bool { preset == nil && parameters.isEmpty && sysex == nil && pluginState == nil }
+    var isEmpty: Bool { preset == nil && parameters.isEmpty && sysex == nil && pluginState == nil && cardinal == nil }
 
     /// Katalogklang mit seinen Daten (SysEx oder Plug-in-Zustand, je nach Eintrag).
     mutating func setCatalog(_ s: CatalogSound, data: Data) {
@@ -52,6 +54,46 @@ struct AssistantInstrumentPlan: Equatable, Sendable {
     var effectLabels: [String] = []
 }
 
+/// Bus-Kanal des Rezepts (v1.20.160): bestehend (nach Namen) oder neu, optional mit Effektkette.
+struct AssistantBusPlan: Equatable, Sendable {
+    let channelID: UUID
+    let name: String
+    let isNew: Bool
+    /// nil = Effektkette bleibt; sonst ersetzt diese Liste die Kette (ohne Klangzustand).
+    var effects: [PluginRef]? = nil
+    var effectLabels: [String] = []
+}
+
+/// Send des Rezepts (v1.20.160): Kanal → Bus mit Pegel (linear, 0 … `InstrumentRack.maxSendLevel`)
+/// und Abgriff. Ein bestehender Send auf denselben Bus wird ersetzt, sonst kommt er dazu.
+struct AssistantSendPlan: Equatable, Sendable {
+    let channelID: UUID
+    let channel: String
+    let busID: UUID
+    let bus: String
+    let level: Float
+    let pre: Bool
+    var decibels: Double { level > 0 ? 20 * log10(Double(level)) : -96 }
+}
+
+/// Busse und Sends eines Rezepts (v1.20.160). Angewandt nach den Instrumentenbelegungen.
+struct AssistantRouting: Equatable, Sendable {
+    var busses: [AssistantBusPlan] = []
+    var sends: [AssistantSendPlan] = []
+    var isEmpty: Bool { busses.isEmpty && sends.isEmpty }
+
+    /// Sends eines Kanals nach dem Rezept: gleicher Bus wird ersetzt, ein neuer kommt hinten dazu.
+    /// nil = es wären mehr als `InstrumentRack.maxSendsPerChannel`.
+    func sends(for channel: UUID, from existing: [ChannelSend]) -> [ChannelSend]? {
+        var out = existing
+        for s in sends where s.channelID == channel {
+            let send = ChannelSend(bus: s.busID, level: s.level, pre: s.pre)
+            if let i = out.firstIndex(where: { $0.bus == s.busID }) { out[i] = send } else { out.append(send) }
+        }
+        return out.count <= InstrumentRack.maxSendsPerChannel ? out : nil
+    }
+}
+
 /// Was beim Einstellen des Klangs geklappt hat.
 struct AssistantSoundReport: Equatable, Sendable {
     let channel: String
@@ -61,11 +103,13 @@ struct AssistantSoundReport: Equatable, Sendable {
     /// Klang aus dem Katalog: angekommen bzw. nicht zugestellt (v1.20.75).
     var catalogSound: String?
     var failedCatalogSound: String?
+    /// Cardinal-Patch angekommen bzw. nicht (v1.20.161).
+    var cardinalPatch: Bool?
     /// Das Instrument des Kanals ließ sich nicht laden: der Klang wurde nicht angewandt (R27-02).
     var instrumentUnavailable = false
     var applied = 0
     var missingParameters: [String] = []
-    var isClean: Bool { missingPreset == nil && missingParameters.isEmpty && failedCatalogSound == nil && !instrumentUnavailable }
+    var isClean: Bool { missingPreset == nil && missingParameters.isEmpty && failedCatalogSound == nil && !instrumentUnavailable && cardinalPatch != false }
 }
 
 enum AssistantSoundApplier {

@@ -383,4 +383,89 @@ private func future() -> UInt64 { mach_absolute_time() + 5_000_000_000 }
         let back = try JSONDecoder().decode(TrackData.self, from: JSONEncoder().encode(td))
         #expect(back.timingOffset == -TrackData.maxTimingOffset)
     }
+
+    // MARK: Nachprüfung 6a
+
+    /// R6a-01: der Tick vollzieht A → B unter dem alten Plan, Main plant (ohne es zu sehen) den Sprung
+    /// auf die letzte Szene C. Solange der Tick auf der abgelösten Linie steht, kommt kein Songende aus
+    /// dem neuen Plan; danach spielt C vollständig und das Stück endet genau einmal.
+    @MainActor @Test func supersededLineNeverEndsTheNewPlansSong() throws {
+        let engine = SequencerEngine()
+        arm(engine, pattern: 0, note: 60, allSteps: true)
+        arm(engine, pattern: 1, note: 62, allSteps: true)
+        arm(engine, pattern: 2, note: 64, allSteps: true)
+        engine.replaceSong(Song(scenes: [SongScene(pattern: 0, bars: 1), SongScene(pattern: 1, bars: 1),
+                                         SongScene(pattern: 2, bars: 1)], enabled: true, loops: false))
+        let log = attachLog(engine)
+        engine.setClockMode(.external)
+        engine.play()
+        defer { engine.stop(); engine._holdReconcile = false; engine.songState.startBar = 0 }
+        let t0 = future()
+        func drive(_ r: ClosedRange<Int>) { for p in r { engine._rt3aDriveOneExternalTick(at: t0 + UInt64(p) * gap) } }
+        drive(0...96)                                       // Tick: A → B auf 96
+        engine._holdReconcile = true
+        engine._locateSong(bar: 2, atPulse: 96)            // Main plant C auf 96, Ende 192 — ohne B gesehen zu haben
+        drive(97...200)
+        #expect(engine._songEndStopCount == 0, "kein Ende aus dem neuen Plan, solange der Tick auf B hält")
+        engine._holdReconcile = false
+        engine.publishSnapshot()                            // B auf 96 erkannt, C am nächsten Taktstrich
+        log.clear()
+        drive(201...300)
+        engine.publishSnapshot()
+        #expect(engine.currentPatternIndex == 2)
+        #expect(log.all.contains { $0.note == 64 }, "C klingt")
+        drive(301...383)
+        #expect(engine._songEndStopCount == 0, "C spielt einen vollen Takt")
+        drive(384...390)
+        #expect(engine._songEndStopCount == 1)
+    }
+
+    /// R6a-02: hat der Tick das Songende ausgegeben, ändert Positionieren nur die Startlage — kein
+    /// neuer Plan, keine neuen Noten, genau ein Ende.
+    @MainActor @Test func locateAfterTheSongEndOnlyMovesTheStart() throws {
+        let engine = SequencerEngine()
+        arm(engine, pattern: 0, note: 60, allSteps: true)
+        engine.replaceSong(Song(scenes: [SongScene(pattern: 0, bars: 1), SongScene(pattern: 0, bars: 1)],
+                                enabled: true, loops: false))
+        let log = attachLog(engine)
+        engine.setClockMode(.external)
+        engine.play()
+        defer { engine.stop(); engine.songState.startBar = 0 }
+        let t0 = future()
+        for p in 0...192 { engine._rt3aDriveOneExternalTick(at: t0 + UInt64(p) * gap) }
+        #expect(engine._songEndStopCount == 1)
+        log.clear()
+        engine._locateSong(bar: 0, atPulse: 288)
+        #expect(engine.songState.startBar == 0)
+        #expect(engine._rt1PublishedBundle()?.queued == nil, "kein Sprung nach dem Ende")
+        for p in 193...400 { engine._rt3aDriveOneExternalTick(at: t0 + UInt64(p) * gap) }
+        #expect(log.all.isEmpty, "keine Noten nach dem Ende")
+        #expect(engine._songEndStopCount == 1)
+    }
+
+    /// R6a-04: der Tick wechselt A (4/4) → B (3/4) auf 96, Main hat parallel C für 192 vorgemerkt.
+    /// Beim Nachziehen rückt C auf den nächsten Taktstrich von B (240), nicht mitten in den Takt.
+    @MainActor @Test func pendingJumpFollowsTheGridOfTheReachedSection() throws {
+        let engine = SequencerEngine()
+        arm(engine, pattern: 0, note: 60, allSteps: true)
+        arm(engine, pattern: 1, note: 62, allSteps: true)
+        arm(engine, pattern: 2, note: 64, allSteps: true)
+        engine.patterns[1].timeSignature = TimeSignature(numerator: 3, denominator: 4)
+        engine.replaceSong(Song(scenes: [SongScene(pattern: 0, bars: 1), SongScene(pattern: 1, bars: 2),
+                                         SongScene(pattern: 2, bars: 1)], enabled: true))
+        engine.setClockMode(.external)
+        engine.play()
+        defer { engine.stop(); engine._holdReconcile = false; engine.songState.startBar = 0 }
+        let t0 = future()
+        for p in 0...96 { engine._rt3aDriveOneExternalTick(at: t0 + UInt64(p) * gap) }
+        engine._holdReconcile = true
+        engine._locateSong(bar: 3, atPulse: 192)           // C, ohne den Wechsel nach B gesehen zu haben
+        engine._holdReconcile = false
+        engine.publishSnapshot()
+        #expect(engine.currentPatternIndex == 1)
+        #expect(engine._rt1PublishedBundle()?.switchAtPulse == 240, "Taktstrich von B")
+        for p in 97...250 { engine._rt3aDriveOneExternalTick(at: t0 + UInt64(p) * gap) }
+        engine.publishSnapshot()
+        #expect(engine.currentPatternIndex == 2)
+    }
 }

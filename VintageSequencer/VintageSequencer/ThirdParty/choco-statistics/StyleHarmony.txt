@@ -1,0 +1,66 @@
+## Harmony by style: 25588 tunes (ChoCo: iReal Pro and Real Book charts, CC BY 4.0)
+Counted in scale degrees per style and key; typical choices, not rules.
+### jazz, major (11248 tunes)
+- Chords: I 17%, V7 11%, ii7 6%, IV 5%, I7 5%, II7 4%, VI7 4%, Imaj7 3%, V 3%, IV7 3%
+- Follows: I → V7 15%, IV 12%, I7 8%; V7 → I 55%, Imaj7 12%, I7 6%; ii7 → V7 71%, iii7 4%, bII7 2%; IV → I 32%, V 10%, iv 7%; I7 → IV 30%, IV7 21%, IVmaj7 9%; II7 → V7 48%, ii7 12%, V 9%
+- Runs: VI7 – ii7 – V7 – I | VI7 – II7 – V7 – I | iii7 – VI7 – ii7 – V7 | V7 – I – I7 – IV | V7 – I – ii7 – V7 | ii7 – V7 – I – ii7
+### jazz, minor (1533 tunes)
+- Chords: i 21%, V7 12%, i7 9%, iv 6%, bIII 4%, iv7 3%, bVI 3%, bVII 3%, bVI7 3%, bVII7 3%
+- Follows: i → V7 19%, iv 17%, bVII 6%; V7 → i 60%, i7 19%, I 3%; i7 → iv7 13%, IV7 13%, V7 9%; iv → i 33%, V7 22%, bVII 6%; bIII → bVII 14%, bVI 13%, V7 10%; iv7 → bVII7 31%, i7 16%, V7 9%
+- Runs: V7 – i – iv – i | i – iv – V7 – i | i – bVI7 – V7 – i | i – V7 – i – iv | V7 – i – iv – V7 | V7 – i – I7 – iv
+### jazz ballad, major (1944 tunes)
+- Chords: I 15%, V7 8%, IV 8%, ii7 7%, V 6%, Imaj7 4%, vi 4%, vi7 3%, VI7 3%, II7 3%
+- Follows: I → IV 18%, V 18%, V7 8%; V7 → I 43%, Imaj7 21%, iii7 5%; IV → I 34%, V 22%, vi 4%; ii7 → V7 59%, iii7 5%, bII7 3%; V → I 36%, IV 19%, vi 13%; Imaj7 → vi7 10%, ii7 9%, IVmaj7 7%
+- Runs: iii7 – VI7 – ii7 – V7 | VI7 – ii7 – V7 – I | VI7 – ii7 – V7 – Imaj7 | vi7 – II7 – ii7 – V7 | V7 – I – ii7 – V7 | ii7 – V7 – I – ii7
+### jazz ballad, minor (313 tunes)
+- Chords: i 16%, V7 10%, i7 7%, bVI 6%, bVII 5%, bIII 4%, iv7 4%, iv 4%, V 3%, bVII7 3%
+- Follows: i → bVII 15%, V7 13%, bVI 11%; V7 → i 51%, i7 21%, I 4%; i7 → IV7 15%, iv7 10%, i 9%; bVI → bIII 19%, bVII 16%, V 12%; bVII → bVI 28%, i 23%, bIII 11%; bIII → bVII 34%, bVI 13%, V7 7%
+- Runs: v7 – I7 – iv7 – bVII7 | V – i – bVII – bVI | I7 – iv7 – bVII7 – bIIImaj7 | I7 – iv7 – bVII7 – bIII | bVI – V – i – bVII | i – bII7 – V7 – i
+### bossa & latin, major (1495 tunes)
+- Chords: I 13%, V7 10%, ii7 6%, I7 5%, IV 4%, VI7 4%, Imaj7 4%, II7 4%, ii 3%, V 3%
+- Follows: I → V7 13%, IV 9%, V 8%; V7 → I 49%, Imaj7 13%, I7 6%; ii7 → V7 59%, bII7 4%, I 2%; I7 → IV 30%, IV7 12%, IVmaj7 12%; IV → I 19%, V 12%, iv 11%; VI7 → ii7 33%, ii 26%, II7 18%
+- Runs: iii7 – VI7 – ii7 – V7 | VI7 – ii – V7 – I | VI7 – ii7 – V7 – I | V7 – I – I7 – IV | ii – V7 – I – V7 | VI7 – ii7 – V7 – Imaj7
+### bossa & latin, minor (754 tunes)
+- Chords: i 17%, V7 14%, i7 11%, iv 5%, iv7 4%, bVII7 4%, I7 3%, bIII 3%, II7 3%, bVI 3%
+- Follows: i → V7 18%, iv 14%, I7 8%; V7 → i 48%, i7 23%, I 7%; i7 → iv7 13%, IV7 12%, V7 7%; iv → V7 27%, i 22%, bVII7 12%; iv7 → bVII7 29%, V7 15%, i7 10%; bVII7 → bIII 39%, bIIImaj7 19%, bIII7 7%
+- Runs: V7 – i – I7 – iv | i – II7 – V7 – i | i – iv – V7 – i | V7 – i – iv – V7 | i – V7 – i – I7 | i – V7 – i – iv
+### pop, major (1898 tunes)
+- Chords: I 21%, IV 13%, V 11%, vi 6%, V7 4%, ii7 3%, vi7 3%, ii 3%, II 2%, I7 2%
+- Follows: I → IV 26%, V 21%, vi 9%; IV → I 40%, V 25%, vi 7%; V → I 37%, IV 20%, vi 13%; vi → IV 33%, V 20%, I 11%; V7 → I 51%, Imaj7 9%, I7 6%; ii7 → V7 30%, I 15%, V 12%
+- Runs: IV – V – I – IV | I – IV – V – I | V – I – IV – I | IV – V – I – V | V – I – IV – V | V – IV – I – V
+### pop, minor (450 tunes)
+- Chords: i 18%, bVI 10%, i7 9%, bVII 9%, bIII 6%, iv 6%, v 4%, V7 4%, iv7 4%, V 3%
+- Follows: i → bVI 20%, iv 17%, bVII 16%; bVI → bVII 23%, bIII 17%, i 12%; i7 → IV7 11%, iv7 11%, bVII 10%; bVII → i 32%, bVI 19%, bIII 11%; bIII → bVII 26%, bVI 20%, i 7%; iv → i 19%, v 16%, bVII 14%
+- Runs: bVI – bVII – i – bVII | bVII – i – bVII – bVI | bVI – bVII – i – bVI | i – bVII – bVI – bVII | i – bVI – bVII – i | i – bVI – bIII – bVII
+### rock, major (1857 tunes)
+- Chords: I 27%, IV 15%, V 13%, vi 7%, V7 4%, bVII 3%, ii 3%, II 3%, iii 2%, VI 2%
+- Follows: I → IV 28%, V 22%, vi 9%; IV → I 46%, V 23%, vi 5%; V → I 38%, IV 21%, vi 14%; vi → IV 31%, V 21%, I 12%; V7 → I 62%, IV 7%, I7 5%; bVII → IV 35%, I 28%, bIII 7%
+- Runs: V – I – IV – I | I – IV – V – I | IV – V – I – IV | I – IV – I – V | IV – I – V – I | IV – I – V – IV
+### rock, minor (606 tunes)
+- Chords: i 26%, bVII 12%, bVI 11%, bIII 7%, iv 7%, V 4%, I 4%, IV 4%, v 4%, V7 4%
+- Follows: i → bVI 20%, bVII 20%, iv 14%; bVII → i 31%, bVI 19%, bIII 12%; bVI → bVII 28%, bIII 20%, i 15%; bIII → bVII 31%, bVI 14%, i 11%; iv → i 29%, bVII 11%, v 11%; V → i 51%, bVI 12%, I 8%
+- Runs: i – bVI – bVII – i | bVI – bVII – i – bVI | bVII – i – bVI – bVII | bVI – bVII – i – bVII | bVII – i – bVII – bVI | bVII – bVI – bVII – i
+### funk, soul & r&b, major (583 tunes)
+- Chords: I 16%, IV 9%, I7 7%, V 7%, V7 5%, ii7 4%, vi 4%, vi7 3%, IV7 3%, Imaj7 3%
+- Follows: I → IV 23%, V 16%, vi 7%; IV → I 38%, V 20%, V7 7%; I7 → IV7 27%, IV 12%, V7 11%; V → I 40%, IV 15%, vi 13%; V7 → I 36%, I7 14%, IV7 9%; ii7 → V7 27%, iii7 14%, I 10%
+- Runs: I – IV – V – I | IV – V – I – V | V – I – IV – V | IV – V – I – IV | V – I – IV – I | V – IV – V – I
+### funk, soul & r&b, minor (309 tunes)
+- Chords: i7 17%, i 13%, bVI 6%, bVII 5%, iv7 5%, IV7 5%, V7 4%, iv 4%, v7 3%, bIII 3%
+- Follows: i7 → IV7 21%, iv7 15%, IV 7%; i → iv 15%, bVII 14%, bVI 12%; bVI → bVII 28%, i 11%, V7 10%; bVII → i 29%, bVI 19%, bIII 7%; iv7 → i7 20%, v7 14%, bVII 12%; IV7 → i7 44%, I7 9%, i 9%
+- Runs: bVI – bVII – i – bVI | v7 – i7 – iv7 – v7 | bVII – bVI – bVII – i | V7 – i7 – IV7 – i7 | i7 – iv7 – v7 – i7 | bVI – bVII – i – bVII
+### blues, major (347 tunes)
+- Chords: I7 23%, I 15%, IV7 13%, V7 10%, IV 5%, VI7 3%, V 3%, II7 3%, ii7 2%, vi 2%
+- Follows: I7 → IV7 42%, V7 34%, IV 7%; I → V7 17%, IV 17%, V 14%; IV7 → I7 65%, I 15%, #iv° 4%; V7 → IV7 35%, I 25%, I7 24%; IV → I 47%, V 9%, I7 6%; VI7 → II7 30%, ii7 25%, III7 17%
+- Runs: I7 – IV7 – I7 – V7 | IV7 – I7 – V7 – IV7 | I7 – V7 – IV7 – I7 | V7 – I7 – IV7 – I7 | V7 – IV7 – I7 – V7 | IV7 – I7 – V7 – I7
+### country & folk, major (2038 tunes)
+- Chords: I 53%, V 18%, IV 14%, V7 2%, II 2%, vi 2%, VI 1%, bVII 1%, I7 1%, ii 1%
+- Follows: I → V 45%, IV 36%, V7 5%; V → I 86%, IV 6%, II 3%; IV → I 67%, V 24%, V7 2%; V7 → I 87%, I7 5%, IV7 2%; II → V 64%, VI 17%, IV 5%; vi → I 33%, V 24%, IV 18%
+- Runs: IV – I – V – I | V – I – IV – I | I – V – I – IV | I – IV – I – V | I – IV – V – I | V – I – IV – V
+### country & folk, minor (92 tunes)
+- Chords: i 45%, bVII 14%, bIII 8%, I 5%, bVI 5%, IV 5%, V 5%, V7 3%, v 3%, iv 3%
+- Follows: i → bVII 37%, V 13%, bIII 12%; bVII → i 65%, bIII 7%, IV 7%; bIII → bVII 26%, i 17%, bVI 14%; I → bVI 22%, bVII 21%, IV 12%; bVI → bIII 42%, bVII 33%, V 7%; IV → i 47%, bIII 14%, I 10%
+- Runs: V – i – bVII – i | i – bVI – bVII – i | bVII – i – v – i | bVI – bVII – i – bVI | bVII – i – bVI – bVII | i – bIII – bVII – i
+### reggae, major (61 tunes)
+- Chords: I 32%, V 15%, IV 14%, vi 7%, iii 3%, V7 3%, ii 3%, II 3%, VI 3%, ii7 2%
+- Follows: I → V 24%, IV 22%, V7 8%; V → I 43%, vi 18%, IV 16%; IV → I 48%, V 33%, iii 4%; vi → IV 55%, I 17%, V 10%; iii → vi 35%, IV 20%, ii 14%; V7 → I 80%, Imaj7 8%, IV 4%
+- Runs: IV – I – V – I | vi – IV – V – I | I – IV – I – V | IV – V – I – V | I – V – I – IV | I – V – vi – IV

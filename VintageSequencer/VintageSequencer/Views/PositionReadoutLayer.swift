@@ -34,7 +34,8 @@ struct PositionText: Equatable {
         }
         let legends = (showsTime ? s.positionTimeLegend : s.positionBarsLegend)
             .split(separator: " ").map(String.init)
-        let running = st.moving && st.pattern >= 0
+        // Im stillen Abschnitt (Z1a, Codex 109-6) läuft die Zeit ohne Pattern: „–“, nicht das zuletzt gewählte.
+        let running = st.moving
         let current = running ? st.pattern : currentPattern
         let next = running ? st.nextPattern : (queuedPattern ?? -1)
         let bars = running ? TimingInfo.barsUntil(pulse: st.nextSwitchPulse, from: st.pulse,

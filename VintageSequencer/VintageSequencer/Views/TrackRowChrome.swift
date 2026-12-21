@@ -91,7 +91,7 @@ struct TrackRowEdge: View {
             // anders; die Geste läuft überall gleich und erlaubt die Animation.
             .gesture(DragGesture(minimumDistance: 3, coordinateSpace: .named(TrackDragState.space))
                 .onChanged { v in
-                    drag.update(id: trackID, order: engine.currentPattern.tracks.map(\.id),
+                    drag.update(id: trackID, order: engine.editedPattern.tracks.map(\.id),
                                 y: v.location.y, translation: v.translation.height)
                 }
                 .onEnded { _ in
@@ -144,7 +144,9 @@ struct CollapsedTrackRow<Menu: View>: View {
     var body: some View {
         HStack(spacing: 0) {
             HStack(spacing: 4) {
-                if let badge {
+                if track.data.isAudioLoop, let engine = engineRef {
+                    LoopPedalBadge(engine: engine, hub: engine.controllers, channel: track.instrumentID, s: s)
+                } else if let badge {
                     Text(badge)
                         .font(.system(size: 8, weight: .heavy, design: .monospaced))
                         .foregroundColor(.black)
@@ -161,6 +163,9 @@ struct CollapsedTrackRow<Menu: View>: View {
             .frame(width: VintageTheme.trackHeaderWidth, height: collapsedTrackRowHeight)
             .contentShape(Rectangle())
             .contextMenu { contextMenu() }
+            .simultaneousGesture(TapGesture().onEnded {
+                if track.data.isAudioLoop, let id = track.instrumentID { engineRef?.selectLoopTarget(id) }
+            })
 
             Rectangle()
                 .fill(Color(red: 0.55, green: 0.42, blue: 0.20).opacity(0.55))
@@ -400,7 +405,7 @@ struct CollapsedLaneStrip: View {
             CollapsedPlayhead(trackID: track.id, layout: layout)
         }
         .frame(width: layout.extent, height: collapsedTrackRowHeight, alignment: .topLeading)
-        .laneScrollShift()
+        .laneScrollShift(stepWidthState.preview)
         .allowsHitTesting(false)
     }
 }
